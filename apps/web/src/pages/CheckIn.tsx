@@ -30,7 +30,7 @@ export function CheckInOut() {
   if (unitId) return <CheckForm unitId={unitId} onBack={() => setUnitId('')} />;
   return (
     <>
-      <PageHeader title="Check In / Out" subtitle="Pick your truck" />
+      <PageHeader title="Check In / Out" subtitle="Pick the truck" />
       <Input placeholder="Search unit number…" value={filter} onChange={(e) => setFilter(e.target.value)} className="mb-3" inputMode="search" />
       {loading ? <Spinner /> : (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
@@ -226,7 +226,7 @@ function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
           <Button size="lg" className="w-full" variant={type === 'out' ? 'primary' : 'success'} loading={busy} onClick={submit}>
             {type === 'out' ? `Check OUT unit ${eq.unit_number}` : `Check IN unit ${eq.unit_number}`}
           </Button>
-          <p className="pb-4 text-center text-xs text-slate-500">By submitting, you confirm this inspection was done by you.</p>
+          <p className="pb-4 text-center text-xs text-slate-500">{user?.driverId ? 'By submitting, you confirm this inspection was done by you.' : `Recorded by ${user?.name} for the selected driver.`}</p>
         </div>
       )}
     </div>

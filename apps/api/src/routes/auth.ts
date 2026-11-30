@@ -4,6 +4,7 @@ import { checkLogin, createSession, destroySession, hashSecret, requireUser, val
 import { one, pool, q } from '../lib/db.js';
 import { HttpError, Router, badRequest, rateLimit } from '../lib/http.js';
 import { permissionsFor } from '../lib/permissions.js';
+import { getSettings } from '../services/settings.js';
 
 const normPhone = (p: string) => p.replace(/[^\d]/g, '').replace(/^1(\d{10})$/, '$1');
 
@@ -23,6 +24,7 @@ export function registerAuth(r: Router) {
 
   // Drivers: phone number + 6-digit PIN (no email/password needed)
   r.post('/api/auth/pin-login', async (ctx) => {
+    if (!(await getSettings()).driver_login_enabled) throw new HttpError(403, 'Driver sign-in is turned off. Ask dispatch to record your check-in.');
     const b = z.object({ phone: z.string().min(7), pin: z.string().min(4) }).parse(ctx.body);
     const phone = normPhone(b.phone);
     rateLimit(`pin:${ctx.ip}`, 20, 15 * 60_000);
@@ -35,6 +37,9 @@ export function registerAuth(r: Router) {
     await audit(pool, { user: { id: user.id } as any, ip: ctx.ip }, 'users', user.id, 'login', null, null, 'pin');
     return { ok: true };
   });
+
+  // public: tells the sign-in page which sign-in options to show
+  r.get('/api/auth/options', async () => ({ driverLogin: (await getSettings()).driver_login_enabled }));
 
   r.post('/api/auth/logout', async (ctx) => {
     if (ctx.user) await audit(pool, ctx, 'users', ctx.user.id, 'logout', null, null);

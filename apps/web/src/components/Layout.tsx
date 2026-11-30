@@ -45,7 +45,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const isActive = (to: string) => (to === '/' ? path === '/' : path === to || path.startsWith(to + '/'));
   const mobileMain = isDriverOnly
     ? nav.filter((n) => ['/', '/check', '/report-defect'].includes(n.to))
-    : nav.filter((n) => ['/', '/board', '/defects', '/alerts'].includes(n.to) || (!can('board.view') && n.to === '/yard')).slice(0, 4);
+    : nav.filter((n) => ['/', '/check', '/board', '/defects'].includes(n.to)).slice(0, 4);
   const mobileMore = nav.filter((n) => !mobileMain.includes(n));
   const Badge = ({ n, tone }: { n?: number; tone?: string }) => (n ? <span className={cx('ml-auto rounded-full px-1.5 py-px text-[11px] font-bold leading-4', tone === 'red' ? 'bg-red-500 text-white' : 'bg-blue-400/30 text-blue-100')}>{n > 99 ? '99+' : n}</span> : null);
 

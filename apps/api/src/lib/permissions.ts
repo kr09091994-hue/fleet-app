@@ -6,7 +6,7 @@ const ALL: Role[] = [...ROLES];
 const OFFICE: Role[] = ['yard', 'dispatcher', 'mechanic', 'manager', 'admin'];
 
 export const PERMISSIONS = {
-  'checkin.submit': ['driver', 'dispatcher', 'manager', 'admin'],
+  'checkin.submit': ['driver', 'yard', 'dispatcher', 'manager', 'admin'],
   'checkin.viewAll': ['dispatcher', 'mechanic', 'manager', 'admin', 'yard'],
   'board.view': OFFICE,
   'equipment.view': ALL,

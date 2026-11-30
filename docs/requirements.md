@@ -257,7 +257,7 @@ The open questions above were not answered before building, so these defaults we
 | Q12 | In-app + email (Resend). SMS not included | `RESEND_API_KEY` |
 | Q13 | Offline queue included for check-in/out, defect reports, yard checks | — |
 | Q14 | English only | — |
-| Q15 | Drivers: phone + 6-digit PIN; office: email + password | Settings → Users |
+| Q15 | **Decided Nov 29: drivers do not use the app.** Office/yard staff record check-in/out for drivers; driver records come from Samsara (for history, alerts, CDL/medical). Office staff sign in with email + password. Driver phone+PIN sign-in can be switched on later | Settings → Rules |
 | Q16 | CSV import for units, drivers, PM history, documents | Settings → Import data |
 | Q17 | No parts inventory (parts recorded per work order) | — |
 | Q18 | Single small server + managed Postgres + R2/S3 (~$25–50/month) | README → Go live |

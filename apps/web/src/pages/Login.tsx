@@ -1,11 +1,13 @@
-import React, { useState } from 'react';
-import { post } from '../lib/api';
+import React, { useEffect, useState } from 'react';
+import { get, post } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Button, ErrorBox, Field, Input, Segmented } from '../components/ui';
 
 export function Login() {
   const { refresh } = useAuth();
-  const [mode, setMode] = useState<'driver' | 'office'>(() => (localStorage.getItem('fleet.loginMode') as any) || 'driver');
+  const [driverLogin, setDriverLogin] = useState(false);
+  const [mode, setMode] = useState<'driver' | 'office'>('office');
+  useEffect(() => { get('/api/auth/options').then((o) => { setDriverLogin(!!o.driverLogin); if (o.driverLogin && localStorage.getItem('fleet.loginMode') === 'driver') setMode('driver'); }).catch(() => {}); }, []);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState(() => localStorage.getItem('fleet.lastPhone') || '');
@@ -33,7 +35,7 @@ export function Login() {
           <p className="text-sm text-blue-200">Sign in to continue</p>
         </div>
         <form onSubmit={submit} className="space-y-4 rounded-2xl bg-white p-6 shadow-xl">
-          <Segmented value={mode} onChange={(v) => { setMode(v); setErr(null); }} options={[{ value: 'driver', label: 'Driver' }, { value: 'office', label: 'Office / Shop' }]} />
+          {driverLogin && <Segmented value={mode} onChange={(v) => { setMode(v); setErr(null); }} options={[{ value: 'driver', label: 'Driver' }, { value: 'office', label: 'Office / Shop' }]} />}
           {mode === 'office' ? (
             <>
               <Field label="Email"><Input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus /></Field>

@@ -20,7 +20,7 @@ export function DefectsList() {
   const { data, loading, error, reload } = useApi<any[]>(`/api/defects?${new URLSearchParams({ status, ...(severity ? { severity } : {}), ...(s ? { search: s } : {}) })}`, { poll: 60_000 });
   return (
     <>
-      <PageHeader title="Defects" subtitle="Every reported problem, until it is repaired and signed off" />
+      <PageHeader title="Defects" subtitle="Every reported problem, until it is repaired and signed off" actions={<Button variant="danger" icon={<LuPlus />} onClick={() => navigate('/report-defect')}>Report a problem</Button>} />
       <Card pad={false}>
         <div className="flex flex-col gap-3 border-b border-slate-100 p-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap gap-3">

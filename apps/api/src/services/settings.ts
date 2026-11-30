@@ -1,6 +1,7 @@
 import { Db, pool, q } from '../lib/db.js';
 
 export const DEFAULT_SETTINGS = {
+  driver_login_enabled: false,        // drivers don't sign in; office/yard staff record check-in/out for them
   odometer_jump_miles: 2000,          // flag a reading this far above the previous one
   out_too_long_hours: 96,             // flag a unit checked out longer than this
   block_checkout_expired_driver_docs: true, // expired CDL / medical card blocks check-out

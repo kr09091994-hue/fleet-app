@@ -1,32 +1,24 @@
-# Driver quick guide — Fleet App
+# Drivers: what to know (no app needed)
 
-**Sign in:** open the Fleet App on your phone → **Driver** tab → your phone number + your 6-digit PIN.
-Tip: in Safari/Chrome tap Share → **Add to Home Screen** so it opens like an app.
+Drivers **don't sign in** to the Fleet App. Dispatch or yard staff record everything for you. They just need these from you:
 
-## Before you leave — Check OUT
-1. Tap **Check Out a Unit** → tap your truck number.
-2. Pick your **trailer** (or "No trailer").
-3. Check the **odometer**. It's filled in from Samsara — fix it only if the dash is different.
-4. Tap the **fuel level**.
-5. Walk around and answer every checklist item: **OK** or **Problem** (say what's wrong).
-6. Anything else wrong? **Add a problem** → describe it → pick how serious → take a photo.
-7. Tap **Check OUT**.
+## When you take a truck out
+Tell dispatch or the yard:
+- your **truck number** (and **trailer number**, if any)
+- the **odometer** reading, if they ask. It usually comes from Samsara automatically.
+- the **fuel level**
+- anything wrong from your **pre-trip inspection**: brakes, tires, lights, leaks, coupling, anything else
 
-If it says **"Do NOT drive this unit"**, the truck is out of service. Pick another unit or call dispatch.
-
-## When you're back — Check IN
-Home screen → **Check In Unit ___** → odometer, fuel, checklist, any new damage → **Check IN**.
+## When you bring it back
+Tell them the **odometer**, the **fuel level**, and any **new damage or problems** from the trip.
 
 ## Something breaks on the road
-Tap **Report a Problem** (red button). Choose:
-- **Minor** — can wait until the next service
-- **Needs repair** — shop should look at it soon
-- **UNSAFE** — the truck must not be driven. The shop and manager are alerted right away.
+**Call dispatch right away.** If it's unsafe to drive, say so. They will put the truck **out of service** in the app and the shop is alerted immediately.
 
-## No signal?
-Fill it in anyway. It says **"Saved on your phone"** and sends by itself when you have signal again.
+## You may be told you can't take a truck
+The app blocks a check-out when:
+- the truck is **out of service** or **in the shop**
+- someone else already has it
+- **your CDL or DOT medical card has expired**. Bring your renewed card to the office.
 
-## Can't check out?
-The app tells you why: the truck is out of service, someone else has it, or your **CDL / medical card is expired**. Call dispatch.
-
-Forgot your PIN? Ask dispatch or the fleet manager to reset it.
+(If the company later turns on driver sign-in, you'll get a phone number + PIN login and can do this yourself.)

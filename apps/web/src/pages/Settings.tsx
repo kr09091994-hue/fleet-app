@@ -9,7 +9,7 @@ import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, KV, Loadable, Mo
 import { VendorModal } from './Office';
 
 const ROLES = ['driver', 'yard', 'dispatcher', 'mechanic', 'manager', 'admin'];
-const ROLE_HELP: Record<string, string> = { driver: 'Check in/out, report problems', yard: 'Yard checks', dispatcher: 'Board, alerts, check-ins', mechanic: 'Defects, work orders, PM, invoices', manager: 'Everything + approvals, reports', admin: 'Users, settings, integrations' };
+const ROLE_HELP: Record<string, string> = { driver: 'Check in/out, report problems', yard: 'Yard checks, check-in/out for drivers', dispatcher: 'Board, alerts, check-ins', mechanic: 'Defects, work orders, PM, invoices', manager: 'Everything + approvals, reports', admin: 'Users, settings, integrations' };
 
 export function Settings() {
   const { can } = useAuth();
@@ -47,7 +47,7 @@ function Users() {
   const [edit, setEdit] = useState<any>(null);
   const toast = useToast();
   return (
-    <Card title="Users & roles" actions={<Button size="sm" icon={<LuPlus />} onClick={() => setEdit({ roles: ['driver'], status: 'active' })}>Add user</Button>} pad={false}>
+    <Card title="Users & roles" actions={<Button size="sm" icon={<LuPlus />} onClick={() => setEdit({ roles: ['dispatcher'], status: 'active' })}>Add user</Button>} pad={false}>
       <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
         <Table rows={data!} onRow={setEdit} cols={[
           { key: 'name', header: 'Name', mobile: 'title', render: (r: any) => <span className="font-semibold">{r.name}</span> }, { key: 'login', header: 'Login', render: (r: any) => r.email || r.phone || '—' },
@@ -65,6 +65,8 @@ function UserModal({ user, onClose, onSaved }: { user: any; onClose: () => void;
   const [f, setF] = useState<any>({});
   const [err, setErr] = useState<any>(null);
   const [busy, setBusy] = useState(false);
+  const { data: appSettings } = useApi<any>('/api/settings');
+  const driverLogin = !!appSettings?.driver_login_enabled;
   useEffect(() => { if (user) { setF({ ...user, password: '', pin: '' }); setErr(null); } }, [user]);
   if (!user) return null;
   const isNew = !user.id;
@@ -84,13 +86,13 @@ function UserModal({ user, onClose, onSaved }: { user: any; onClose: () => void;
       <div className="space-y-3">
         <Field label="Full name" required error={err?.fields?.name}><Input value={f.name || ''} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
         <Field label="Roles" required>
-          <div className="grid grid-cols-2 gap-2">{ROLES.filter((r) => can('users.manage') || !['admin', 'manager'].includes(r)).map((r) => (
+          <div className="grid grid-cols-2 gap-2">{ROLES.filter((r) => (can('users.manage') || !['admin', 'manager'].includes(r)) && (r !== 'driver' || driverLogin || f.roles?.includes('driver'))).map((r) => (
             <label key={r} className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm"><input type="checkbox" className="mt-0.5 h-4 w-4 accent-blue-600" checked={f.roles?.includes(r)} onChange={() => toggle(r)} /><span><b>{label(r)}</b><br /><span className="text-xs text-slate-500">{ROLE_HELP[r]}</span></span></label>
           ))}</div>
         </Field>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Email (office login)" error={err?.fields?.email}><Input type="email" value={f.email || ''} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
-          <Field label="Mobile phone (driver login)"><Input type="tel" value={f.phone || ''} onChange={(e) => setF({ ...f, phone: e.target.value })} /></Field>
+          <Field label="Mobile phone"><Input type="tel" value={f.phone || ''} onChange={(e) => setF({ ...f, phone: e.target.value })} /></Field>
           {(office || f.email) && <Field label={isNew ? 'Password' : 'New password'} hint="At least 10 characters"><Input type="password" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></Field>}
           {(f.roles?.includes('driver') || f.phone) && <Field label={isNew ? '6-digit PIN' : 'New PIN'} hint="Driver signs in with phone + PIN"><Input inputMode="numeric" maxLength={6} value={f.pin} onChange={(e) => setF({ ...f, pin: e.target.value.replace(/\D/g, '') })} /></Field>}
         </div>
@@ -204,7 +206,7 @@ function Rules() {
     setErr(null);
     try {
       await patch('/api/settings', {
-        odometer_jump_miles: Number(f.odometer_jump_miles), out_too_long_hours: Number(f.out_too_long_hours), block_checkout_expired_driver_docs: !!f.block_checkout_expired_driver_docs,
+        driver_login_enabled: !!f.driver_login_enabled, odometer_jump_miles: Number(f.odometer_jump_miles), out_too_long_hours: Number(f.out_too_long_hours), block_checkout_expired_driver_docs: !!f.block_checkout_expired_driver_docs,
         invoice_auto_approve_under_cents: Math.round(Number(f.auto_dollars || 0) * 100), yard_check_required_daily: !!f.yard_check_required_daily, yard_check_due_hour: Number(f.yard_check_due_hour),
         daily_digest_hour: Number(f.daily_digest_hour), pretrip_items: f.pretrip_text.split('\n').map((x: string) => x.trim()).filter(Boolean), samsara_import_types: f.samsara_import_types,
       });
@@ -217,6 +219,7 @@ function Rules() {
         <div className="space-y-3">
           <Field label="Flag odometer jumps larger than (miles)"><Input inputMode="numeric" value={f.odometer_jump_miles} onChange={n('odometer_jump_miles')} /></Field>
           <Field label="Flag units checked out longer than (hours)"><Input inputMode="numeric" value={f.out_too_long_hours} onChange={n('out_too_long_hours')} /></Field>
+          <Checkbox label="Drivers sign in to the app themselves (phone + PIN). Off = office/yard staff record check-ins for drivers." checked={!!f.driver_login_enabled} onChange={(v) => setF({ ...f, driver_login_enabled: v })} />
           <Checkbox label="Block check-out when the driver's CDL or medical card is expired" checked={!!f.block_checkout_expired_driver_docs} onChange={(v) => setF({ ...f, block_checkout_expired_driver_docs: v })} />
           <Field label="Pre-trip / post-trip checklist items (one per line)"><Textarea rows={8} value={f.pretrip_text} onChange={n('pretrip_text')} /></Field>
         </div>

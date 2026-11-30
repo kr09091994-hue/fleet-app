@@ -75,6 +75,10 @@ before(async () => {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   [manager, dispatch, shop, yard] = await Promise.all([login('manager@fleet.local'), login('dispatch@fleet.local'), login('shop@fleet.local'), login('yard@fleet.local')]);
+  // driver sign-in is off by default; prove it, then switch it on so driver-permission tests can run
+  assert.equal((await new Client().post('/api/auth/pin-login', { phone: '2145550101', pin: '482916' })).status, 403);
+  assert.equal((await new Client().get('/api/auth/options')).body.driverLogin, false);
+  assert.equal((await manager.patch('/api/settings', { driver_login_enabled: true })).status, 200);
 });
 after(async () => { server?.close(); await db?.pool.end(); console.log = log; globalThis.fetch = realFetch; });
 
@@ -98,6 +102,11 @@ describe('authentication & security', () => {
   test('writes without the app header are refused (CSRF)', async () => {
     const r = await realFetch(base + '/api/defects', { method: 'POST', headers: { cookie: manager.cookie, 'content-type': 'application/json' }, body: '{}' });
     assert.equal(r.status, 403);
+  });
+  test('yard staff can record a check-out for a driver', async () => {
+    const r = await yard.post('/api/checkin', { type: 'out', equipment_id: (await unit('T-203')).id, driver_id: (await driver('2145550105')).id });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal((await yard.post('/api/checkin', { type: 'in', equipment_id: (await unit('T-203')).id, driver_id: (await driver('2145550105')).id })).status, 200);
   });
   test('signed-out requests get 401', async () => { assert.equal((await new Client().get('/api/equipment')).status, 401); });
   test('session cookie is httpOnly and SameSite', async () => {

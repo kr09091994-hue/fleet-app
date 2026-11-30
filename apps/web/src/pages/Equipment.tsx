@@ -316,7 +316,7 @@ function DriverForm({ open, initial, onClose, onSaved }: { open: boolean; initia
         <Field label="DOT medical card expires"><Input type="date" value={f.medical_expiry || ''} onChange={set('medical_expiry')} /></Field>
         <Field label="Hire date"><Input type="date" value={f.hire_date || ''} onChange={set('hire_date')} /></Field>
       </div>
-      <p className="mt-3 text-xs text-slate-500">To give this driver an app login (phone + PIN), go to Settings → Users and add a user with the Driver role and the same phone number.</p>
+      <p className="mt-3 text-xs text-slate-500">Drivers don't need an app login — office and yard staff record their check-ins. Drivers are also added automatically from Samsara.</p>
       <div className="mt-3"><ErrorBox error={err} /></div>
     </Modal>
   );
