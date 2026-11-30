@@ -1,0 +1,4 @@
+owner_type,owner,doc_type,number,expires_at
+equipment,101,Registration / IRP cab card,IRP-101,2027-03-31
+driver,James Wilson,DOT medical card,MED-1,2027-06-30
+company,,IFTA license,IFTA-TX-4410,2026-12-31

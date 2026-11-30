@@ -1,0 +1,357 @@
+import React, { useEffect, useState } from 'react';
+import { LuDownload, LuPlus, LuRefreshCw, LuTrash2, LuUpload } from 'react-icons/lu';
+import { patch, post, put } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { ago, dateTime, label, money } from '../lib/format';
+import { useApi } from '../lib/hooks';
+import { useSearchParam } from '../lib/router';
+import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, KV, Loadable, Modal, PageHeader, Segmented, Select, Spinner, StatusBadge, Table, Tabs, Textarea, useToast } from '../components/ui';
+import { VendorModal } from './Office';
+
+const ROLES = ['driver', 'yard', 'dispatcher', 'mechanic', 'manager', 'admin'];
+const ROLE_HELP: Record<string, string> = { driver: 'Check in/out, report problems', yard: 'Yard checks', dispatcher: 'Board, alerts, check-ins', mechanic: 'Defects, work orders, PM, invoices', manager: 'Everything + approvals, reports', admin: 'Users, settings, integrations' };
+
+export function Settings() {
+  const { can } = useAuth();
+  const tabs = [
+    can('users.managePartial') && { value: 'users', label: 'Users' },
+    can('vendors.edit') && { value: 'vendors', label: 'Vendors' },
+    can('pm.configure') && { value: 'pm', label: 'PM schedules' },
+    can('pm.configure') && { value: 'checklists', label: 'Checklists' },
+    can('settings.manage') && { value: 'rules', label: 'Rules & alerts' },
+    can('settings.manage') && { value: 'terminals', label: 'Terminals' },
+    can('alerts.view') && { value: 'integrations', label: 'Samsara' },
+    can('import.run') && { value: 'import', label: 'Import data' },
+    can('audit.view') && { value: 'audit', label: 'Audit log' },
+  ].filter(Boolean) as { value: string; label: string }[];
+  const [tab, setTab] = useSearchParam('tab', tabs[0]?.value || 'users');
+  return (
+    <>
+      <PageHeader title="Settings" />
+      <Tabs tabs={tabs} value={tab} onChange={setTab} />
+      {tab === 'users' && <Users />}
+      {tab === 'vendors' && <Vendors />}
+      {tab === 'pm' && <PmSchedules />}
+      {tab === 'checklists' && <Checklists />}
+      {tab === 'rules' && <Rules />}
+      {tab === 'terminals' && <Terminals />}
+      {tab === 'integrations' && <Integrations />}
+      {tab === 'import' && <Import />}
+      {tab === 'audit' && <AuditLog />}
+    </>
+  );
+}
+
+function Users() {
+  const { data, loading, error, reload } = useApi<any[]>('/api/users');
+  const [edit, setEdit] = useState<any>(null);
+  const toast = useToast();
+  return (
+    <Card title="Users & roles" actions={<Button size="sm" icon={<LuPlus />} onClick={() => setEdit({ roles: ['driver'], status: 'active' })}>Add user</Button>} pad={false}>
+      <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
+        <Table rows={data!} onRow={setEdit} cols={[
+          { key: 'name', header: 'Name', mobile: 'title', render: (r: any) => <span className="font-semibold">{r.name}</span> }, { key: 'login', header: 'Login', render: (r: any) => r.email || r.phone || '—' },
+          { key: 'roles', header: 'Roles', render: (r: any) => <div className="flex flex-wrap gap-1">{r.roles.map((x: string) => <Badge key={x} tone={x === 'admin' ? 'purple' : x === 'manager' ? 'blue' : 'gray'}>{label(x)}</Badge>)}</div> },
+          { key: 'status', header: 'Status', render: (r: any) => <>{<StatusBadge value={r.status} />}{r.locked_until && new Date(r.locked_until) > new Date() && <Badge tone="red" className="ml-1">Locked</Badge>}</> },
+          { key: 'last_login_at', header: 'Last login', render: (r: any) => (r.last_login_at ? ago(r.last_login_at) : 'Never') }]} />
+      )}</Loadable>
+      <UserModal user={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); toast('User saved'); }} />
+    </Card>
+  );
+}
+
+function UserModal({ user, onClose, onSaved }: { user: any; onClose: () => void; onSaved: () => void }) {
+  const { can } = useAuth();
+  const [f, setF] = useState<any>({});
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (user) { setF({ ...user, password: '', pin: '' }); setErr(null); } }, [user]);
+  if (!user) return null;
+  const isNew = !user.id;
+  const office = f.roles?.some((r: string) => r !== 'driver');
+  const toggle = (r: string) => setF({ ...f, roles: f.roles.includes(r) ? f.roles.filter((x: string) => x !== r) : [...f.roles, r] });
+  return (
+    <Modal open onClose={onClose} title={isNew ? 'Add user' : `Edit ${user.name}`} footer={<>
+      {!isNew && user.locked_until && <Button variant="ghost" className="mr-auto" onClick={async () => { await post(`/api/users/${user.id}/unlock`); onSaved(); }}>Unlock account</Button>}
+      <Button variant="secondary" onClick={onClose}>Cancel</Button>
+      <Button loading={busy} onClick={async () => {
+        setBusy(true); setErr(null);
+        const body: any = { name: f.name, email: f.email || null, phone: f.phone || null, roles: f.roles, status: f.status };
+        if (f.password) body.password = f.password;
+        if (f.pin) body.pin = f.pin;
+        try { isNew ? await post('/api/users', body) : await patch(`/api/users/${user.id}`, body); onSaved(); } catch (e) { setErr(e); } finally { setBusy(false); }
+      }}>Save</Button></>}>
+      <div className="space-y-3">
+        <Field label="Full name" required error={err?.fields?.name}><Input value={f.name || ''} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+        <Field label="Roles" required>
+          <div className="grid grid-cols-2 gap-2">{ROLES.filter((r) => can('users.manage') || !['admin', 'manager'].includes(r)).map((r) => (
+            <label key={r} className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm"><input type="checkbox" className="mt-0.5 h-4 w-4 accent-blue-600" checked={f.roles?.includes(r)} onChange={() => toggle(r)} /><span><b>{label(r)}</b><br /><span className="text-xs text-slate-500">{ROLE_HELP[r]}</span></span></label>
+          ))}</div>
+        </Field>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Email (office login)" error={err?.fields?.email}><Input type="email" value={f.email || ''} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
+          <Field label="Mobile phone (driver login)"><Input type="tel" value={f.phone || ''} onChange={(e) => setF({ ...f, phone: e.target.value })} /></Field>
+          {(office || f.email) && <Field label={isNew ? 'Password' : 'New password'} hint="At least 10 characters"><Input type="password" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></Field>}
+          {(f.roles?.includes('driver') || f.phone) && <Field label={isNew ? '6-digit PIN' : 'New PIN'} hint="Driver signs in with phone + PIN"><Input inputMode="numeric" maxLength={6} value={f.pin} onChange={(e) => setF({ ...f, pin: e.target.value.replace(/\D/g, '') })} /></Field>}
+        </div>
+        {!isNew && <Field label="Status"><Segmented value={f.status} onChange={(v) => setF({ ...f, status: v })} options={[{ value: 'active', label: 'Active', tone: 'green' }, { value: 'inactive', label: 'Deactivated' }] as any} /></Field>}
+        {isNew && f.roles?.includes('driver') && <p className="text-xs text-slate-500">A driver profile is created automatically (or linked to an existing driver with the same phone number).</p>}
+        <ErrorBox error={err} />
+      </div>
+    </Modal>
+  );
+}
+
+function Vendors() {
+  const { data, loading, error, reload } = useApi<any[]>('/api/vendors');
+  const [edit, setEdit] = useState<any>(null);
+  return (
+    <Card title="Vendors / outside shops" actions={<Button size="sm" icon={<LuPlus />} onClick={() => setEdit({})}>Add vendor</Button>} pad={false}>
+      <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => <Table rows={data!} onRow={setEdit} cols={[{ key: 'name', header: 'Vendor', mobile: 'title' }, { key: 'phone', header: 'Phone' }, { key: 'email', header: 'Email' }, { key: 'spend', header: 'Total spend', render: (r: any) => money(r.spend_cents) }]} />}</Loadable>
+      <VendorModal open={!!edit} initial={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />
+    </Card>
+  );
+}
+
+function PmSchedules() {
+  const { data, loading, error, reload } = useApi<any[]>('/api/pm/schedules');
+  const { data: templates } = useApi<any[]>('/api/checklists');
+  const [edit, setEdit] = useState<any>(null);
+  const [err, setErr] = useState<any>(null);
+  const toast = useToast();
+  return (
+    <>
+      <Card title="PM schedules" actions={<Button size="sm" icon={<LuPlus />} onClick={() => setEdit({ equipment_type: 'tractor', active: true })}>Add schedule</Button>} pad={false}>
+        <p className="border-b border-slate-100 px-4 py-2.5 text-sm text-slate-600">A PM is due when <b>any</b> interval is reached (miles, days or engine hours). "Due soon" warnings start before that.</p>
+        <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => <Table rows={data!} onRow={setEdit} cols={[
+          { key: 'name', header: 'PM', mobile: 'title', render: (r: any) => <span className="font-semibold">{r.name}</span> }, { key: 'equipment_type', header: 'Applies to', render: (r: any) => label(r.equipment_type) },
+          { key: 'int', header: 'Every', render: (r: any) => [r.interval_miles && `${r.interval_miles.toLocaleString()} mi`, r.interval_days && `${r.interval_days} days`, r.interval_engine_hours && `${r.interval_engine_hours} engine h`].filter(Boolean).join(' or ') },
+          { key: 'soon', header: 'Warn before', render: (r: any) => [r.interval_miles && `${r.due_soon_miles} mi`, r.interval_days && `${r.due_soon_days} days`, r.interval_engine_hours && `${r.due_soon_hours} h`].filter(Boolean).join(' / ') },
+          { key: 'template_name', header: 'Checklist' }, { key: 'active', header: 'Active', render: (r: any) => (r.active ? <Badge tone="green">Yes</Badge> : <Badge>No</Badge>) }]} />}</Loadable>
+      </Card>
+      {edit && (
+        <Modal open onClose={() => setEdit(null)} title={edit.id ? 'Edit PM schedule' : 'Add PM schedule'} footer={<><Button variant="secondary" onClick={() => setEdit(null)}>Cancel</Button><Button onClick={async () => {
+          setErr(null);
+          const body = { name: edit.name, equipment_type: edit.equipment_type, interval_miles: edit.interval_miles || null, interval_days: edit.interval_days || null, interval_engine_hours: edit.interval_engine_hours || null,
+            due_soon_miles: edit.due_soon_miles || null, due_soon_days: edit.due_soon_days || null, due_soon_hours: edit.due_soon_hours || null, checklist_template_id: edit.checklist_template_id || null, active: edit.active !== false };
+          try { edit.id ? await patch(`/api/pm/schedules/${edit.id}`, body) : await post('/api/pm/schedules', body); setEdit(null); reload(); toast('Schedule saved'); } catch (e) { setErr(e); }
+        }}>Save</Button></>}>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Name" required className="sm:col-span-2"><Input value={edit.name || ''} onChange={(e) => setEdit({ ...edit, name: e.target.value })} placeholder="e.g. PM-A Service" /></Field>
+            <Field label="Applies to"><Select value={edit.equipment_type} onChange={(e) => setEdit({ ...edit, equipment_type: e.target.value })}>{['tractor', 'straight_truck', 'trailer', 'reefer', 'other'].map((t) => <option key={t} value={t}>{label(t)}</option>)}</Select></Field>
+            <Field label="Checklist"><Select value={edit.checklist_template_id || ''} onChange={(e) => setEdit({ ...edit, checklist_template_id: e.target.value })}><option value="">—</option>{(templates || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</Select></Field>
+            <Field label="Every … miles"><Input inputMode="numeric" value={edit.interval_miles ?? ''} onChange={(e) => setEdit({ ...edit, interval_miles: e.target.value })} /></Field>
+            <Field label="Warn … miles before"><Input inputMode="numeric" value={edit.due_soon_miles ?? ''} onChange={(e) => setEdit({ ...edit, due_soon_miles: e.target.value })} placeholder="1500" /></Field>
+            <Field label="Every … days"><Input inputMode="numeric" value={edit.interval_days ?? ''} onChange={(e) => setEdit({ ...edit, interval_days: e.target.value })} /></Field>
+            <Field label="Warn … days before"><Input inputMode="numeric" value={edit.due_soon_days ?? ''} onChange={(e) => setEdit({ ...edit, due_soon_days: e.target.value })} placeholder="14" /></Field>
+            <Field label="Every … engine hours"><Input inputMode="numeric" value={edit.interval_engine_hours ?? ''} onChange={(e) => setEdit({ ...edit, interval_engine_hours: e.target.value })} /></Field>
+            <Field label="Warn … hours before"><Input inputMode="numeric" value={edit.due_soon_hours ?? ''} onChange={(e) => setEdit({ ...edit, due_soon_hours: e.target.value })} placeholder="50" /></Field>
+            <div className="sm:col-span-2"><Checkbox label="Active" checked={edit.active !== false} onChange={(v) => setEdit({ ...edit, active: v })} /></div>
+          </div>
+          <div className="mt-3"><ErrorBox error={err} /></div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function Checklists() {
+  const { data, loading, error, reload } = useApi<any[]>('/api/checklists');
+  const [edit, setEdit] = useState<any>(null);
+  const [err, setErr] = useState<any>(null);
+  const toast = useToast();
+  const toText = (items: any[]) => items.map((i) => `${i.section} | ${i.label}${i.is_dot_item ? ' | DOT' : ''}`).join('\n');
+  const parse = (t: string) => t.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const p = l.split('|').map((x) => x.trim()); return p.length === 1 ? { section: 'General', label: p[0], is_dot_item: false } : { section: p[0] || 'General', label: p[1], is_dot_item: /dot/i.test(p[2] || '') }; });
+  return (
+    <>
+      <Card title="Inspection checklists" actions={<Button size="sm" icon={<LuPlus />} onClick={() => setEdit({ name: '', kind: 'pm', text: '' })}>Add checklist</Button>} pad={false}>
+        <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => <Table rows={data!} onRow={(r: any) => setEdit({ ...r, text: toText(r.items) })} cols={[
+          { key: 'name', header: 'Checklist', mobile: 'title', render: (r: any) => <span className="font-semibold">{r.name}</span> }, { key: 'equipment_type', header: 'For', render: (r: any) => (r.equipment_type ? label(r.equipment_type) : 'All') },
+          { key: 'items', header: 'Items', render: (r: any) => r.items.length }, { key: 'version', header: 'Version', render: (r: any) => `v${r.version}` }]} />}</Loadable>
+      </Card>
+      {edit && (
+        <Modal open wide onClose={() => setEdit(null)} title={edit.id ? `Edit "${edit.name}"` : 'Add checklist'} footer={<><Button variant="secondary" onClick={() => setEdit(null)}>Cancel</Button><Button onClick={async () => {
+          setErr(null);
+          try {
+            const items = parse(edit.text);
+            if (edit.id) await put(`/api/checklists/${edit.id}/items`, { items }); else await post('/api/checklists', { name: edit.name, kind: edit.kind, equipment_type: edit.equipment_type || null, items });
+            setEdit(null); reload(); toast('Checklist saved');
+          } catch (e) { setErr(e); }
+        }}>Save</Button></>}>
+          <div className="space-y-3">
+            {!edit.id && <div className="grid gap-3 sm:grid-cols-2"><Field label="Name" required><Input value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></Field>
+              <Field label="For equipment type"><Select value={edit.equipment_type || ''} onChange={(e) => setEdit({ ...edit, equipment_type: e.target.value })}><option value="">All</option>{['tractor', 'straight_truck', 'trailer', 'reefer'].map((t) => <option key={t} value={t}>{label(t)}</option>)}</Select></Field></div>}
+            <Field label="Items — one per line: Section | Item | DOT (optional)" hint="Editing creates a new version. Past inspections keep the items they were done with.">
+              <Textarea rows={14} className="font-mono text-xs" value={edit.text} onChange={(e) => setEdit({ ...edit, text: e.target.value })} placeholder={'Brakes | Check brake adjustment | DOT\nTires | Tread depth & pressures'} />
+            </Field>
+            <ErrorBox error={err} />
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function Rules() {
+  const { data, loading, error, reload } = useApi<any>('/api/settings');
+  const [f, setF] = useState<any>(null);
+  const [err, setErr] = useState<any>(null);
+  const toast = useToast();
+  useEffect(() => { if (data) setF({ ...data, pretrip_text: data.pretrip_items.join('\n'), auto_dollars: data.invoice_auto_approve_under_cents / 100 }); }, [data]);
+  if (loading || !f) return <Loadable loading error={error} onRetry={reload}>{() => null}</Loadable>;
+  const n = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
+  const save = async () => {
+    setErr(null);
+    try {
+      await patch('/api/settings', {
+        odometer_jump_miles: Number(f.odometer_jump_miles), out_too_long_hours: Number(f.out_too_long_hours), block_checkout_expired_driver_docs: !!f.block_checkout_expired_driver_docs,
+        invoice_auto_approve_under_cents: Math.round(Number(f.auto_dollars || 0) * 100), yard_check_required_daily: !!f.yard_check_required_daily, yard_check_due_hour: Number(f.yard_check_due_hour),
+        daily_digest_hour: Number(f.daily_digest_hour), pretrip_items: f.pretrip_text.split('\n').map((x: string) => x.trim()).filter(Boolean), samsara_import_types: f.samsara_import_types,
+      });
+      reload(); toast('Settings saved');
+    } catch (e) { setErr(e); }
+  };
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Card title="Check-in / check-out">
+        <div className="space-y-3">
+          <Field label="Flag odometer jumps larger than (miles)"><Input inputMode="numeric" value={f.odometer_jump_miles} onChange={n('odometer_jump_miles')} /></Field>
+          <Field label="Flag units checked out longer than (hours)"><Input inputMode="numeric" value={f.out_too_long_hours} onChange={n('out_too_long_hours')} /></Field>
+          <Checkbox label="Block check-out when the driver's CDL or medical card is expired" checked={!!f.block_checkout_expired_driver_docs} onChange={(v) => setF({ ...f, block_checkout_expired_driver_docs: v })} />
+          <Field label="Pre-trip / post-trip checklist items (one per line)"><Textarea rows={8} value={f.pretrip_text} onChange={n('pretrip_text')} /></Field>
+        </div>
+      </Card>
+      <div className="space-y-4">
+        <Card title="Invoices"><Field label="Auto-approve invoices under ($)" hint="0 = every invoice needs manager approval"><Input inputMode="decimal" value={f.auto_dollars} onChange={n('auto_dollars')} /></Field></Card>
+        <Card title="Yard check & reminders">
+          <div className="space-y-3">
+            <Checkbox label="A yard check is required every day" checked={!!f.yard_check_required_daily} onChange={(v) => setF({ ...f, yard_check_required_daily: v })} />
+            <Field label="Remind if not done by (hour, 0–23)"><Input inputMode="numeric" value={f.yard_check_due_hour} onChange={n('yard_check_due_hour')} /></Field>
+            <Field label="Daily summary email to managers at (hour, 0–23)"><Input inputMode="numeric" value={f.daily_digest_hour} onChange={n('daily_digest_hour')} /></Field>
+          </div>
+        </Card>
+        <Card title="Samsara alert types to import">
+          <div className="grid grid-cols-2 gap-2">{['safety', 'fault', 'hos', 'dvir', 'geofence'].map((t) => <Checkbox key={t} label={label(t)} checked={f.samsara_import_types.includes(t)} onChange={(v) => setF({ ...f, samsara_import_types: v ? [...f.samsara_import_types, t] : f.samsara_import_types.filter((x: string) => x !== t) })} />)}</div>
+        </Card>
+        <ErrorBox error={err} />
+        <div className="flex justify-end"><Button onClick={save}>Save settings</Button></div>
+      </div>
+    </div>
+  );
+}
+
+function Terminals() {
+  const { data, reload } = useApi<any[]>('/api/terminals');
+  const [name, setName] = useState('');
+  return (
+    <Card title="Terminals / yards" pad={false}>
+      <Table rows={data || []} cols={[{ key: 'name', header: 'Name', mobile: 'title' }, { key: 'address', header: 'Address' }, { key: 'timezone', header: 'Time zone' }]} />
+      <div className="flex gap-2 border-t border-slate-100 p-3"><Input placeholder="New terminal name" value={name} onChange={(e) => setName(e.target.value)} /><Button disabled={name.trim().length < 2} onClick={async () => { await post('/api/terminals', { name }); setName(''); reload(); }}>Add</Button></div>
+    </Card>
+  );
+}
+
+function Integrations() {
+  const { can } = useAuth();
+  const { data, loading, reload } = useApi<any>('/api/integrations/samsara');
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState<any>(null);
+  if (loading || !data) return <Spinner />;
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Card title="Samsara connection">
+        <KV items={[['API token', data.enabled ? <Badge tone="green">Connected</Badge> : <Badge tone="red">Not set</Badge>], ['Webhook secret', data.webhookConfigured ? <Badge tone="green">Set</Badge> : <Badge tone="yellow">Not set</Badge>],
+          ['Webhook URL', <code className="break-all text-xs">{data.webhookUrl}</code>], ['Mode', data.enabled ? 'Live' : data.demoMode ? 'Demo data' : 'Off']]} />
+        {!data.enabled && <p className="mt-3 rounded-lg bg-slate-50 p-3 text-sm text-slate-600">To connect: in Samsara go to <b>Settings → API Tokens</b>, create a read-only token (Vehicles, Drivers, Vehicle Statistics, Safety Events, DVIRs/Defects, HOS), then set <code>SAMSARA_API_TOKEN</code> on the server and restart. For real-time alerts, add a webhook in Samsara pointing to the URL above and set <code>SAMSARA_WEBHOOK_SECRET</code>.</p>}
+        {data.enabled && can('integrations.manage') && <Button className="mt-3" icon={<LuRefreshCw />} loading={busy} onClick={async () => { setBusy(true); try { setRes(await post('/api/integrations/samsara/sync')); reload(); } catch (e) { setRes([{ resource: 'sync', ok: false, error: (e as Error).message }]); } finally { setBusy(false); } }}>Sync now</Button>}
+        {res && <ul className="mt-3 space-y-1 text-sm">{res.map((r: any) => <li key={r.resource}>{r.ok ? '✅' : '❌'} {r.resource}{r.error && <span className="text-red-700"> — {r.error}</span>}</li>)}</ul>}
+      </Card>
+      <Card title="Sync status" pad={false}>
+        <Table rows={data.state} empty="No sync has run yet." cols={[{ key: 'resource', header: 'Data', mobile: 'title', render: (r: any) => label(r.resource) }, { key: 'last_success_at', header: 'Last success', render: (r: any) => (r.last_success_at ? ago(r.last_success_at) : 'Never') },
+          { key: 'err', header: 'Last error', render: (r: any) => (r.last_error ? <span className="text-red-700">{r.last_error.slice(0, 120)}</span> : '—') }]} />
+      </Card>
+    </div>
+  );
+}
+
+const TEMPLATES: Record<string, string> = {
+  equipment: 'unit_number,type,year,make,model,vin,plate,plate_state,ownership,odometer,in_service_date\n101,tractor,2021,Freightliner,Cascadia,1FUJHHDR0MLM00001,TX123456,TX,owned,412300,2021-02-15\nT-201,trailer,2020,Utility,4000D-X,,TX654321,TX,owned,,2020-05-01\n',
+  drivers: 'name,phone,employee_id,cdl_number,cdl_state,cdl_class,cdl_expiry,medical_expiry,hire_date\nJames Wilson,2145550101,E101,TX4400000,TX,A,2027-12-31,2027-06-30,2022-03-01\n',
+  pm_baseline: 'unit_number,pm_name,last_done_date,last_done_odometer\n101,PM-A Service,2026-10-01,405000\n101,DOT Annual Inspection,2026-05-10,\n',
+  documents: 'owner_type,owner,doc_type,number,expires_at\nequipment,101,Registration / IRP cab card,IRP-101,2027-03-31\ndriver,James Wilson,DOT medical card,MED-1,2027-06-30\ncompany,,IFTA license,IFTA-TX-4410,2026-12-31\n',
+};
+
+function Import() {
+  const [kind, setKind] = useState('equipment');
+  const [csv, setCsv] = useState('');
+  const [res, setRes] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const run = async (dry: boolean) => { setBusy(true); setErr(null); try { setRes(await post(`/api/import/${kind}`, { csv, dry_run: dry })); } catch (e) { setErr(e); } finally { setBusy(false); } };
+  const download = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([TEMPLATES[kind]], { type: 'text/csv' })); a.download = `template-${kind}.csv`; a.click(); };
+  return (
+    <Card title="Import from spreadsheets">
+      <div className="space-y-4">
+        <p className="text-sm text-slate-600">Move your existing records in. Save your Excel sheet as <b>CSV</b>, upload it, and run a <b>test import</b> first — nothing is saved until you confirm. Import units before PM history and documents.</p>
+        <div className="flex flex-wrap items-end gap-3">
+          <Field label="What are you importing?"><Select value={kind} onChange={(e) => { setKind(e.target.value); setRes(null); }} className="w-56"><option value="equipment">Units (trucks & trailers)</option><option value="drivers">Drivers</option><option value="pm_baseline">PM history (last done)</option><option value="documents">Documents & expirations</option></Select></Field>
+          <Button variant="secondary" icon={<LuDownload />} onClick={download}>Download template</Button>
+          <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold hover:bg-slate-50"><LuUpload /> Choose CSV file<input type="file" accept=".csv,text/csv" className="hidden" onChange={async (e) => { const f = e.target.files?.[0]; if (f) { setCsv(await f.text()); setRes(null); } e.target.value = ''; }} /></label>
+        </div>
+        <Textarea rows={8} className="font-mono text-xs" value={csv} onChange={(e) => setCsv(e.target.value)} placeholder="…or paste CSV here (first line = column headers)" />
+        <ErrorBox error={err} />
+        <div className="flex gap-2"><Button variant="secondary" loading={busy} disabled={!csv.trim()} onClick={() => run(true)}>Test import</Button>{res?.dry_run && res.ok > 0 && <Button loading={busy} onClick={() => run(false)}>Import {res.ok} rows for real</Button>}</div>
+        {res && (
+          <div>
+            <p className="mb-2 text-sm"><b>{res.dry_run ? 'Test result' : 'Imported'}:</b> {res.ok} OK · <span className={res.failed ? 'font-semibold text-red-700' : ''}>{res.failed} with errors</span> of {res.total}{!res.dry_run && ' ✅'}</p>
+            <div className="max-h-72 overflow-auto rounded-lg border border-slate-200"><Table rows={res.results.map((r: any, i: number) => ({ ...r, id: String(i) }))} cols={[{ key: 'row', header: 'Row' }, { key: 'ok', header: '', render: (r: any) => (r.ok ? '✅' : '❌') }, { key: 'message', header: 'Result', mobile: 'title' }]} /></div>
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function AuditLog() {
+  const [table, setTable] = useState('');
+  const { data, loading, error, reload } = useApi<any[]>(`/api/audit${table ? `?table=${table}` : ''}`);
+  return (
+    <Card title="Audit log — every change, by whom, when" actions={<Select value={table} onChange={(e) => setTable(e.target.value)} className="h-9 w-48"><option value="">All records</option>{['equipment', 'drivers', 'defects', 'work_orders', 'inspections', 'invoices', 'documents', 'users', 'check_events', 'yard_checks', 'samsara_events', 'settings'].map((t) => <option key={t} value={t}>{label(t)}</option>)}</Select>} pad={false}>
+      <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => <Table rows={data!.map((r) => ({ ...r, id: String(r.id) }))} cols={[
+        { key: 'changed_at', header: 'When', render: (r: any) => dateTime(r.changed_at), mobile: 'title' }, { key: 'changed_by_name', header: 'Who', render: (r: any) => r.changed_by_name || 'System' },
+        { key: 'action', header: 'Action', render: (r: any) => label(r.action) }, { key: 'table_name', header: 'Record', render: (r: any) => label(r.table_name) },
+        { key: 'changes', header: 'Changes', render: (r: any) => <span className="line-clamp-2 text-xs text-slate-600">{r.action === 'create' ? 'Created' : Object.keys(r.after || {}).filter((k) => k !== 'locked_at').slice(0, 5).map((k) => `${k.replace(/_/g, ' ')}: ${JSON.stringify(r.before?.[k] ?? null)} → ${JSON.stringify(r.after[k])}`).join('; ')}</span> },
+        { key: 'reason', header: 'Reason', render: (r: any) => r.reason || '' }]} />}</Loadable>
+    </Card>
+  );
+}
+
+export function Account() {
+  const { user, logout, refresh } = useAuth();
+  const toast = useToast();
+  const [pw, setPw] = useState({ current: '', next: '' });
+  const [pin, setPin] = useState({ current: '', next: '' });
+  const [err, setErr] = useState<any>(null);
+  const prefs = user?.notification_prefs || {};
+  return (
+    <div className="mx-auto max-w-xl space-y-4">
+      <PageHeader title="My account" subtitle={`${user?.name} · ${user?.roles.map(label).join(', ')}`} />
+      <Card title="Notifications"><div className="space-y-2"><Checkbox label="Email me important alerts" checked={prefs.email !== false} onChange={async (v) => { await patch('/api/auth/preferences', { email: v }); refresh(); toast('Saved'); }} /></div></Card>
+      {user?.email && (
+        <Card title="Change password">
+          <div className="space-y-3"><Field label="Current password"><Input type="password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} /></Field><Field label="New password" hint="At least 10 characters"><Input type="password" autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} /></Field>
+            <Button onClick={async () => { setErr(null); try { await post('/api/auth/change-password', pw); setPw({ current: '', next: '' }); toast('Password changed'); } catch (e) { setErr(e); } }}>Change password</Button></div>
+        </Card>
+      )}
+      {user?.phone && (
+        <Card title="Change PIN">
+          <div className="space-y-3"><Field label="Current PIN"><Input inputMode="numeric" type="password" value={pin.current} onChange={(e) => setPin({ ...pin, current: e.target.value })} /></Field><Field label="New 6-digit PIN"><Input inputMode="numeric" type="password" maxLength={6} value={pin.next} onChange={(e) => setPin({ ...pin, next: e.target.value.replace(/\D/g, '') })} /></Field>
+            <Button onClick={async () => { setErr(null); try { await post('/api/auth/change-pin', pin); setPin({ current: '', next: '' }); toast('PIN changed'); } catch (e) { setErr(e); } }}>Change PIN</Button></div>
+        </Card>
+      )}
+      <ErrorBox error={err} />
+      <Button variant="secondary" className="w-full" onClick={logout}>Sign out</Button>
+    </div>
+  );
+}
+export { LuTrash2 };

@@ -1,0 +1,345 @@
+// Alerts (Samsara), webhook, documents, notifications, files, settings, audit history, CSV import.
+import { z } from 'zod';
+import { audit } from '../lib/audit.js';
+import { hasPerm, perm, requireUser } from '../lib/auth.js';
+import { config } from '../lib/config.js';
+import { parseCsv } from '../lib/csv.js';
+import { getForUpdate, insertRow, softDelete, updateRow, zOptDate, zOptStr } from '../lib/crud.js';
+import { one, pool, q, tx } from '../lib/db.js';
+import { HttpError, Router, badRequest, conflict, forbidden, notFound, rateLimit } from '../lib/http.js';
+import { ALLOWED_MIME, downloadUrl, newStorageKey, readLocal, uploadUrl, writeLocal } from '../lib/storage.js';
+import { handleWebhook, runFullSync, samsaraEnabled, verifyWebhook } from '../integrations/samsara.js';
+import { createDefect } from '../services/defects.js';
+import { createWorkOrder } from '../services/workorders.js';
+import { DEFAULT_SETTINGS, getSettings } from '../services/settings.js';
+import { recalcPm } from '../services/pm.js';
+import { normPhone } from './auth.js';
+
+export function registerRecords(r: Router) {
+  // ── Alerts ──
+  r.get('/api/alerts', perm('alerts.view'), async (ctx) => {
+    const p: unknown[] = []; const where = ['TRUE'];
+    const st = ctx.query.status || 'new';
+    if (st !== 'all') { p.push(st.split(',')); where.push(`s.status = ANY($${p.length}::text[])`); }
+    if (ctx.query.category) { p.push(ctx.query.category.split(',')); where.push(`s.category = ANY($${p.length}::text[])`); }
+    if (ctx.query.severity) { p.push(ctx.query.severity.split(',')); where.push(`s.severity = ANY($${p.length}::text[])`); }
+    if (ctx.query.driver_id) { p.push(ctx.query.driver_id); where.push(`s.driver_id = $${p.length}`); }
+    if (ctx.query.equipment_id) { p.push(ctx.query.equipment_id); where.push(`s.equipment_id = $${p.length}`); }
+    if (ctx.query.from) { p.push(ctx.query.from); where.push(`s.occurred_at >= $${p.length}::date`); }
+    if (ctx.query.to) { p.push(ctx.query.to); where.push(`s.occurred_at < $${p.length}::date + 1`); }
+    if (ctx.query.id) { p.push(ctx.query.id); where.splice(0, where.length, `s.id = $${p.length}`); }
+    const limit = Math.min(Number(ctx.query.limit) || 200, 500);
+    return q(`SELECT s.id, s.event_type, s.category, s.severity, s.occurred_at, s.lat, s.lng, s.address, s.description, s.video_url, s.status, s.reviewed_at, s.action, s.action_note,
+      s.work_order_id, s.defect_id, s.driver_id, s.equipment_id, d.name AS driver_name, e.unit_number, u.name AS reviewed_by_name
+      FROM samsara_events s LEFT JOIN drivers d ON d.id = s.driver_id LEFT JOIN equipment e ON e.id = s.equipment_id LEFT JOIN users u ON u.id = s.reviewed_by
+      WHERE ${where.join(' AND ')} ORDER BY s.occurred_at DESC LIMIT ${limit}`, p);
+  });
+
+  r.get('/api/alerts/count', async (ctx) => {
+    if (!hasPerm(ctx, 'alerts.view')) return { new: 0 };
+    return one(`SELECT count(*)::int AS new, count(*) FILTER (WHERE severity = 'high')::int AS high FROM samsara_events WHERE status = 'new'`);
+  });
+
+  r.post('/api/alerts/:id/review', perm('alerts.view'), async (ctx) => {
+    const b = z.object({ action: z.enum(['coaching', 'work_order', 'dismissed', 'none']), note: zOptStr,
+      work_order: z.object({ description: z.string().trim().min(3), priority: z.enum(['urgent', 'high', 'normal', 'low']).optional() }).optional(),
+      defect_severity: z.enum(['critical', 'major', 'minor']).optional() }).parse(ctx.body);
+    if (b.action === 'work_order' && !hasPerm(ctx, 'workorders.edit') && !hasPerm(ctx, 'defects.report')) throw forbidden();
+    if (b.action !== 'work_order' && !hasPerm(ctx, 'alerts.review')) throw forbidden();
+    if (b.action === 'dismissed' && !b.note) throw badRequest('Give a reason for dismissing.');
+    return tx(async (db) => {
+      const ev = await one(`SELECT * FROM samsara_events WHERE id = $1 FOR UPDATE`, [ctx.params.id], db);
+      if (!ev) throw notFound();
+      let woId = null, defectId = null;
+      if (b.action === 'work_order') {
+        if (!ev.equipment_id) throw badRequest('This alert is not linked to a unit.');
+        if (hasPerm(ctx, 'workorders.edit')) {
+          const wo = await createWorkOrder(db, ctx, { equipment_id: ev.equipment_id, source: ev.category === 'fault' ? 'fault_code' : 'alert', category: ev.category === 'fault' ? 'engine' : 'other',
+            description: b.work_order?.description || `${ev.event_type}: ${ev.description ?? ''}`, priority: b.work_order?.priority ?? 'high' });
+          woId = wo.id;
+        } else {
+          const df = await createDefect(db, ctx, { equipment_id: ev.equipment_id, source: ev.category === 'fault' ? 'fault_code' : 'alert', source_id: ev.id, category: ev.category,
+            description: `${ev.event_type}: ${ev.description ?? ''}`, severity: b.defect_severity ?? 'major' });
+          defectId = df.id;
+        }
+      }
+      const status = b.action === 'dismissed' ? 'dismissed' : b.action === 'none' ? 'reviewed' : 'actioned';
+      const after = await one(`UPDATE samsara_events SET status = $2, reviewed_by = $3, reviewed_at = now(), action = $4, action_note = $5, work_order_id = COALESCE($6, work_order_id), defect_id = COALESCE($7, defect_id) WHERE id = $1 RETURNING *`,
+        [ev.id, status, ctx.user!.id, b.action, b.note ?? null, woId, defectId], db);
+      await audit(db, ctx, 'samsara_events', ev.id, 'status_change', { status: ev.status }, { status, action: b.action, note: b.note }, b.note);
+      return after;
+    });
+  });
+
+  r.post('/api/alerts/review-bulk', perm('alerts.review'), async (ctx) => {
+    const b = z.object({ ids: z.array(z.string().uuid()).min(1).max(500), note: zOptStr }).parse(ctx.body);
+    return tx(async (db) => {
+      const rows = await q(`UPDATE samsara_events SET status = 'reviewed', reviewed_by = $2, reviewed_at = now(), action = 'none', action_note = $3 WHERE id = ANY($1::uuid[]) AND status = 'new' RETURNING id`, [b.ids, ctx.user!.id, b.note ?? null], db);
+      for (const x of rows) await audit(db, ctx, 'samsara_events', x.id, 'status_change', { status: 'new' }, { status: 'reviewed' }, 'bulk review');
+      return { updated: rows.length };
+    });
+  });
+
+  // Samsara webhook (no session; verified by HMAC signature)
+  r.raw('POST', '/api/integrations/samsara/webhook', async (ctx) => {
+    rateLimit(`wh:${ctx.ip}`, 600, 60_000);
+    const ok = verifyWebhook(ctx.rawBody!, ctx.req.headers['x-samsara-timestamp'] as string, ctx.req.headers['x-samsara-signature'] as string);
+    if (!ok) throw new HttpError(401, 'invalid signature');
+    let payload: any;
+    try { payload = JSON.parse(ctx.rawBody!.toString('utf8')); } catch { throw badRequest('invalid json'); }
+    // respond fast; process right after
+    setImmediate(() => handleWebhook(payload).catch((e) => console.error('[webhook]', e)));
+    return { ok: true };
+  });
+
+  r.get('/api/integrations/samsara', perm('alerts.view'), async () => ({
+    enabled: samsaraEnabled(), demoMode: config.samsara.demoMode && !samsaraEnabled(), webhookConfigured: !!config.samsara.webhookSecret,
+    webhookUrl: `${config.appUrl}/api/integrations/samsara/webhook`, state: await q(`SELECT * FROM samsara_sync_state ORDER BY resource`),
+  }));
+  r.post('/api/integrations/samsara/sync', perm('integrations.manage'), async () => {
+    if (!samsaraEnabled()) throw badRequest('Add SAMSARA_API_TOKEN to the server environment first.');
+    return runFullSync('all');
+  });
+
+  // ── Documents & expirations ──
+  const docSchema = z.object({ owner_type: z.enum(['equipment', 'driver', 'company']), owner_id: z.string().uuid().optional().nullable(), doc_type: z.string().trim().min(2),
+    number: zOptStr, issued_at: zOptDate, expires_at: zOptDate, file_id: z.string().uuid().optional().nullable(), reminder_days: z.array(z.number().int().min(0).max(365)).optional(), notes: zOptStr });
+  const DOCS = `SELECT doc.*, CASE doc.owner_type WHEN 'equipment' THEN e.unit_number WHEN 'driver' THEN d.name ELSE 'Company' END AS owner_name,
+      CASE WHEN doc.expires_at IS NULL THEN 'no_expiry' WHEN doc.expires_at < current_date THEN 'expired' WHEN doc.expires_at <= current_date + 30 THEN 'expiring' ELSE 'valid' END AS expiry_status,
+      doc.expires_at - current_date AS days_left
+    FROM documents doc LEFT JOIN equipment e ON doc.owner_type = 'equipment' AND e.id = doc.owner_id LEFT JOIN drivers d ON doc.owner_type = 'driver' AND d.id = doc.owner_id`;
+  r.get('/api/documents', async (ctx) => {
+    const u = requireUser(ctx);
+    const p: unknown[] = []; const where = ['doc.deleted_at IS NULL'];
+    if (!hasPerm(ctx, 'documents.view')) { if (!u.driverId) throw forbidden(); p.push(u.driverId); where.push(`doc.owner_type = 'driver' AND doc.owner_id = $${p.length}`); }
+    if (ctx.query.owner_type) { p.push(ctx.query.owner_type); where.push(`doc.owner_type = $${p.length}`); }
+    if (ctx.query.owner_id) { p.push(ctx.query.owner_id); where.push(`doc.owner_id = $${p.length}`); }
+    if (ctx.query.status === 'attention') where.push(`doc.expires_at <= current_date + 60`);
+    return q(`${DOCS} WHERE ${where.join(' AND ')} ORDER BY doc.expires_at NULLS LAST`, p);
+  });
+  r.post('/api/documents', perm('documents.edit'), async (ctx) => {
+    const b = docSchema.parse(ctx.body);
+    if (b.owner_type !== 'company' && !b.owner_id) throw badRequest('Pick the unit or driver.');
+    return tx(async (db) => {
+      const d = await insertRow(db, ctx, 'documents', { ...b, reminder_days: b.reminder_days ?? [60, 30, 7] });
+      if (b.file_id) await db.query(`UPDATE files SET linked_type = 'document', linked_id = $1 WHERE id = $2`, [d.id, b.file_id]);
+      await syncDriverExpiry(db, ctx, d);
+      return d;
+    });
+  });
+  r.patch('/api/documents/:id', perm('documents.edit'), async (ctx) => {
+    const b = docSchema.partial().parse(ctx.body);
+    return tx(async (db) => {
+      const d = await updateRow(db, ctx, 'documents', ctx.params.id, { ...b, ...(b.expires_at !== undefined ? { last_reminder_sent_for: null } : {}) });
+      if (b.file_id) await db.query(`UPDATE files SET linked_type = 'document', linked_id = $1 WHERE id = $2`, [d.id, b.file_id]);
+      await syncDriverExpiry(db, ctx, d);
+      return d;
+    });
+  });
+  r.delete('/api/documents/:id', perm('documents.edit'), async (ctx) => tx((db) => softDelete(db, ctx, 'documents', ctx.params.id)));
+
+  // ── Notifications ──
+  r.get('/api/notifications', async (ctx) => {
+    const u = requireUser(ctx);
+    const rows = await q(`SELECT * FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 100`, [u.id]);
+    const unread = await one(`SELECT count(*)::int n FROM notifications WHERE user_id = $1 AND read_at IS NULL`, [u.id]);
+    return { items: rows, unread: unread.n };
+  });
+  r.post('/api/notifications/read', async (ctx) => {
+    const u = requireUser(ctx);
+    const b = z.object({ ids: z.array(z.string().uuid()).optional() }).parse(ctx.body || {});
+    await q(`UPDATE notifications SET read_at = now() WHERE user_id = $1 AND read_at IS NULL ${b.ids ? 'AND id = ANY($2::uuid[])' : ''}`, b.ids ? [u.id, b.ids] : [u.id]);
+    return { ok: true };
+  });
+
+  // ── Files ──
+  r.post('/api/files', async (ctx) => {
+    const u = requireUser(ctx);
+    const b = z.object({ filename: z.string().trim().min(1).max(200), mime_type: z.string(), size_bytes: z.number().int().positive() }).parse(ctx.body);
+    if (!ALLOWED_MIME.includes(b.mime_type)) throw badRequest('Only photos (JPG/PNG/HEIC/WebP), PDF or CSV files can be uploaded.');
+    if (b.size_bytes > config.storage.maxBytes) throw badRequest(`File is too large (max ${Math.round(config.storage.maxBytes / 1048576)} MB).`);
+    rateLimit(`upload:${u.id}`, 120, 60 * 60_000);
+    const key = newStorageKey(b.filename);
+    const f = await one(`INSERT INTO files (storage_key, filename, mime_type, size_bytes, uploaded_by) VALUES ($1,$2,$3,$4,$5) RETURNING id`, [key, b.filename, b.mime_type, b.size_bytes, u.id]);
+    return { id: f.id, upload_url: uploadUrl(f.id, key, b.mime_type), method: 'PUT', headers: { 'Content-Type': b.mime_type } };
+  });
+  r.post('/api/files/:id/complete', async (ctx) => {
+    const u = requireUser(ctx);
+    const f = await one(`UPDATE files SET status = 'uploaded' WHERE id = $1 AND uploaded_by = $2 RETURNING id`, [ctx.params.id, u.id]);
+    if (!f) throw notFound();
+    return { ok: true };
+  });
+  // local-storage upload target (dev / single server). With S3 the browser uploads straight to the bucket.
+  r.raw('PUT', '/api/files/:id/content', async (ctx) => {
+    const u = requireUser(ctx);
+    if (config.storage.driver !== 'local') throw notFound();
+    const f = await one(`SELECT * FROM files WHERE id = $1 AND uploaded_by = $2 AND status = 'pending'`, [ctx.params.id, u.id]);
+    if (!f) throw notFound();
+    if (!ctx.rawBody?.length) throw badRequest('Empty file');
+    await writeLocal(f.storage_key, ctx.rawBody);
+    await q(`UPDATE files SET status = 'uploaded', size_bytes = $2 WHERE id = $1`, [f.id, ctx.rawBody.length]);
+    return { ok: true };
+  });
+  r.get('/api/files/:id', async (ctx) => {
+    requireUser(ctx);
+    const f = await one(`SELECT * FROM files WHERE id = $1 AND deleted_at IS NULL`, [ctx.params.id]);
+    if (!f) throw notFound();
+    await assertFileAccess(ctx, f);
+    return { id: f.id, filename: f.filename, mime_type: f.mime_type, url: downloadUrl(f.id, f.storage_key, f.filename) };
+  });
+  r.get('/api/files/:id/content', async (ctx) => {
+    requireUser(ctx);
+    const f = await one(`SELECT * FROM files WHERE id = $1 AND deleted_at IS NULL AND status = 'uploaded'`, [ctx.params.id]);
+    if (!f || config.storage.driver !== 'local') throw notFound();
+    await assertFileAccess(ctx, f);
+    const data = await readLocal(f.storage_key);
+    ctx.res.writeHead(200, { 'Content-Type': f.mime_type, 'Content-Length': data.length, 'Cache-Control': 'private, max-age=3600', 'Content-Disposition': `inline; filename="${f.filename.replace(/"/g, '')}"` });
+    ctx.res.end(data);
+    ctx.handled = true;
+  });
+
+  // ── Settings ──
+  r.get('/api/settings', async (ctx) => { requireUser(ctx); return getSettings(); });
+  r.patch('/api/settings', perm('settings.manage'), async (ctx) => {
+    const b = z.record(z.any()).parse(ctx.body);
+    return tx(async (db) => {
+      const before = await getSettings(db);
+      for (const [k, v] of Object.entries(b)) {
+        if (!(k in DEFAULT_SETTINGS)) throw badRequest(`Unknown setting ${k}`);
+        const def = (DEFAULT_SETTINGS as any)[k];
+        if (typeof def !== typeof v || Array.isArray(def) !== Array.isArray(v)) throw badRequest(`Setting ${k} has the wrong type.`);
+        await db.query(`INSERT INTO settings (key, value, updated_by) VALUES ($1,$2::jsonb,$3) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now(), updated_by = EXCLUDED.updated_by`, [k, JSON.stringify(v), ctx.user!.id]);
+      }
+      const after = await getSettings(db);
+      await audit(db, ctx, 'settings', null, 'update', before, after);
+      return after;
+    });
+  });
+
+  // ── Audit history ──
+  r.get('/api/audit', perm('audit.view'), async (ctx) => {
+    const p: unknown[] = []; const where = ['TRUE'];
+    if (ctx.query.table) { p.push(ctx.query.table); where.push(`a.table_name = $${p.length}`); }
+    if (ctx.query.record_id) { p.push(ctx.query.record_id); where.push(`a.record_id = $${p.length}`); }
+    if (ctx.query.user_id) { p.push(ctx.query.user_id); where.push(`a.changed_by = $${p.length}`); }
+    return q(`SELECT a.*, u.name AS changed_by_name FROM audit_log a LEFT JOIN users u ON u.id = a.changed_by WHERE ${where.join(' AND ')} ORDER BY a.changed_at DESC, a.id DESC LIMIT 300`, p);
+  });
+  // history of one record — visible to anyone who can see the module (used by the "History" panel)
+  r.get('/api/history/:table/:id', async (ctx) => {
+    requireUser(ctx);
+    const allowed: Record<string, Parameters<typeof hasPerm>[1]> = { equipment: 'equipment.view', defects: 'defects.viewAll', work_orders: 'workorders.view', inspections: 'pm.view', invoices: 'invoices.view', drivers: 'drivers.view', documents: 'documents.view', yard_checks: 'yard.view', samsara_events: 'alerts.view' };
+    const pm = allowed[ctx.params.table];
+    if (!pm || !hasPerm(ctx, pm)) throw forbidden();
+    return q(`SELECT a.id, a.action, a.changed_at, a.reason, a.before, a.after, u.name AS changed_by_name FROM audit_log a LEFT JOIN users u ON u.id = a.changed_by WHERE a.table_name = $1 AND a.record_id = $2 ORDER BY a.changed_at DESC, a.id DESC LIMIT 200`, [ctx.params.table, ctx.params.id]);
+  });
+
+  // ── CSV import (units, drivers, PM baselines, documents) ──
+  r.post('/api/import/:kind', perm('import.run'), async (ctx) => {
+    const kind = ctx.params.kind;
+    const b = z.object({ csv: z.string().min(1).max(5_000_000), dry_run: z.boolean().default(true) }).parse(ctx.body);
+    const rows = parseCsv(b.csv);
+    if (!rows.length) throw badRequest('No rows found. The first line must be the column headers.');
+    if (rows.length > 5000) throw badRequest('Import at most 5,000 rows at a time.');
+    const results: { row: number; ok: boolean; message: string }[] = [];
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (let i = 0; i < rows.length; i++) {
+        await client.query('SAVEPOINT r');
+        try {
+          const msg = await importRow(client, ctx, kind, rows[i]);
+          await client.query('RELEASE SAVEPOINT r');
+          results.push({ row: i + 2, ok: true, message: msg });
+        } catch (e) {
+          await client.query('ROLLBACK TO SAVEPOINT r');
+          const m = e instanceof z.ZodError ? e.issues.map((x) => `${x.path.join('.')}: ${x.message}`).join('; ') : (e as Error).message;
+          results.push({ row: i + 2, ok: false, message: m });
+        }
+      }
+      if (b.dry_run) await client.query('ROLLBACK');
+      else { await client.query('COMMIT'); await recalcPm(); }
+    } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; }
+    finally { client.release(); }
+    return { dry_run: b.dry_run, total: rows.length, ok: results.filter((x) => x.ok).length, failed: results.filter((x) => !x.ok).length, results };
+  });
+}
+
+async function syncDriverExpiry(db: any, ctx: any, d: any) {
+  // keep driver CDL / medical expiry columns in sync with the document of that type (used by check-out rules)
+  if (d.owner_type !== 'driver' || !d.owner_id) return;
+  const t = d.doc_type.toLowerCase();
+  const col = /med/.test(t) ? 'medical_expiry' : /cdl|license/.test(t) ? 'cdl_expiry' : null;
+  if (col) await updateRow(db, ctx, 'drivers', d.owner_id, { [col]: d.expires_at });
+}
+
+async function assertFileAccess(ctx: any, f: any) {
+  const u = ctx.user;
+  if (f.uploaded_by === u.id) return;
+  const map: Record<string, any> = { defect: 'defects.viewAll', invoice: 'invoices.view', check_event: 'checkin.viewAll', yard_entry: 'yard.view', document: 'documents.view', inspection: 'pm.view', work_order: 'workorders.view' };
+  if (f.linked_type && map[f.linked_type] && hasPerm(ctx, map[f.linked_type])) return;
+  if (f.linked_type === 'defect') { const d = await one(`SELECT reported_by FROM defects WHERE id = $1`, [f.linked_id]); if (d?.reported_by === u.id) return; }
+  if (hasPerm(ctx, 'audit.view')) return;
+  throw notFound();
+}
+
+const yes = (v?: string) => /^(y|yes|true|1|x)$/i.test(v || '');
+const dateOrNull = (v?: string) => {
+  if (!v) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  const m = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (m) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+  throw new Error(`Date "${v}" not understood — use YYYY-MM-DD or MM/DD/YYYY`);
+};
+const intOrNull = (v?: string) => { if (!v) return null; const n = Number(v.replace(/[,\s]/g, '')); if (!Number.isFinite(n)) throw new Error(`"${v}" is not a number`); return Math.round(n); };
+
+async function importRow(db: any, ctx: any, kind: string, row: Record<string, string>): Promise<string> {
+  if (kind === 'equipment') {
+    const unit = row.unit_number || row.unit || row.unit_no;
+    if (!unit) throw new Error('unit_number is required');
+    const type = (row.type || 'tractor').toLowerCase().replace(/\s+/g, '_');
+    if (!['tractor', 'straight_truck', 'trailer', 'reefer', 'other'].includes(type)) throw new Error(`type "${row.type}" must be tractor, straight_truck, trailer, reefer or other`);
+    const data: any = { type, year: intOrNull(row.year), make: row.make || null, model: row.model || null, vin: row.vin ? row.vin.toUpperCase() : null, plate: row.plate || null, plate_state: row.plate_state || null,
+      ownership: (row.ownership || 'owned').toLowerCase().replace(/[\s-]+/g, '_'), in_service_date: dateOrNull(row.in_service_date), trailer_subtype: row.trailer_subtype || null };
+    const ex = await one(`SELECT * FROM equipment WHERE lower(unit_number) = lower($1) AND deleted_at IS NULL`, [unit], db);
+    let id;
+    if (ex) { await updateRow(db, ctx, 'equipment', ex.id, data, { before: ex }); id = ex.id; }
+    else id = (await insertRow(db, ctx, 'equipment', { unit_number: unit, ...data })).id;
+    const odo = intOrNull(row.odometer || row.current_odometer);
+    if (odo) await db.query(`UPDATE equipment SET current_odometer = GREATEST(COALESCE(current_odometer,0), $2), odometer_updated_at = now() WHERE id = $1`, [id, odo]);
+    if (odo) await db.query(`INSERT INTO odometer_readings (equipment_id, reading, source, recorded_by) VALUES ($1,$2,'import',$3)`, [id, odo, ctx.user.id]);
+    return ex ? `Updated unit ${unit}` : `Added unit ${unit}`;
+  }
+  if (kind === 'drivers') {
+    if (!row.name) throw new Error('name is required');
+    const phone = row.phone ? normPhone(row.phone) : null;
+    const data: any = { name: row.name, phone, employee_id: row.employee_id || null, cdl_number: row.cdl_number || null, cdl_state: row.cdl_state || null, cdl_class: row.cdl_class || null,
+      cdl_expiry: dateOrNull(row.cdl_expiry), medical_expiry: dateOrNull(row.medical_expiry), hire_date: dateOrNull(row.hire_date) };
+    const ex = await one(`SELECT * FROM drivers WHERE deleted_at IS NULL AND ((employee_id IS NOT NULL AND employee_id = $1) OR ($2::text IS NOT NULL AND phone = $2) OR lower(name) = lower($3)) LIMIT 1`, [data.employee_id, phone, row.name], db);
+    if (ex) { await updateRow(db, ctx, 'drivers', ex.id, data, { before: ex }); return `Updated ${row.name}`; }
+    await insertRow(db, ctx, 'drivers', data);
+    return `Added ${row.name}`;
+  }
+  if (kind === 'pm_baseline') {
+    const eq = await one(`SELECT id FROM equipment WHERE lower(unit_number) = lower($1) AND deleted_at IS NULL`, [row.unit_number || row.unit], db);
+    if (!eq) throw new Error(`Unit "${row.unit_number || row.unit}" not found — import units first`);
+    const s = await one(`SELECT id FROM pm_schedules WHERE lower(name) = lower($1) AND deleted_at IS NULL`, [row.pm_name || row.pm], db);
+    if (!s) throw new Error(`PM schedule "${row.pm_name || row.pm}" not found`);
+    const done = dateOrNull(row.last_done_date || row.done_on);
+    if (!done) throw new Error('last_done_date is required');
+    const { markPmDone } = await import('../services/pm.js');
+    await markPmDone(db, eq.id, s.id, new Date(done + 'T12:00:00Z'), intOrNull(row.last_done_odometer || row.odometer), intOrNull(row.last_done_engine_hours), null);
+    return `PM baseline set for ${row.unit_number || row.unit}`;
+  }
+  if (kind === 'documents') {
+    const ownerType = (row.owner_type || 'equipment').toLowerCase();
+    let ownerId = null;
+    if (ownerType === 'equipment') ownerId = (await one(`SELECT id FROM equipment WHERE lower(unit_number) = lower($1) AND deleted_at IS NULL`, [row.owner || row.unit_number], db))?.id;
+    else if (ownerType === 'driver') ownerId = (await one(`SELECT id FROM drivers WHERE lower(name) = lower($1) AND deleted_at IS NULL`, [row.owner || row.driver], db))?.id;
+    if (ownerType !== 'company' && !ownerId) throw new Error(`${ownerType} "${row.owner}" not found`);
+    if (!row.doc_type) throw new Error('doc_type is required');
+    const d = await insertRow(db, ctx, 'documents', { owner_type: ownerType, owner_id: ownerId, doc_type: row.doc_type, number: row.number || null, expires_at: dateOrNull(row.expires_at || row.expiry), issued_at: dateOrNull(row.issued_at) });
+    await syncDriverExpiry(db, ctx, d);
+    return `Added ${row.doc_type} for ${row.owner || 'company'}`;
+  }
+  throw new Error(`Unknown import type ${kind}`);
+}

@@ -1,0 +1,237 @@
+// Check in/out, status board, defects, work orders.
+import { z } from 'zod';
+import { hasPerm, perm, requireUser } from '../lib/auth.js';
+import { pageParams, softDelete, updateRow, zOptInt, zOptNum, zOptStr } from '../lib/crud.js';
+import { one, pool, q, tx } from '../lib/db.js';
+import { Router, badRequest, forbidden, notFound } from '../lib/http.js';
+import { checkoutBlockers, submitCheck } from '../services/checkin.js';
+import { assignDefect, changeSeverity, closeDefect, createDefect, markNoRepairNeeded, markRepaired } from '../services/defects.js';
+import { addPart, completeWorkOrder, createWorkOrder, removePart, reopenWorkOrder, updateWorkOrder } from '../services/workorders.js';
+import { getSettings } from '../services/settings.js';
+
+const SEV = z.enum(['critical', 'major', 'minor']);
+const defectIn = z.object({ description: z.string().trim().min(3, 'Describe the problem'), severity: SEV, category: zOptStr, photo_ids: z.array(z.string().uuid()).optional() });
+
+const checkSchema = z.object({
+  type: z.enum(['out', 'in']),
+  equipment_id: z.string().uuid(),
+  trailer_id: z.string().uuid().optional().nullable(),
+  driver_id: z.string().uuid().optional().nullable(),
+  odometer: zOptInt,
+  odometer_source: z.enum(['samsara', 'driver', 'samsara_corrected']).optional(),
+  fuel_pct: zOptInt.refine((v) => v === null || (v >= 0 && v <= 100), '0–100'),
+  def_pct: zOptInt.refine((v) => v === null || (v >= 0 && v <= 100), '0–100'),
+  lat: zOptNum, lng: zOptNum,
+  checklist: z.array(z.object({ item: z.string(), ok: z.boolean(), note: z.string().optional() })).optional(),
+  notes: zOptStr,
+  defects: z.array(defectIn).optional(),
+  photo_ids: z.array(z.string().uuid()).optional(),
+  client_id: z.string().uuid().optional().nullable(),
+  occurred_at: z.string().datetime({ offset: true }).optional().nullable(),
+});
+
+const DEFECT_SELECT = `SELECT d.*, e.unit_number, e.type AS equipment_type, e.status AS equipment_status,
+  ru.name AS reported_by_name, au.name AS assigned_to_name, pu.name AS repaired_by_name, cu.name AS closed_by_name,
+  w.wo_number, EXTRACT(EPOCH FROM (now() - d.reported_at))/3600 AS age_hours
+  FROM defects d JOIN equipment e ON e.id = d.equipment_id
+  LEFT JOIN users ru ON ru.id = d.reported_by LEFT JOIN users au ON au.id = d.assigned_to
+  LEFT JOIN users pu ON pu.id = d.repaired_by LEFT JOIN users cu ON cu.id = d.closed_by
+  LEFT JOIN work_orders w ON w.id = d.work_order_id`;
+
+const WO_SELECT = (costs: boolean) => `SELECT w.id, w.wo_number, w.equipment_id, w.source, w.category, w.description, w.status, w.priority, w.assigned_to,
+  w.opened_at, w.started_at, w.completed_at, w.odometer, w.engine_hours, w.labor_hours, w.warranty, w.resolution, w.signed_by, w.signed_at, w.locked_at,
+  w.invoice_id, w.created_at, w.created_by, w.updated_at,
+  ${costs ? 'w.labor_rate_cents, w.parts_cost_cents, w.total_cost_cents,' : ''}
+  e.unit_number, e.type AS equipment_type, u.name AS assigned_to_name, s.name AS signed_by_name, c.name AS created_by_name
+  FROM work_orders w JOIN equipment e ON e.id = w.equipment_id LEFT JOIN users u ON u.id = w.assigned_to
+  LEFT JOIN users s ON s.id = w.signed_by LEFT JOIN users c ON c.id = w.created_by`;
+
+export function registerOperations(r: Router) {
+  // ── Check in / out ──
+  r.get('/api/checkin/blockers/:equipmentId', perm('checkin.submit'), async (ctx) => {
+    const u = requireUser(ctx);
+    const driverId = ctx.query.driver_id || u.driverId;
+    const eq = await one(`SELECT e.id, e.unit_number, e.type, e.status, e.current_odometer, e.odometer_updated_at, e.fuel_pct, e.def_pct, e.samsara_vehicle_id, ot.driver_id AS out_driver_id, ot.trailer_id AS out_trailer_id
+      FROM equipment e LEFT JOIN open_trips ot ON ot.equipment_id = e.id WHERE e.id = $1 AND e.deleted_at IS NULL`, [ctx.params.equipmentId]);
+    if (!eq) throw notFound();
+    const s = await getSettings();
+    return { equipment: eq, blockers: eq.out_driver_id ? [] : await checkoutBlockers(pool, eq.id, driverId), checkedOut: !!eq.out_driver_id, pretripItems: s.pretrip_items };
+  });
+
+  r.post('/api/checkin', perm('checkin.submit'), async (ctx) => {
+    const u = requireUser(ctx);
+    const b = checkSchema.parse(ctx.body);
+    let driverId = b.driver_id ?? u.driverId;
+    if (!driverId) throw badRequest('Your login is not linked to a driver profile. Ask a manager to link it.');
+    // drivers can only submit for themselves; dispatch/managers can submit on behalf of a driver
+    if (driverId !== u.driverId && !hasPerm(ctx, 'checkin.viewAll')) throw forbidden('You can only check in/out for yourself.');
+    return tx((db) => submitCheck(db, ctx, { ...b, driver_id: driverId!, defects: b.defects as any }));
+  });
+
+  r.get('/api/checkin/events', async (ctx) => {
+    const u = requireUser(ctx);
+    const all = hasPerm(ctx, 'checkin.viewAll');
+    if (!all && !u.driverId) throw forbidden();
+    const { limit, offset } = pageParams(ctx.query);
+    const p: unknown[] = [];
+    const where = ['c.deleted_at IS NULL'];
+    if (!all) { p.push(u.driverId); where.push(`c.driver_id = $${p.length}`); }
+    if (ctx.query.equipment_id) { p.push(ctx.query.equipment_id); where.push(`c.equipment_id = $${p.length}`); }
+    if (ctx.query.driver_id && all) { p.push(ctx.query.driver_id); where.push(`c.driver_id = $${p.length}`); }
+    if (ctx.query.from) { p.push(ctx.query.from); where.push(`c.occurred_at >= $${p.length}::date`); }
+    if (ctx.query.to) { p.push(ctx.query.to); where.push(`c.occurred_at < $${p.length}::date + 1`); }
+    if (ctx.query.flagged === '1') where.push(`jsonb_array_length(c.flagged_reasons) > 0`);
+    p.push(limit, offset);
+    return q(`SELECT c.*, e.unit_number, t.unit_number AS trailer_number, d.name AS driver_name
+      FROM check_events c JOIN equipment e ON e.id = c.equipment_id LEFT JOIN equipment t ON t.id = c.trailer_id JOIN drivers d ON d.id = c.driver_id
+      WHERE ${where.join(' AND ')} ORDER BY c.occurred_at DESC LIMIT $${p.length - 1} OFFSET $${p.length}`, p);
+  });
+
+  r.get('/api/checkin/mine', async (ctx) => {
+    const u = requireUser(ctx);
+    if (!u.driverId) return { trip: null, recent: [] };
+    const trip = await one(`SELECT t.*, e.unit_number, e.current_odometer, e.fuel_pct, tr.unit_number AS trailer_number FROM open_trips t JOIN equipment e ON e.id = t.equipment_id LEFT JOIN equipment tr ON tr.id = t.trailer_id WHERE t.driver_id = $1`, [u.driverId]);
+    const recent = await q(`SELECT c.id, c.type, c.occurred_at, c.odometer, e.unit_number FROM check_events c JOIN equipment e ON e.id = c.equipment_id WHERE c.driver_id = $1 AND c.deleted_at IS NULL ORDER BY c.occurred_at DESC LIMIT 10`, [u.driverId]);
+    return { trip, recent };
+  });
+
+  r.get('/api/board', perm('board.view'), async (ctx) => {
+    const s = await getSettings();
+    const rows = await q(`SELECT e.id, e.unit_number, e.type, e.status, e.current_odometer, e.fuel_pct, e.last_location, e.location_updated_at, e.terminal_id,
+        ot.out_at, d.name AS driver_name, tr.unit_number AS trailer_number,
+        EXTRACT(EPOCH FROM (now() - ot.out_at))/3600 AS hours_out,
+        (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS open_defects
+      FROM equipment e LEFT JOIN open_trips ot ON ot.equipment_id = e.id LEFT JOIN drivers d ON d.id = ot.driver_id LEFT JOIN equipment tr ON tr.id = ot.trailer_id
+      WHERE e.deleted_at IS NULL AND e.status NOT IN ('sold','inactive') ORDER BY e.unit_number`);
+    return rows.map((x) => ({ ...x, board_status: x.status === 'oos' ? 'oos' : x.status === 'in_shop' ? 'in_shop' : x.out_at ? 'out' : 'in_yard', too_long: x.hours_out > s.out_too_long_hours }));
+  });
+
+  // ── Defects ──
+  r.get('/api/defects', async (ctx) => {
+    const u = requireUser(ctx);
+    const all = hasPerm(ctx, 'defects.viewAll');
+    const p: unknown[] = []; const where = ['d.deleted_at IS NULL'];
+    if (!all) { p.push(u.id); where.push(`d.reported_by = $${p.length}`); }
+    const st = ctx.query.status || 'active';
+    if (st === 'active') where.push(`d.status IN ('open','assigned','in_repair')`);
+    else if (st !== 'all') { p.push(st.split(',')); where.push(`d.status = ANY($${p.length}::text[])`); }
+    if (ctx.query.severity) { p.push(ctx.query.severity.split(',')); where.push(`d.severity = ANY($${p.length}::text[])`); }
+    if (ctx.query.equipment_id) { p.push(ctx.query.equipment_id); where.push(`d.equipment_id = $${p.length}`); }
+    if (ctx.query.assigned_to === 'me') { p.push(u.id); where.push(`d.assigned_to = $${p.length}`); }
+    if (ctx.query.search) { p.push(`%${ctx.query.search}%`); where.push(`(d.description ILIKE $${p.length} OR e.unit_number ILIKE $${p.length})`); }
+    return q(`${DEFECT_SELECT} WHERE ${where.join(' AND ')} ORDER BY CASE d.severity WHEN 'critical' THEN 0 WHEN 'major' THEN 1 ELSE 2 END, d.reported_at DESC LIMIT 500`, p);
+  });
+
+  r.get('/api/defects/:id', async (ctx) => {
+    const u = requireUser(ctx);
+    const d = await one(`${DEFECT_SELECT} WHERE d.id = $1`, [ctx.params.id]);
+    if (!d || (!hasPerm(ctx, 'defects.viewAll') && d.reported_by !== u.id)) throw notFound();
+    const photos = await q(`SELECT id, filename, mime_type FROM files WHERE linked_type = 'defect' AND linked_id = $1 AND deleted_at IS NULL AND status = 'uploaded'`, [d.id]);
+    return { ...d, photos };
+  });
+
+  r.post('/api/defects', perm('defects.report'), async (ctx) => {
+    const b = defectIn.extend({ equipment_id: z.string().uuid(), client_id: z.string().uuid().optional().nullable() }).parse(ctx.body);
+    return tx((db) => createDefect(db, ctx, { ...b, source: 'manual', category: b.category ?? 'other' }));
+  });
+
+  r.post('/api/defects/:id/assign', perm('defects.resolve'), async (ctx) => {
+    const b = z.object({ user_id: z.string().uuid().nullable() }).parse(ctx.body);
+    return tx((db) => assignDefect(db, ctx, ctx.params.id, b.user_id));
+  });
+  r.post('/api/defects/:id/repaired', perm('defects.resolve'), async (ctx) => {
+    const b = z.object({ notes: z.string(), work_order_id: z.string().uuid().optional().nullable() }).parse(ctx.body);
+    return tx((db) => markRepaired(db, ctx, ctx.params.id, b.notes, b.work_order_id));
+  });
+  r.post('/api/defects/:id/no-repair', perm('defects.resolve'), async (ctx) => {
+    const b = z.object({ reason: z.string() }).parse(ctx.body);
+    return tx((db) => markNoRepairNeeded(db, ctx, ctx.params.id, b.reason));
+  });
+  r.post('/api/defects/:id/close', perm('defects.resolve'), async (ctx) => {
+    const b = z.object({ note: zOptStr }).parse(ctx.body || {});
+    return tx((db) => closeDefect(db, ctx, ctx.params.id, b.note ?? undefined));
+  });
+  r.post('/api/defects/:id/severity', perm('defects.resolve'), async (ctx) => {
+    const b = z.object({ severity: SEV, reason: z.string().default('') }).parse(ctx.body);
+    return tx((db) => changeSeverity(db, ctx, ctx.params.id, b.severity, b.reason));
+  });
+
+  // ── Work orders ──
+  const woSchema = z.object({
+    equipment_id: z.string().uuid(),
+    source: z.enum(['defect', 'pm', 'fault_code', 'manual', 'alert']).optional(),
+    category: z.string().trim().max(40).optional(),
+    description: z.string().trim().min(3, 'Describe the work'),
+    priority: z.enum(['urgent', 'high', 'normal', 'low']).optional(),
+    assigned_to: z.string().uuid().optional().nullable(),
+    odometer: zOptInt, engine_hours: zOptNum,
+    labor_rate_cents: z.number().int().min(0).optional(),
+    warranty: z.boolean().optional(),
+    defect_ids: z.array(z.string().uuid()).optional(),
+    client_id: z.string().uuid().optional().nullable(),
+  });
+
+  r.get('/api/work-orders', perm('workorders.view'), async (ctx) => {
+    const costs = hasPerm(ctx, 'costs.view');
+    const p: unknown[] = []; const where = ['w.deleted_at IS NULL'];
+    const st = ctx.query.status || 'active';
+    if (st === 'active') where.push(`w.status IN ('open','in_progress','waiting_parts')`);
+    else if (st !== 'all') { p.push(st.split(',')); where.push(`w.status = ANY($${p.length}::text[])`); }
+    if (ctx.query.equipment_id) { p.push(ctx.query.equipment_id); where.push(`w.equipment_id = $${p.length}`); }
+    if (ctx.query.assigned_to === 'me') { p.push(ctx.user!.id); where.push(`w.assigned_to = $${p.length}`); }
+    if (ctx.query.category) { p.push(ctx.query.category); where.push(`w.category = $${p.length}`); }
+    if (ctx.query.from) { p.push(ctx.query.from); where.push(`w.opened_at >= $${p.length}::date`); }
+    if (ctx.query.to) { p.push(ctx.query.to); where.push(`w.opened_at < $${p.length}::date + 1`); }
+    if (ctx.query.search) { p.push(`%${ctx.query.search}%`, ctx.query.search.replace(/^#/, '')); where.push(`(w.description ILIKE $${p.length - 1} OR e.unit_number ILIKE $${p.length - 1} OR w.wo_number::text = $${p.length})`); }
+    return q(`${WO_SELECT(costs)} WHERE ${where.join(' AND ')} ORDER BY CASE w.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, w.opened_at DESC LIMIT 500`, p);
+  });
+
+  r.get('/api/work-orders/:id', perm('workorders.view'), async (ctx) => {
+    const costs = hasPerm(ctx, 'costs.view');
+    const wo = await one(`${WO_SELECT(costs)} WHERE w.id = $1`, [ctx.params.id]);
+    if (!wo) throw notFound();
+    const [parts, defects, invoice] = await Promise.all([
+      costs ? q(`SELECT * FROM work_order_parts WHERE work_order_id = $1 AND deleted_at IS NULL ORDER BY created_at`, [wo.id]) : q(`SELECT id, part_number, description, qty FROM work_order_parts WHERE work_order_id = $1 AND deleted_at IS NULL ORDER BY created_at`, [wo.id]),
+      q(`SELECT id, description, severity, status FROM defects WHERE work_order_id = $1 AND deleted_at IS NULL`, [wo.id]),
+      wo.invoice_id && costs ? one(`SELECT i.id, i.invoice_number, i.total_cents, i.status, v.name AS vendor_name FROM invoices i JOIN vendors v ON v.id = i.vendor_id WHERE i.id = $1`, [wo.invoice_id]) : null,
+    ]);
+    return { ...wo, parts, defects, invoice };
+  });
+
+  r.post('/api/work-orders', perm('workorders.edit'), async (ctx) => {
+    const b = woSchema.parse(ctx.body);
+    return tx((db) => createWorkOrder(db, ctx, { ...b, source: b.source ?? (b.defect_ids?.length ? 'defect' : 'manual') }));
+  });
+
+  r.patch('/api/work-orders/:id', perm('workorders.edit'), async (ctx) => {
+    const b = woSchema.omit({ equipment_id: true, defect_ids: true, client_id: true }).partial()
+      .extend({ status: z.enum(['open', 'in_progress', 'waiting_parts', 'cancelled']).optional(), labor_hours: zOptNum, invoice_id: z.string().uuid().optional().nullable() }).parse(ctx.body);
+    if (!hasPerm(ctx, 'costs.view')) delete (b as any).labor_rate_cents;
+    return tx((db) => updateWorkOrder(db, ctx, ctx.params.id, b));
+  });
+
+  r.post('/api/work-orders/:id/parts', perm('workorders.edit'), async (ctx) => {
+    const b = z.object({ part_number: zOptStr, description: z.string().trim().min(1), qty: z.number().positive().default(1), unit_cost_cents: z.number().int().min(0).default(0) }).parse(ctx.body);
+    return tx((db) => addPart(db, ctx, ctx.params.id, b));
+  });
+  r.delete('/api/work-orders/:id/parts/:partId', perm('workorders.edit'), async (ctx) => tx((db) => removePart(db, ctx, ctx.params.id, ctx.params.partId).then(() => ({ ok: true }))));
+
+  r.post('/api/work-orders/:id/complete', perm('workorders.edit'), async (ctx) => {
+    const b = z.object({ resolution: z.string(), signature_name: z.string(), signature_file_id: z.string().uuid().optional().nullable(), labor_hours: zOptNum, odometer: zOptInt }).parse(ctx.body);
+    return tx((db) => completeWorkOrder(db, ctx, ctx.params.id, b));
+  });
+  r.post('/api/work-orders/:id/reopen', perm('workorders.reopen'), async (ctx) => {
+    const b = z.object({ reason: z.string() }).parse(ctx.body);
+    return tx((db) => reopenWorkOrder(db, ctx, ctx.params.id, b.reason));
+  });
+  r.post('/api/work-orders/:id/link-defect', perm('workorders.edit'), async (ctx) => {
+    const b = z.object({ defect_id: z.string().uuid() }).parse(ctx.body);
+    return tx(async (db) => {
+      const wo = await one(`SELECT equipment_id FROM work_orders WHERE id = $1`, [ctx.params.id], db);
+      const df = await one(`SELECT equipment_id FROM defects WHERE id = $1`, [b.defect_id], db);
+      if (!wo || !df || wo.equipment_id !== df.equipment_id) throw badRequest('Defect and work order must be for the same unit.');
+      return updateRow(db, ctx, 'defects', b.defect_id, { work_order_id: ctx.params.id });
+    });
+  });
+  r.delete('/api/work-orders/:id', perm('workorders.reopen'), async (ctx) => tx((db) => softDelete(db, ctx, 'work_orders', ctx.params.id, ctx.query.reason)));
+}

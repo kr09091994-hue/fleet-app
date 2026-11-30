@@ -1,0 +1,63 @@
+import React, { useEffect } from 'react';
+import { useAuth } from './lib/auth';
+import { flushQueue } from './lib/offline';
+import { match, useLocation } from './lib/router';
+import { Layout } from './components/Layout';
+import { Empty, LinkButton, Spinner } from './components/ui';
+import { Login } from './pages/Login';
+import { Dashboard, Notifications } from './pages/Dashboard';
+import { CheckInOut, ReportDefect } from './pages/CheckIn';
+import { Board, DriverDetail, Drivers, EquipmentDetail, EquipmentList } from './pages/Equipment';
+import { DefectDetail, DefectsList, WorkOrderDetail, WorkOrderNew, WorkOrdersList } from './pages/Repairs';
+import { InspectionForm, PmBoard, YardCheckNew, YardDetail, YardHistory } from './pages/Inspections';
+import { Alerts, Documents, InvoiceDetail, InvoiceForm, InvoicesList, Reports } from './pages/Office';
+import { Account, Settings } from './pages/Settings';
+
+type R = [string, (p: Record<string, string>) => React.ReactNode, string?];
+const ROUTES: R[] = [
+  ['/', () => <Dashboard />],
+  ['/check', () => <CheckInOut />, 'checkin.submit'],
+  ['/report-defect', () => <ReportDefect />, 'defects.report'],
+  ['/board', () => <Board />, 'board.view'],
+  ['/equipment', () => <EquipmentList />, 'equipment.view'],
+  ['/equipment/:id', (p) => <EquipmentDetail key={p.id} id={p.id} />, 'equipment.view'],
+  ['/drivers', () => <Drivers />, 'drivers.view'],
+  ['/drivers/:id', (p) => <DriverDetail key={p.id} id={p.id} />],
+  ['/defects', () => <DefectsList />, 'defects.viewAll'],
+  ['/defects/:id', (p) => <DefectDetail key={p.id} id={p.id} />],
+  ['/work-orders', () => <WorkOrdersList />, 'workorders.view'],
+  ['/work-orders/new', () => <WorkOrderNew />, 'workorders.edit'],
+  ['/work-orders/:id', (p) => <WorkOrderDetail key={p.id} id={p.id} />, 'workorders.view'],
+  ['/pm', () => <PmBoard />, 'pm.view'],
+  ['/inspections/:id', (p) => <InspectionForm key={p.id} id={p.id} />, 'pm.view'],
+  ['/yard', () => <YardHistory />],
+  ['/yard/new', () => <YardCheckNew />, 'yard.submit'],
+  ['/yard/:id', (p) => <YardDetail key={p.id} id={p.id} />, 'yard.view'],
+  ['/invoices', () => <InvoicesList />, 'invoices.view'],
+  ['/invoices/new', () => <InvoiceForm />, 'invoices.enter'],
+  ['/invoices/:id/edit', (p) => <InvoiceForm key={p.id} id={p.id} />, 'invoices.enter'],
+  ['/invoices/:id', (p) => <InvoiceDetail key={p.id} id={p.id} />, 'invoices.view'],
+  ['/alerts', () => <Alerts />, 'alerts.view'],
+  ['/documents', () => <Documents />, 'documents.view'],
+  ['/reports', () => <Reports />],
+  ['/settings', () => <Settings />],
+  ['/account', () => <Account />],
+  ['/notifications', () => <Notifications />],
+];
+
+export function App() {
+  const { user, loading, can } = useAuth();
+  const { path } = useLocation();
+  useEffect(() => { if (user) flushQueue(); }, [user]);
+  if (loading) return <Spinner className="min-h-screen items-center" />;
+  if (!user) return <Login />;
+  let page: React.ReactNode = <Empty>Page not found. <LinkButton to="/" variant="secondary">Go home</LinkButton></Empty>;
+  for (const [pattern, render, perm] of ROUTES) {
+    const params = match(pattern, path);
+    if (params) {
+      page = perm && !can(perm) ? <Empty>You don't have access to this page. <LinkButton to="/" variant="secondary">Go home</LinkButton></Empty> : render(params);
+      break;
+    }
+  }
+  return <Layout>{page}</Layout>;
+}
