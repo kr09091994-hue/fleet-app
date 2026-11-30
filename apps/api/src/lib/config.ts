@@ -11,7 +11,9 @@ export const config = {
   isProd: env.NODE_ENV === 'production',
   port: Number(env.PORT || 4000),
   appUrl: env.APP_URL || 'http://localhost:5173',
-  databaseUrl: env.DATABASE_URL || 'postgres://fleet:fleet@127.0.0.1:5432/fleet',
+  // DATABASE_URL first; on hosts like Railway the PG* variables (PGHOST, PGUSER, PGPASSWORD, PGDATABASE, PGPORT) also work.
+  // '' tells the pg driver to use those PG* variables.
+  databaseUrl: env.DATABASE_URL || env.DATABASE_PRIVATE_URL || (env.PGHOST ? '' : 'postgres://fleet:fleet@127.0.0.1:5432/fleet'),
   databaseSsl: bool(env.DATABASE_SSL, false),
   timezone: env.COMPANY_TIMEZONE || 'America/Chicago',
   companyName: env.COMPANY_NAME || 'Atlantic Union',
@@ -50,4 +52,17 @@ export const config = {
 if (config.isProd && config.storage.driver === 'local' && !config.storage.persistentVolume) {
   // Local disk on most cloud hosts is wiped on every deploy — refuse to lose invoices/photos.
   console.warn('[config] WARNING: STORAGE_DRIVER=local in production. Uploaded files may be lost on redeploy. Attach a volume (Railway) or use s3.');
+}
+
+// Startup diagnostics (never prints passwords): makes database connection problems obvious in the host's logs.
+{
+  const src = env.DATABASE_URL ? 'DATABASE_URL' : env.DATABASE_PRIVATE_URL ? 'DATABASE_PRIVATE_URL' : env.PGHOST ? 'PG* variables' : 'built-in default (localhost)';
+  let host = env.PGHOST || '';
+  try { if (config.databaseUrl) host = new URL(config.databaseUrl).host; } catch { host = '(unparseable URL)'; }
+  console.log(`[config] database: from ${src}, host ${host || '(none)'}; storage: ${config.storage.driver} ${config.storage.driver === 'local' ? config.storage.localDir : ''}`);
+  if (config.isProd && src.startsWith('built-in')) {
+    const names = Object.keys(env).filter((k) => /DATABASE|^PG|POSTGRES/i.test(k)).sort();
+    console.error(`[config] ERROR: no database configured. Set DATABASE_URL (Railway: Variables → Add Reference → your Postgres → DATABASE_URL). ` +
+      `Database-related variables this app can see: ${names.length ? names.map((n) => `${n}${env[n] ? '' : ' (EMPTY)'}`).join(', ') : 'none'}`);
+  }
 }
