@@ -1,0 +1,195 @@
+import { z } from 'zod';
+import { hasPerm, perm } from '../lib/auth.js';
+import { insertRow, restoreRow, softDelete, updateRow, zOptDate, zOptInt, zOptNum, zOptStr } from '../lib/crud.js';
+import { one, q, tx } from '../lib/db.js';
+import { Router, badRequest, notFound } from '../lib/http.js';
+import { recordOdometer, setEquipmentStatus } from '../services/equipment.js';
+import { recalcPm } from '../services/pm.js';
+import { normPhone } from './auth.js';
+
+const EQ_TYPES = ['tractor', 'straight_truck', 'trailer', 'reefer', 'other'] as const;
+
+const eqSchema = z.object({
+  unit_number: z.string().trim().min(1).max(30),
+  type: z.enum(EQ_TYPES),
+  trailer_subtype: zOptStr,
+  year: zOptInt, make: zOptStr, model: zOptStr,
+  vin: zOptStr.transform((v) => (v ? v.toUpperCase() : v)).refine((v) => !v || /^[A-HJ-NPR-Z0-9]{11,17}$/.test(v), 'VIN should be 17 letters/numbers (no I, O or Q)'),
+  plate: zOptStr, plate_state: zOptStr,
+  ownership: z.enum(['owned', 'leased', 'owner_operator']).optional(),
+  terminal_id: z.string().uuid().optional().nullable(),
+  in_service_date: zOptDate,
+  current_engine_hours: zOptNum,
+  samsara_vehicle_id: zOptStr,
+  oil_type: zOptStr,
+  notes: zOptStr,
+});
+
+const driverSchema = z.object({
+  name: z.string().trim().min(2),
+  phone: zOptStr, employee_id: zOptStr,
+  cdl_number: zOptStr, cdl_state: zOptStr, cdl_class: zOptStr, endorsements: zOptStr,
+  cdl_expiry: zOptDate, medical_expiry: zOptDate, hire_date: zOptDate,
+  status: z.enum(['active', 'inactive', 'terminated']).optional(),
+  terminal_id: z.string().uuid().optional().nullable(),
+  samsara_driver_id: zOptStr,
+});
+
+const EQ_LIST = `
+  SELECT e.*, t.name AS terminal_name,
+    ot.out_at, d.name AS current_driver, d.id AS current_driver_id,
+    (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS open_defects,
+    (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.severity = 'critical' AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS critical_defects,
+    (SELECT count(*)::int FROM work_orders w WHERE w.equipment_id = e.id AND w.status IN ('open','in_progress','waiting_parts') AND w.deleted_at IS NULL) AS open_work_orders,
+    (SELECT CASE WHEN bool_or(status = 'overdue') THEN 'overdue' WHEN bool_or(status = 'due_soon') THEN 'due_soon' WHEN bool_or(status = 'unknown') THEN 'unknown' WHEN count(*) > 0 THEN 'ok' END
+       FROM equipment_pm_status p WHERE p.equipment_id = e.id) AS pm_status,
+    (SELECT min(expires_at) FROM documents doc WHERE doc.owner_type = 'equipment' AND doc.owner_id = e.id AND doc.deleted_at IS NULL) AS next_doc_expiry
+  FROM equipment e
+  LEFT JOIN terminals t ON t.id = e.terminal_id
+  LEFT JOIN open_trips ot ON ot.equipment_id = e.id
+  LEFT JOIN drivers d ON d.id = ot.driver_id`;
+
+export function registerEquipment(r: Router) {
+  // ── Equipment ──
+  r.get('/api/equipment', perm('equipment.view'), async (ctx) => {
+    const { type, status, terminal_id, search, include_deleted } = ctx.query;
+    const where = [include_deleted === '1' && hasPerm(ctx, 'equipment.edit') ? 'TRUE' : 'e.deleted_at IS NULL'];
+    const p: unknown[] = [];
+    if (type) { p.push(type.split(',')); where.push(`e.type = ANY($${p.length}::text[])`); }
+    if (status) { p.push(status.split(',')); where.push(`e.status = ANY($${p.length}::text[])`); }
+    if (terminal_id) { p.push(terminal_id); where.push(`e.terminal_id = $${p.length}`); }
+    if (search) { p.push(`%${search}%`); where.push(`(e.unit_number ILIKE $${p.length} OR e.vin ILIKE $${p.length} OR e.plate ILIKE $${p.length} OR e.make ILIKE $${p.length})`); }
+    return q(`${EQ_LIST} WHERE ${where.join(' AND ')} ORDER BY e.unit_number`, p);
+  });
+
+  r.get('/api/equipment/:id', perm('equipment.view'), async (ctx) => {
+    const id = ctx.params.id;
+    const eq = await one(`${EQ_LIST} WHERE e.id = $1`, [id]);
+    if (!eq) throw notFound();
+    const costs = hasPerm(ctx, 'costs.view');
+    const [defects, workOrders, pm, checks, docs, alerts, inspections, invoices, downtime, odometer] = await Promise.all([
+      q(`SELECT d.*, u.name AS reported_by_name, a.name AS assigned_to_name FROM defects d LEFT JOIN users u ON u.id = d.reported_by LEFT JOIN users a ON a.id = d.assigned_to WHERE d.equipment_id = $1 AND d.deleted_at IS NULL ORDER BY (d.status IN ('open','assigned','in_repair')) DESC, d.reported_at DESC LIMIT 200`, [id]),
+      q(`SELECT w.id, w.wo_number, w.status, w.category, w.description, w.priority, w.opened_at, w.completed_at, w.labor_hours, ${costs ? 'w.total_cost_cents,' : ''} u.name AS assigned_to_name FROM work_orders w LEFT JOIN users u ON u.id = w.assigned_to WHERE w.equipment_id = $1 AND w.deleted_at IS NULL ORDER BY w.opened_at DESC LIMIT 200`, [id]),
+      q(`SELECT ps.*, s.name, s.interval_miles, s.interval_days, s.interval_engine_hours FROM equipment_pm_status ps JOIN pm_schedules s ON s.id = ps.pm_schedule_id WHERE ps.equipment_id = $1 ORDER BY s.name`, [id]),
+      q(`SELECT c.id, c.type, c.occurred_at, c.odometer, c.fuel_pct, c.notes, c.flagged_reasons, d.name AS driver_name FROM check_events c JOIN drivers d ON d.id = c.driver_id WHERE c.equipment_id = $1 AND c.deleted_at IS NULL ORDER BY c.occurred_at DESC LIMIT 100`, [id]),
+      q(`SELECT * FROM documents WHERE owner_type = 'equipment' AND owner_id = $1 AND deleted_at IS NULL ORDER BY expires_at NULLS LAST`, [id]),
+      q(`SELECT e.*, d.name AS driver_name FROM samsara_events e LEFT JOIN drivers d ON d.id = e.driver_id WHERE e.equipment_id = $1 ORDER BY e.occurred_at DESC LIMIT 50`, [id]),
+      q(`SELECT i.id, i.performed_at, i.status, i.result, i.odometer, s.name AS pm_name, u.name AS inspector_name FROM inspections i LEFT JOIN pm_schedules s ON s.id = i.pm_schedule_id JOIN users u ON u.id = i.inspector_id WHERE i.equipment_id = $1 AND i.deleted_at IS NULL ORDER BY i.performed_at DESC LIMIT 100`, [id]),
+      costs ? q(`SELECT i.id, i.invoice_number, i.invoice_date, i.total_cents, i.status, v.name AS vendor_name FROM invoices i JOIN vendors v ON v.id = i.vendor_id WHERE i.equipment_id = $1 AND i.deleted_at IS NULL ORDER BY i.invoice_date DESC`, [id]) : Promise.resolve([]),
+      q(`SELECT * FROM downtime_periods WHERE equipment_id = $1 ORDER BY started_at DESC LIMIT 50`, [id]),
+      q(`SELECT reading, source, recorded_at FROM odometer_readings WHERE equipment_id = $1 ORDER BY recorded_at DESC LIMIT 20`, [id]),
+    ]);
+    let cost = null;
+    if (costs) {
+      cost = await one(`
+        WITH s AS (
+          SELECT COALESCE((SELECT sum(total_cents) FROM invoices WHERE equipment_id = $1 AND status IN ('approved','paid') AND deleted_at IS NULL),0)::bigint AS invoices,
+                 COALESCE((SELECT sum(total_cost_cents) FROM work_orders WHERE equipment_id = $1 AND status = 'completed' AND invoice_id IS NULL AND deleted_at IS NULL),0)::bigint AS internal,
+                 (SELECT min(reading) FROM odometer_readings WHERE equipment_id = $1) AS first_odo,
+                 (SELECT max(reading) FROM odometer_readings WHERE equipment_id = $1) AS last_odo)
+        SELECT invoices, internal, invoices + internal AS total, last_odo - first_odo AS miles,
+               CASE WHEN last_odo - first_odo > 0 THEN round((invoices + internal)::numeric / (last_odo - first_odo), 1) END AS cents_per_mile FROM s`, [id]);
+    }
+    return { equipment: eq, defects, workOrders, pm, checks, documents: docs, alerts, inspections, invoices, downtime, odometer, cost };
+  });
+
+  r.post('/api/equipment', perm('equipment.edit'), async (ctx) => {
+    const b = eqSchema.parse(ctx.body);
+    return tx(async (db) => {
+      const row = await insertRow(db, ctx, 'equipment', { ...b, ownership: b.ownership ?? 'owned' });
+      const odo = zOptInt.parse(ctx.body.current_odometer);
+      if (odo) await recordOdometer(db, ctx, row.id, odo, 'manual');
+      await recalcPm(db, row.id);
+      return one(`SELECT * FROM equipment WHERE id = $1`, [row.id], db);
+    });
+  });
+
+  r.patch('/api/equipment/:id', perm('equipment.edit'), async (ctx) => {
+    const b = eqSchema.partial().parse(ctx.body);
+    return tx(async (db) => {
+      const row = await updateRow(db, ctx, 'equipment', ctx.params.id, b);
+      if (b.type) await recalcPm(db, ctx.params.id);
+      return row;
+    });
+  });
+
+  r.post('/api/equipment/:id/status', perm('equipment.edit'), async (ctx) => {
+    const b = z.object({ status: z.enum(['active', 'in_shop', 'oos', 'inactive', 'sold']), reason: z.string().trim().min(3, 'Give a reason') }).parse(ctx.body);
+    return tx(async (db) => {
+      if (b.status === 'active') {
+        const crit = await one(`SELECT count(*)::int n FROM defects WHERE equipment_id = $1 AND severity = 'critical' AND status IN ('open','assigned','in_repair') AND deleted_at IS NULL`, [ctx.params.id], db);
+        if (crit.n) throw badRequest('This unit still has unresolved critical defects. Resolve them before returning it to service.');
+      }
+      if (b.status === 'sold' || b.status === 'inactive') {
+        const trip = await one(`SELECT 1 FROM open_trips WHERE equipment_id = $1`, [ctx.params.id], db);
+        if (trip) throw badRequest('This unit is checked out. Check it in first.');
+      }
+      const row = await setEquipmentStatus(db, ctx, ctx.params.id, b.status, b.reason);
+      if (b.status === 'sold') await db.query(`UPDATE equipment SET out_of_service_date = current_date WHERE id = $1`, [ctx.params.id]);
+      return row;
+    });
+  });
+
+  r.post('/api/equipment/:id/odometer', perm('equipment.edit'), async (ctx) => {
+    const b = z.object({ reading: z.number().int().min(0), reason: z.string().trim().min(3, 'Give a reason') }).parse(ctx.body);
+    return tx(async (db) => {
+      const res = await recordOdometer(db, ctx, ctx.params.id, b.reading, 'manual', { allowLower: true });
+      await recalcPm(db, ctx.params.id);
+      return res;
+    });
+  });
+
+  r.delete('/api/equipment/:id', perm('equipment.edit'), async (ctx) => tx((db) => softDelete(db, ctx, 'equipment', ctx.params.id, ctx.query.reason)));
+  r.post('/api/equipment/:id/restore', perm('equipment.edit'), async (ctx) => tx((db) => restoreRow(db, ctx, 'equipment', ctx.params.id)));
+
+  // ── Drivers ──
+  r.get('/api/drivers', perm('drivers.view'), async (ctx) => {
+    const p: unknown[] = [];
+    let where = 'd.deleted_at IS NULL';
+    if (ctx.query.status) { p.push(ctx.query.status); where += ` AND d.status = $${p.length}`; }
+    if (ctx.query.search) { p.push(`%${ctx.query.search}%`); where += ` AND (d.name ILIKE $${p.length} OR d.phone ILIKE $${p.length} OR d.employee_id ILIKE $${p.length})`; }
+    return q(`SELECT d.*, u.email, ot.equipment_id AS current_equipment_id, e.unit_number AS current_unit,
+      (SELECT count(*)::int FROM samsara_events s WHERE s.driver_id = d.id AND s.occurred_at > now() - interval '30 days') AS alerts_30d
+      FROM drivers d LEFT JOIN users u ON u.id = d.user_id LEFT JOIN open_trips ot ON ot.driver_id = d.id LEFT JOIN equipment e ON e.id = ot.equipment_id
+      WHERE ${where} ORDER BY d.name`, p);
+  });
+
+  r.get('/api/drivers/:id', async (ctx) => {
+    const u = ctx.user;
+    if (!u) throw notFound();
+    if (!hasPerm(ctx, 'drivers.view') && u.driverId !== ctx.params.id) throw notFound();
+    const d = await one(`SELECT d.*, u.email FROM drivers d LEFT JOIN users u ON u.id = d.user_id WHERE d.id = $1`, [ctx.params.id]);
+    if (!d) throw notFound();
+    const [checks, alerts, docs, defects] = await Promise.all([
+      q(`SELECT c.*, e.unit_number FROM check_events c JOIN equipment e ON e.id = c.equipment_id WHERE c.driver_id = $1 AND c.deleted_at IS NULL ORDER BY c.occurred_at DESC LIMIT 100`, [d.id]),
+      hasPerm(ctx, 'alerts.view') ? q(`SELECT s.*, e.unit_number FROM samsara_events s LEFT JOIN equipment e ON e.id = s.equipment_id WHERE s.driver_id = $1 ORDER BY s.occurred_at DESC LIMIT 100`, [d.id]) : [],
+      q(`SELECT * FROM documents WHERE owner_type = 'driver' AND owner_id = $1 AND deleted_at IS NULL ORDER BY expires_at NULLS LAST`, [d.id]),
+      q(`SELECT df.*, e.unit_number FROM defects df JOIN equipment e ON e.id = df.equipment_id WHERE df.reported_by = $1 AND df.deleted_at IS NULL ORDER BY df.reported_at DESC LIMIT 50`, [d.user_id]),
+    ]);
+    return { driver: d, checks, alerts, documents: docs, defects };
+  });
+
+  r.post('/api/drivers', perm('drivers.edit'), async (ctx) => {
+    const b = driverSchema.parse(ctx.body);
+    return tx((db) => insertRow(db, ctx, 'drivers', { ...b, phone: b.phone ? normPhone(b.phone) : null }));
+  });
+  r.patch('/api/drivers/:id', perm('drivers.edit'), async (ctx) => {
+    const b = driverSchema.partial().parse(ctx.body);
+    if (b.phone) b.phone = normPhone(b.phone);
+    return tx((db) => updateRow(db, ctx, 'drivers', ctx.params.id, b));
+  });
+  r.delete('/api/drivers/:id', perm('drivers.edit'), async (ctx) => tx((db) => softDelete(db, ctx, 'drivers', ctx.params.id)));
+
+  // ── Vendors ──
+  const vendorSchema = z.object({ name: z.string().trim().min(2), phone: zOptStr, email: zOptStr, address: zOptStr, notes: zOptStr });
+  r.get('/api/vendors', perm('invoices.view'), async () => q(`SELECT v.*, (SELECT COALESCE(sum(total_cents),0)::bigint FROM invoices i WHERE i.vendor_id = v.id AND i.status IN ('approved','paid') AND i.deleted_at IS NULL) AS spend_cents FROM vendors v WHERE v.deleted_at IS NULL ORDER BY v.name`));
+  r.post('/api/vendors', perm('vendors.edit'), async (ctx) => tx((db) => insertRow(db, ctx, 'vendors', vendorSchema.parse(ctx.body))));
+  r.patch('/api/vendors/:id', perm('vendors.edit'), async (ctx) => tx((db) => updateRow(db, ctx, 'vendors', ctx.params.id, vendorSchema.partial().parse(ctx.body))));
+  r.delete('/api/vendors/:id', perm('vendors.edit'), async (ctx) => tx((db) => softDelete(db, ctx, 'vendors', ctx.params.id)));
+
+  // ── Terminals ──
+  r.get('/api/terminals', async (ctx) => { if (!ctx.user) return []; return q(`SELECT * FROM terminals WHERE deleted_at IS NULL ORDER BY name`); });
+  const termSchema = z.object({ name: z.string().trim().min(2), address: zOptStr, timezone: z.string().optional() });
+  r.post('/api/terminals', perm('settings.manage'), async (ctx) => tx((db) => insertRow(db, ctx, 'terminals', termSchema.parse(ctx.body))));
+  r.patch('/api/terminals/:id', perm('settings.manage'), async (ctx) => tx((db) => updateRow(db, ctx, 'terminals', ctx.params.id, termSchema.partial().parse(ctx.body))));
+}

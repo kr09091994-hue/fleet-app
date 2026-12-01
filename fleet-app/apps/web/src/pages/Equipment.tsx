@@ -1,0 +1,351 @@
+import React, { useEffect, useState } from 'react';
+import { LuMapPin, LuPencil, LuPlus, LuPrinter, LuTriangleAlert, LuWrench } from 'react-icons/lu';
+import { patch, post } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { ago, date, dateTime, duration, label, miles, money, num } from '../lib/format';
+import { useApi, useDebounced } from '../lib/hooks';
+import { Link, navigate, useSearchParam } from '../lib/router';
+import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, LinkButton, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Select, Stat, StatusBadge, Table, Tabs, Textarea, useToast } from '../components/ui';
+import { History } from '../components/widgets';
+
+const TYPES = ['tractor', 'straight_truck', 'trailer', 'reefer', 'other'];
+
+export function EquipmentList() {
+  const { can } = useAuth();
+  const [type, setType] = useSearchParam('type', 'all');
+  const [status, setStatus] = useSearchParam('status', '');
+  const [search, setSearch] = useState('');
+  const s = useDebounced(search);
+  const { data, loading, error, reload } = useApi<any[]>(`/api/equipment?${new URLSearchParams({ ...(type !== 'all' ? { type: type === 'trucks' ? 'tractor,straight_truck' : 'trailer,reefer' } : {}), ...(status ? { status } : {}), ...(s ? { search: s } : {}) })}`);
+  const [edit, setEdit] = useState<any>(null);
+  return (
+    <>
+      <PageHeader title="Equipment" subtitle="Trucks, trailers and reefers" actions={can('equipment.edit') && <Button icon={<LuPlus />} onClick={() => setEdit({})}>Add unit</Button>} />
+      <Card pad={false}>
+        <div className="flex flex-col gap-3 border-b border-slate-100 p-3 sm:flex-row sm:items-center sm:justify-between">
+          <Chips value={type} onChange={setType} options={[{ value: 'all', label: 'All' }, { value: 'trucks', label: 'Trucks' }, { value: 'trailers', label: 'Trailers' }]} />
+          <div className="flex gap-2">
+            <Select value={status} onChange={(e) => setStatus(e.target.value)} className="w-40"><option value="">Any status</option>{['active', 'in_shop', 'oos', 'in_shop,oos', 'inactive', 'sold'].map((x) => <option key={x} value={x}>{x === 'in_shop,oos' ? 'In shop or OOS' : label(x)}</option>)}</Select>
+            <SearchBox value={search} onChange={setSearch} placeholder="Unit, VIN, plate…" />
+          </div>
+        </div>
+        <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
+          <Table rows={data!} onRow={(r: any) => navigate(`/equipment/${r.id}`)} empty="No units found." cols={[
+            { key: 'unit_number', header: 'Unit', mobile: 'title', render: (r: any) => <span className="font-semibold text-slate-900">{r.unit_number}</span> },
+            { key: 'type', header: 'Type', render: (r: any) => label(r.type) },
+            { key: 'mm', header: 'Year / Make / Model', render: (r: any) => [r.year, r.make, r.model].filter(Boolean).join(' ') || '—', mobile: false },
+            { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> },
+            { key: 'driver', header: 'Driver', render: (r: any) => r.current_driver ? <span>{r.current_driver} <span className="text-xs text-slate-500">({ago(r.out_at)})</span></span> : <span className="text-slate-400">In yard</span> },
+            { key: 'odo', header: 'Odometer', render: (r: any) => miles(r.current_odometer) },
+            { key: 'pm', header: 'PM', render: (r: any) => <StatusBadge value={r.pm_status} /> },
+            { key: 'def', header: 'Defects', render: (r: any) => r.open_defects ? <Badge tone={r.critical_defects ? 'red' : 'orange'}>{r.open_defects} open</Badge> : <span className="text-slate-400">—</span> },
+          ]} />
+        )}</Loadable>
+      </Card>
+      <EquipmentForm open={!!edit} initial={edit} onClose={() => setEdit(null)} onSaved={(r) => { setEdit(null); navigate(`/equipment/${r.id}`); }} />
+    </>
+  );
+}
+
+export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boolean; initial: any; onClose: () => void; onSaved: (r: any) => void }) {
+  const [f, setF] = useState<any>({});
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const { data: terminals } = useApi<any[]>(open ? '/api/terminals' : null);
+  useEffect(() => { if (open) { setF({ type: 'tractor', ownership: 'owned', ...(initial || {}) }); setErr(null); } }, [open]);
+  const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
+  const isNew = !initial?.id;
+  const save = async () => {
+    setBusy(true); setErr(null);
+    const body: any = { unit_number: f.unit_number, type: f.type, trailer_subtype: f.trailer_subtype, year: f.year, make: f.make, model: f.model, vin: f.vin, plate: f.plate, plate_state: f.plate_state,
+      ownership: f.ownership, oil_type: f.oil_type || null, terminal_id: f.terminal_id || null, in_service_date: f.in_service_date || null, current_engine_hours: f.current_engine_hours, samsara_vehicle_id: f.samsara_vehicle_id, notes: f.notes };
+    if (isNew) body.current_odometer = f.current_odometer;
+    try { onSaved(isNew ? await post('/api/equipment', body) : await patch(`/api/equipment/${initial.id}`, body)); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  const fe = err?.fields || {};
+  return (
+    <Modal open={open} onClose={onClose} title={isNew ? 'Add unit' : `Edit unit ${initial?.unit_number}`} wide footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={busy} onClick={save}>Save</Button></>}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Unit #" required error={fe.unit_number}><Input value={f.unit_number || ''} onChange={set('unit_number')} /></Field>
+        <Field label="Type" required><Select value={f.type} onChange={set('type')}>{TYPES.map((t) => <option key={t} value={t}>{label(t)}</option>)}</Select></Field>
+        {['trailer', 'reefer'].includes(f.type) && <Field label="Trailer type"><Select value={f.trailer_subtype || ''} onChange={set('trailer_subtype')}><option value="">—</option>{['dry_van', 'reefer', 'flatbed', 'step_deck', 'tanker', 'container_chassis', 'other'].map((t) => <option key={t} value={t}>{label(t)}</option>)}</Select></Field>}
+        <Field label="Year" error={fe.year}><Input inputMode="numeric" value={f.year || ''} onChange={set('year')} /></Field>
+        <Field label="Make"><Input value={f.make || ''} onChange={set('make')} /></Field>
+        <Field label="Model"><Input value={f.model || ''} onChange={set('model')} /></Field>
+        <Field label="VIN" error={fe.vin}><Input value={f.vin || ''} onChange={set('vin')} className="uppercase" /></Field>
+        <Field label="Plate"><Input value={f.plate || ''} onChange={set('plate')} /></Field>
+        <Field label="Plate state"><Input value={f.plate_state || ''} onChange={set('plate_state')} maxLength={2} className="uppercase" /></Field>
+        <Field label="Ownership"><Select value={f.ownership} onChange={set('ownership')}>{['owned', 'leased', 'owner_operator'].map((o) => <option key={o} value={o}>{label(o)}</option>)}</Select></Field>
+        <Field label="Terminal / yard"><Select value={f.terminal_id || ''} onChange={set('terminal_id')}><option value="">—</option>{(terminals || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</Select></Field>
+        <Field label="In-service date"><Input type="date" value={f.in_service_date || ''} onChange={set('in_service_date')} /></Field>
+        {isNew && <Field label="Current odometer" hint="Samsara will keep it updated if connected."><Input inputMode="numeric" value={f.current_odometer || ''} onChange={set('current_odometer')} /></Field>}
+        <Field label="Engine / reefer hours"><Input inputMode="decimal" value={f.current_engine_hours ?? ''} onChange={set('current_engine_hours')} /></Field>
+        <Field label="Oil type" hint="Shown in oil change alerts"><Input value={f.oil_type || ''} onChange={set('oil_type')} placeholder="e.g. 10w30 Rotella T5" /></Field>
+        <Field label="Samsara vehicle ID" hint="Filled automatically by Samsara sync."><Input value={f.samsara_vehicle_id || ''} onChange={set('samsara_vehicle_id')} /></Field>
+        <Field label="Notes" className="sm:col-span-2"><Textarea value={f.notes || ''} onChange={set('notes')} /></Field>
+      </div>
+      <div className="mt-3"><ErrorBox error={err} /></div>
+    </Modal>
+  );
+}
+
+export function EquipmentDetail({ id }: { id: string }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const [tab, setTab] = useSearchParam('tab', 'overview');
+  const { data, loading, error, reload } = useApi<any>(`/api/equipment/${id}`);
+  const [edit, setEdit] = useState(false);
+  const [statusModal, setStatusModal] = useState<string | null>(null);
+  const [odoModal, setOdoModal] = useState(false);
+  const [baseline, setBaseline] = useState<any>(null);
+  return (
+    <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => {
+      const { equipment: e, defects, workOrders, pm, checks, documents, alerts, inspections, invoices, downtime, odometer, cost } = data;
+      const openDefects = defects.filter((d: any) => ['open', 'assigned', 'in_repair'].includes(d.status));
+      const openWos = workOrders.filter((w: any) => ['open', 'in_progress', 'waiting_parts'].includes(w.status));
+      return (
+        <>
+          <PageHeader back="/equipment" title={<span className="flex items-center gap-3">Unit {e.unit_number} <StatusBadge value={e.status} /></span>}
+            subtitle={<>{label(e.type)} · {[e.year, e.make, e.model].filter(Boolean).join(' ')}{e.vin && <> · VIN {e.vin}</>}</>}
+            actions={<>
+              <LinkButton to={`/report-defect?unit=${e.id}`} variant="secondary" icon={<LuTriangleAlert />}>Report defect</LinkButton>
+              {can('workorders.edit') && <LinkButton to={`/work-orders/new?unit=${e.id}`} variant="secondary" icon={<LuWrench />}>New work order</LinkButton>}
+              {can('pm.view') && <a href={`/api/equipment/${e.id}/audit-pack`} target="_blank" rel="noreferrer" className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 hover:bg-slate-50"><LuPrinter /> DOT audit pack</a>}
+              {can('equipment.edit') && <Button variant="secondary" icon={<LuPencil />} onClick={() => setEdit(true)}>Edit</Button>}
+            </>} />
+          {e.status === 'oos' && <div className="mb-4 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900"><b>OUT OF SERVICE.</b> This unit cannot be checked out until all critical defects are repaired.</div>}
+          <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
+            <Stat label="Odometer" value={<span className="text-2xl">{num(e.current_odometer)}</span>} sub={e.odometer_updated_at ? `updated ${ago(e.odometer_updated_at)}` : undefined} />
+            <Stat label="Driver" value={<span className="text-lg">{e.current_driver || 'In yard'}</span>} sub={e.out_at ? `out since ${dateTime(e.out_at)}` : undefined} />
+            <Stat label="Open defects" value={openDefects.length} tone={e.critical_defects ? 'red' : openDefects.length ? 'yellow' : 'green'} />
+            <Stat label="PM" value={<StatusBadge value={e.pm_status} />} />
+            {cost ? <Stat label="Maintenance cost" value={<span className="text-2xl">{money(cost.total)}</span>} sub={cost.cents_per_mile ? `${money(Math.round(cost.cents_per_mile))} / mile` : undefined} /> : <Stat label="Fuel" value={e.fuel_pct != null ? `${e.fuel_pct}%` : '—'} />}
+          </div>
+          <Tabs value={tab} onChange={setTab} tabs={[
+            { value: 'overview', label: 'Overview' }, { value: 'defects', label: 'Defects', count: openDefects.length }, { value: 'work', label: 'Work orders', count: openWos.length },
+            { value: 'pm', label: 'PM & inspections' }, { value: 'checks', label: 'Check-ins' }, ...(cost ? [{ value: 'cost', label: 'Invoices & cost' }] : []),
+            { value: 'docs', label: 'Documents', count: documents.filter((d: any) => d.expires_at && d.expires_at < new Date().toISOString().slice(0, 10)).length }, { value: 'alerts', label: 'Alerts' }, { value: 'history', label: 'History' },
+          ]} />
+          {tab === 'overview' && (
+            <div className="grid gap-4 lg:grid-cols-2">
+              <Card title="Details" actions={can('equipment.edit') && <div className="flex gap-1">
+                <Select className="h-8 w-36 text-xs" value="" onChange={(ev) => ev.target.value && setStatusModal(ev.target.value)}><option value="">Change status…</option>{['active', 'in_shop', 'oos', 'inactive', 'sold'].filter((s) => s !== e.status).map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select>
+              </div>}>
+                <KV items={[['Unit #', e.unit_number], ['Type', label(e.type)], ['Status', <StatusBadge value={e.status} />], ['VIN', e.vin], ['Plate', [e.plate, e.plate_state].filter(Boolean).join(' ')], ['Ownership', label(e.ownership)], ['Oil type', e.oil_type],
+                  ['Terminal', e.terminal_name], ['In service', date(e.in_service_date)], ['Engine hours', num(e.current_engine_hours)],
+                  ['Odometer', <span>{miles(e.current_odometer)} {can('equipment.edit') && <button className="ml-1 text-xs font-semibold text-blue-700" onClick={() => setOdoModal(true)}>Correct</button>}</span>],
+                  ['Samsara', e.samsara_vehicle_id || e.samsara_asset_id ? <Badge tone="green">Linked</Badge> : <Badge>Not linked</Badge>],
+                  ['Last location', e.last_location ? <span className="inline-flex items-center gap-1"><LuMapPin />{e.last_location} <span className="text-xs text-slate-500">({ago(e.location_updated_at)})</span></span> : '—']]} />
+                {e.notes && <p className="mt-3 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm text-slate-700">{e.notes}</p>}
+              </Card>
+              <Card title="Downtime" pad={false}>
+                <Table rows={downtime} empty="No downtime recorded." cols={[{ key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} />, mobile: 'title' }, { key: 'started_at', header: 'From', render: (r: any) => dateTime(r.started_at) },
+                  { key: 'ended_at', header: 'To', render: (r: any) => r.ended_at ? dateTime(r.ended_at) : <Badge tone="red">Ongoing</Badge> },
+                  { key: 'dur', header: 'Duration', render: (r: any) => duration(((r.ended_at ? new Date(r.ended_at).getTime() : Date.now()) - new Date(r.started_at).getTime()) / 3600_000) }, { key: 'reason', header: 'Reason' }]} />
+              </Card>
+              <Card title="Recent odometer readings" pad={false}>
+                <Table rows={odometer} empty="No readings." cols={[{ key: 'reading', header: 'Reading', render: (r: any) => miles(r.reading), mobile: 'title' }, { key: 'source', header: 'Source', render: (r: any) => label(r.source) }, { key: 'recorded_at', header: 'When', render: (r: any) => dateTime(r.recorded_at) }]} />
+              </Card>
+            </div>
+          )}
+          {tab === 'defects' && <Card pad={false}><Table rows={defects} onRow={(r: any) => navigate(`/defects/${r.id}`)} empty="No defects reported." cols={[
+            { key: 'description', header: 'Problem', mobile: 'title' }, { key: 'severity', header: 'Severity', render: (r: any) => <StatusBadge value={r.severity} /> }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> },
+            { key: 'source', header: 'Source', render: (r: any) => label(r.source) }, { key: 'reported_at', header: 'Reported', render: (r: any) => dateTime(r.reported_at) }, { key: 'reported_by_name', header: 'By' }]} /></Card>}
+          {tab === 'work' && <Card pad={false}><Table rows={workOrders} onRow={(r: any) => navigate(`/work-orders/${r.id}`)} empty="No work orders." cols={[
+            { key: 'wo_number', header: 'WO #', render: (r: any) => `#${r.wo_number}`, mobile: 'title' }, { key: 'description', header: 'Work' }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> },
+            { key: 'category', header: 'Category', render: (r: any) => label(r.category) }, { key: 'opened_at', header: 'Opened', render: (r: any) => date(r.opened_at) }, { key: 'assigned_to_name', header: 'Mechanic' },
+            ...(cost ? [{ key: 'total', header: 'Cost', render: (r: any) => money(r.total_cost_cents) }] : [])]} /></Card>}
+          {tab === 'pm' && (
+            <div className="space-y-4">
+              <Card title="PM schedule" pad={false}><Table rows={pm} empty="No PM schedules apply to this type yet. Add them in Settings → PM schedules." cols={[
+                { key: 'name', header: 'PM', mobile: 'title' }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> },
+                { key: 'last', header: 'Last done', render: (r: any) => r.last_done_at ? <>{date(r.last_done_at)}{r.last_done_odometer ? ` · ${num(r.last_done_odometer)} mi` : ''}</> : '—' },
+                { key: 'next', header: 'Next due', render: (r: any) => [r.next_due_date && date(r.next_due_date), r.next_due_odometer && `${num(r.next_due_odometer)} mi`, r.next_due_engine_hours && `${num(r.next_due_engine_hours)} h`].filter(Boolean).join(' or ') || '—' },
+                { key: 'act', header: '', render: (r: any) => <div className="flex gap-2">
+                  {can('pm.inspect') && <Button size="sm" onClick={async () => { const i = await post('/api/inspections', { equipment_id: e.id, pm_schedule_id: r.pm_schedule_id }); navigate(`/inspections/${i.id}`); }}>Start</Button>}
+                  {can('pm.inspect') && <Button size="sm" variant="secondary" onClick={() => setBaseline(r)}>Mark done</Button>}</div> }]} /></Card>
+              <Card title="Inspections" pad={false}><Table rows={inspections} onRow={(r: any) => navigate(`/inspections/${r.id}`)} empty="No inspections yet." cols={[
+                { key: 'performed_at', header: 'Date', render: (r: any) => dateTime(r.performed_at), mobile: 'title' }, { key: 'pm_name', header: 'Type', render: (r: any) => r.pm_name || 'Inspection' },
+                { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }, { key: 'result', header: 'Result', render: (r: any) => <StatusBadge value={r.result} /> }, { key: 'inspector_name', header: 'Inspector' }]} /></Card>
+            </div>
+          )}
+          {tab === 'checks' && <Card pad={false}><Table rows={checks} empty="No check-ins yet." cols={[
+            { key: 'occurred_at', header: 'When', render: (r: any) => dateTime(r.occurred_at), mobile: 'title' }, { key: 'type', header: '', render: (r: any) => <StatusBadge value={r.type} text={r.type === 'out' ? 'Out' : 'In'} /> },
+            { key: 'driver_name', header: 'Driver' }, { key: 'odometer', header: 'Odometer', render: (r: any) => miles(r.odometer) }, { key: 'fuel_pct', header: 'Fuel', render: (r: any) => r.fuel_pct != null ? `${r.fuel_pct}%` : '—' },
+            { key: 'flag', header: 'Flags', render: (r: any) => r.flagged_reasons?.length ? <Badge tone="yellow">{r.flagged_reasons.map((f: string) => label(f.replace(/_\d+$/, ''))).join(', ')}</Badge> : '' }, { key: 'notes', header: 'Notes' }]} /></Card>}
+          {tab === 'cost' && cost && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4"><Stat label="Outside shops" value={money(cost.invoices)} /><Stat label="Internal repairs" value={money(cost.internal)} /><Stat label="Total" value={money(cost.total)} /><Stat label="Cost per mile" value={cost.cents_per_mile ? money(Math.round(cost.cents_per_mile)) : '—'} sub={cost.miles ? `${num(cost.miles)} miles tracked` : undefined} /></div>
+              <Card title="Invoices" pad={false}><Table rows={invoices} onRow={(r: any) => navigate(`/invoices/${r.id}`)} empty="No invoices." cols={[{ key: 'invoice_number', header: 'Invoice #', mobile: 'title' }, { key: 'vendor_name', header: 'Vendor' }, { key: 'invoice_date', header: 'Date', render: (r: any) => date(r.invoice_date) }, { key: 'total_cents', header: 'Amount', render: (r: any) => money(r.total_cents) }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }]} /></Card>
+            </div>
+          )}
+          {tab === 'docs' && <Card pad={false} actions={can('documents.edit') && <LinkButton size="sm" to={`/documents?new=equipment:${e.id}`}>Add document</LinkButton>} title="Documents"><Table rows={documents} empty="No documents yet." cols={[
+            { key: 'doc_type', header: 'Document', mobile: 'title' }, { key: 'number', header: 'Number' }, { key: 'expires_at', header: 'Expires', render: (r: any) => date(r.expires_at) },
+            { key: 'st', header: 'Status', render: (r: any) => <StatusBadge value={!r.expires_at ? 'no_expiry' : r.expires_at < new Date().toISOString().slice(0, 10) ? 'expired' : (new Date(r.expires_at).getTime() - Date.now()) / 86400_000 <= 30 ? 'expiring' : 'valid'} /> }]} /></Card>}
+          {tab === 'alerts' && <Card pad={false}><Table rows={alerts} onRow={(r: any) => navigate(`/alerts?id=${r.id}`)} empty="No alerts." cols={[
+            { key: 'event_type', header: 'Alert', mobile: 'title' }, { key: 'severity', header: 'Severity', render: (r: any) => <StatusBadge value={r.severity} /> }, { key: 'driver_name', header: 'Driver' },
+            { key: 'occurred_at', header: 'When', render: (r: any) => dateTime(r.occurred_at) }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }]} /></Card>}
+          {tab === 'history' && <History table="equipment" id={e.id} />}
+
+          <EquipmentForm open={edit} initial={e} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); toast('Unit saved'); }} />
+          <ReasonModal open={!!statusModal} onClose={() => setStatusModal(null)} title={`Change status to "${label(statusModal)}"`} confirm="Change status" danger={statusModal === 'oos'}
+            onSubmit={async (reason) => { await post(`/api/equipment/${e.id}/status`, { status: statusModal, reason }); reload(); toast('Status changed'); }} />
+          <OdometerModal open={odoModal} onClose={() => setOdoModal(false)} id={e.id} current={e.current_odometer} onDone={() => { reload(); toast('Odometer corrected'); }} />
+          <BaselineModal row={baseline} equipmentId={e.id} onClose={() => setBaseline(null)} onDone={() => { reload(); toast('PM history saved'); }} />
+        </>
+      );
+    }}</Loadable>
+  );
+}
+
+function OdometerModal({ open, onClose, id, current, onDone }: { open: boolean; onClose: () => void; id: string; current: number; onDone: () => void }) {
+  const [reading, setReading] = useState('');
+  return (
+    <ReasonModal open={open} onClose={onClose} title="Correct odometer" confirm="Save correction" label="Why is it being corrected?"
+      onSubmit={async (reason) => { await post(`/api/equipment/${id}/odometer`, { reading: Number(reading), reason }); setReading(''); onDone(); }}>
+      <p className="text-sm text-slate-600">Current: {miles(current)}. Corrections are logged in the unit's history.</p>
+      <Field label="Correct reading"><Input inputMode="numeric" value={reading} onChange={(e) => setReading(e.target.value.replace(/\D/g, ''))} /></Field>
+    </ReasonModal>
+  );
+}
+
+export function BaselineModal({ row, equipmentId, onClose, onDone }: { row: any; equipmentId: string; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState<any>({});
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (row) { setF({ done_on: row.last_done_at?.slice(0, 10) || new Date().toISOString().slice(0, 10), odometer: row.last_done_odometer || '', engine_hours: row.last_done_engine_hours || '', note: row.last_done_note || '' }); setErr(null); } }, [row]);
+  return (
+    <Modal open={!!row} onClose={onClose} title={`When was "${row?.name || row?.pm_name}" last done?`} footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={busy} disabled={!f.done_on} onClick={async () => {
+      setBusy(true); setErr(null);
+      try { await post('/api/pm/baseline', { equipment_id: equipmentId, pm_schedule_id: row.pm_schedule_id, done_on: f.done_on, odometer: f.odometer || null, engine_hours: f.engine_hours || null, note: f.note || null }); onDone(); onClose(); }
+      catch (e) { setErr(e); } finally { setBusy(false); }
+    }}>Save</Button></>}>
+      <p className="mb-3 text-sm text-slate-600">Record a service that was done (today or from old records). The next due mileage/date is calculated from it.</p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Date done" required><Input type="date" value={f.done_on || ''} onChange={(e) => setF({ ...f, done_on: e.target.value })} /></Field>
+        <Field label="Odometer then"><Input inputMode="numeric" value={f.odometer} onChange={(e) => setF({ ...f, odometer: e.target.value.replace(/\D/g, '') })} /></Field>
+        <Field label="Engine hours then"><Input inputMode="decimal" value={f.engine_hours} onChange={(e) => setF({ ...f, engine_hours: e.target.value })} /></Field>
+        <Field label="Where / note" className="sm:col-span-3"><Input value={f.note || ''} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="e.g. Done in Loves" /></Field>
+      </div>
+      <div className="mt-3"><ErrorBox error={err} /></div>
+    </Modal>
+  );
+}
+
+export function Board() {
+  const { data, loading, error, reload } = useApi<any[]>('/api/board', { poll: 30_000 });
+  const [filter, setFilter] = useSearchParam('f', 'all');
+  const rows = (data || []).filter((r) => filter === 'all' || r.board_status === filter || (filter === 'trailers' && ['trailer', 'reefer'].includes(r.type)));
+  const counts = (k: string) => (data || []).filter((r) => r.board_status === k).length;
+  const tone: Record<string, string> = { out: 'border-blue-300 bg-blue-50', in_yard: 'border-emerald-200 bg-white', in_shop: 'border-amber-300 bg-amber-50', oos: 'border-red-300 bg-red-50' };
+  return (
+    <>
+      <PageHeader title="Status board" subtitle="Live — refreshes every 30 seconds" />
+      <div className="mb-4"><Chips value={filter} onChange={setFilter} options={[{ value: 'all', label: 'All', count: data?.length }, { value: 'out', label: 'Out', count: counts('out') }, { value: 'in_yard', label: 'In yard', count: counts('in_yard') }, { value: 'in_shop', label: 'In shop', count: counts('in_shop') }, { value: 'oos', label: 'Out of service', count: counts('oos') }, { value: 'trailers', label: 'Trailers' }]} /></div>
+      <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {rows.map((r) => (
+            <Link key={r.id} to={`/equipment/${r.id}`} className={`rounded-xl border p-4 shadow-sm transition hover:shadow ${tone[r.board_status]}`}>
+              <div className="flex items-start justify-between"><div><div className="text-xl font-bold text-slate-900">{r.unit_number}</div><div className="text-xs text-slate-500">{label(r.type)}</div></div><StatusBadge value={r.board_status} text={r.board_status === 'out' ? 'Out' : undefined} /></div>
+              {r.board_status === 'out' && <div className="mt-2 text-sm"><b>{r.driver_name}</b>{r.trailer_number && <> · {r.trailer_number}</>}<div className={r.too_long ? 'font-semibold text-red-700' : 'text-slate-600'}>Out {duration(r.hours_out)}{r.too_long && ' — check!'}</div></div>}
+              <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600">
+                {r.current_odometer && <span>{num(r.current_odometer)} mi</span>}{r.fuel_pct != null && <span>Fuel {r.fuel_pct}%</span>}
+                {r.open_defects > 0 && <span className="font-semibold text-orange-700">{r.open_defects} defect{r.open_defects > 1 ? 's' : ''}</span>}
+                {r.last_location && <span className="truncate">📍 {r.last_location}</span>}
+              </div>
+            </Link>
+          ))}
+          {!rows.length && <p className="col-span-full py-8 text-center text-sm text-slate-500">Nothing here.</p>}
+        </div>
+      )}</Loadable>
+    </>
+  );
+}
+
+// ── Drivers ──
+export function Drivers() {
+  const { can } = useAuth();
+  const [search, setSearch] = useState('');
+  const s = useDebounced(search);
+  const { data, loading, error, reload } = useApi<any[]>(`/api/drivers${s ? `?search=${encodeURIComponent(s)}` : ''}`);
+  const [edit, setEdit] = useState<any>(null);
+  const today = new Date().toISOString().slice(0, 10);
+  const soon = new Date(Date.now() + 30 * 86400_000).toISOString().slice(0, 10);
+  const exp = (d: string | null) => !d ? <span className="text-slate-400">—</span> : d < today ? <Badge tone="red">{date(d)}</Badge> : d <= soon ? <Badge tone="yellow">{date(d)}</Badge> : <span>{date(d)}</span>;
+  return (
+    <>
+      <PageHeader title="Drivers" actions={<>{can('drivers.edit') && <Button icon={<LuPlus />} onClick={() => setEdit({})}>Add driver</Button>}</>} />
+      <Card pad={false}>
+        <div className="border-b border-slate-100 p-3"><SearchBox value={search} onChange={setSearch} placeholder="Name, phone, employee ID…" /></div>
+        <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
+          <Table rows={data!} onRow={(r: any) => navigate(`/drivers/${r.id}`)} empty="No drivers yet." cols={[
+            { key: 'name', header: 'Name', mobile: 'title', render: (r: any) => <span className="font-semibold">{r.name}</span> }, { key: 'phone', header: 'Phone' },
+            { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }, { key: 'current_unit', header: 'Current unit', render: (r: any) => r.current_unit || '—' },
+            { key: 'cdl_expiry', header: 'CDL expires', render: (r: any) => exp(r.cdl_expiry) }, { key: 'medical_expiry', header: 'Medical expires', render: (r: any) => exp(r.medical_expiry) },
+            { key: 'alerts_30d', header: 'Alerts (30d)' }, { key: 'login', header: 'App login', render: (r: any) => r.user_id ? <Badge tone="green">Yes</Badge> : <Badge>No</Badge> }]} />
+        )}</Loadable>
+      </Card>
+      <DriverForm open={!!edit} initial={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />
+    </>
+  );
+}
+
+function DriverForm({ open, initial, onClose, onSaved }: { open: boolean; initial: any; onClose: () => void; onSaved: () => void }) {
+  const [f, setF] = useState<any>({});
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (open) { setF({ status: 'active', ...(initial || {}) }); setErr(null); } }, [open]);
+  const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
+  const isNew = !initial?.id;
+  const fields = ['name', 'phone', 'employee_id', 'cdl_number', 'cdl_state', 'cdl_class', 'endorsements', 'cdl_expiry', 'medical_expiry', 'hire_date', 'status'];
+  return (
+    <Modal open={open} onClose={onClose} title={isNew ? 'Add driver' : `Edit ${initial?.name}`} wide footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={busy} onClick={async () => {
+      setBusy(true); setErr(null);
+      const body = Object.fromEntries(fields.map((k) => [k, f[k] ?? null]));
+      try { isNew ? await post('/api/drivers', body) : await patch(`/api/drivers/${initial.id}`, body); onSaved(); } catch (e) { setErr(e); } finally { setBusy(false); }
+    }}>Save</Button></>}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Full name" required error={err?.fields?.name}><Input value={f.name || ''} onChange={set('name')} /></Field>
+        <Field label="Phone"><Input type="tel" value={f.phone || ''} onChange={set('phone')} /></Field>
+        <Field label="Employee ID"><Input value={f.employee_id || ''} onChange={set('employee_id')} /></Field>
+        <Field label="Status"><Select value={f.status} onChange={set('status')}>{['active', 'inactive', 'terminated'].map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select></Field>
+        <Field label="CDL number"><Input value={f.cdl_number || ''} onChange={set('cdl_number')} /></Field>
+        <Field label="CDL state"><Input value={f.cdl_state || ''} onChange={set('cdl_state')} maxLength={2} className="uppercase" /></Field>
+        <Field label="CDL class"><Select value={f.cdl_class || ''} onChange={set('cdl_class')}><option value="">—</option>{['A', 'B', 'C'].map((c) => <option key={c}>{c}</option>)}</Select></Field>
+        <Field label="Endorsements"><Input value={f.endorsements || ''} onChange={set('endorsements')} placeholder="e.g. H, N, T" /></Field>
+        <Field label="CDL expires"><Input type="date" value={f.cdl_expiry || ''} onChange={set('cdl_expiry')} /></Field>
+        <Field label="DOT medical card expires"><Input type="date" value={f.medical_expiry || ''} onChange={set('medical_expiry')} /></Field>
+        <Field label="Hire date"><Input type="date" value={f.hire_date || ''} onChange={set('hire_date')} /></Field>
+      </div>
+      <p className="mt-3 text-xs text-slate-500">Drivers don't need an app login — office and yard staff record their check-ins. Drivers are also added automatically from Samsara.</p>
+      <div className="mt-3"><ErrorBox error={err} /></div>
+    </Modal>
+  );
+}
+
+export function DriverDetail({ id }: { id: string }) {
+  const { can } = useAuth();
+  const { data, loading, error, reload } = useApi<any>(`/api/drivers/${id}`);
+  const [edit, setEdit] = useState(false);
+  return (
+    <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => {
+      const { driver: d, checks, alerts, documents, defects } = data;
+      return (
+        <>
+          <PageHeader back="/drivers" title={d.name} subtitle={<StatusBadge value={d.status} />} actions={can('drivers.edit') && <Button variant="secondary" icon={<LuPencil />} onClick={() => setEdit(true)}>Edit</Button>} />
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card title="Details"><KV items={[['Phone', d.phone], ['Email', d.email], ['Employee ID', d.employee_id], ['CDL', [d.cdl_class && `Class ${d.cdl_class}`, d.cdl_number, d.cdl_state].filter(Boolean).join(' · ')],
+              ['Endorsements', d.endorsements], ['CDL expires', date(d.cdl_expiry)], ['Medical card expires', date(d.medical_expiry)], ['Hire date', date(d.hire_date)], ['Samsara', d.samsara_driver_id ? <Badge tone="green">Linked</Badge> : <Badge>Not linked</Badge>]]} /></Card>
+            <Card title="Documents" pad={false}><Table rows={documents} empty="No documents." cols={[{ key: 'doc_type', header: 'Document', mobile: 'title' }, { key: 'number', header: 'Number' }, { key: 'expires_at', header: 'Expires', render: (r: any) => date(r.expires_at) }]} /></Card>
+            <Card title="Check-ins / check-outs" pad={false} className="lg:col-span-2"><Table rows={checks} empty="None yet." cols={[{ key: 'occurred_at', header: 'When', render: (r: any) => dateTime(r.occurred_at), mobile: 'title' }, { key: 'type', header: '', render: (r: any) => <StatusBadge value={r.type} /> }, { key: 'unit_number', header: 'Unit' }, { key: 'odometer', header: 'Odometer', render: (r: any) => miles(r.odometer) }, { key: 'notes', header: 'Notes' }]} /></Card>
+            {can('alerts.view') && <Card title="Samsara alerts" pad={false} className="lg:col-span-2"><Table rows={alerts} onRow={(r: any) => navigate(`/alerts?id=${r.id}`)} empty="No alerts." cols={[{ key: 'event_type', header: 'Alert', mobile: 'title' }, { key: 'severity', header: 'Severity', render: (r: any) => <StatusBadge value={r.severity} /> }, { key: 'unit_number', header: 'Unit' }, { key: 'occurred_at', header: 'When', render: (r: any) => dateTime(r.occurred_at) }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }, { key: 'action', header: 'Action', render: (r: any) => label(r.action) }]} /></Card>}
+            <Card title="Defects reported" pad={false} className="lg:col-span-2"><Table rows={defects} onRow={(r: any) => navigate(`/defects/${r.id}`)} empty="None." cols={[{ key: 'description', header: 'Problem', mobile: 'title' }, { key: 'unit_number', header: 'Unit' }, { key: 'severity', header: 'Severity', render: (r: any) => <StatusBadge value={r.severity} /> }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }]} /></Card>
+            <div className="lg:col-span-2"><History table="drivers" id={d.id} /></div>
+          </div>
+          <DriverForm open={edit} initial={d} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); }} />
+        </>
+      );
+    }}</Loadable>
+  );
+}

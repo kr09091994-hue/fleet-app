@@ -1,0 +1,187 @@
+// Telegram bot: oil-change alerts + simple commands (/oil, /unit, /done).
+// Setup: create a bot with @BotFather, set TELEGRAM_BOT_TOKEN, then send the bot "/start <link code>"
+// (the code is shown in the app under Settings → Telegram). Only linked chats get messages or can run commands.
+import crypto from 'node:crypto';
+import { audit } from '../lib/audit.js';
+import { config } from '../lib/config.js';
+import { Db, one, pool, q, tx } from '../lib/db.js';
+import { markPmDone } from '../services/pm.js';
+import { recordOdometer } from '../services/equipment.js';
+
+export const telegramEnabled = () => !!config.telegram.botToken;
+
+async function call(method: string, body: Record<string, unknown>) {
+  const r = await fetch(`https://api.telegram.org/bot${config.telegram.botToken}/${method}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const j: any = await r.json().catch(() => ({}));
+  if (!j.ok) throw new Error(`Telegram ${method}: ${j.description || r.status}`);
+  return j.result;
+}
+
+export async function sendTo(chatId: number | string, text: string) {
+  // Telegram limit is 4096 chars per message
+  for (let i = 0; i < text.length; i += 3900) {
+    await call('sendMessage', { chat_id: chatId, text: text.slice(i, i + 3900), parse_mode: 'HTML', disable_web_page_preview: true });
+  }
+}
+
+/** Send to every linked chat. Never throws (alerts must not break the app). */
+export async function broadcast(text: string, db: Db = pool) {
+  if (!telegramEnabled()) return 0;
+  const chats = await q(`SELECT chat_id FROM telegram_chats WHERE active`, [], db);
+  let sent = 0;
+  for (const c of chats) {
+    try { await sendTo(c.chat_id, text); sent++; } catch (e) { console.error('[telegram]', (e as Error).message); }
+  }
+  return sent;
+}
+
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!);
+const mi = (n: number | null | undefined) => (n === null || n === undefined ? '—' : Math.round(Number(n)).toLocaleString('en-US'));
+const fmtDate = (d: any) => (d ? new Date(d).toLocaleDateString('en-US', { timeZone: config.timezone, month: '2-digit', day: '2-digit', year: 'numeric' }) : '—');
+const ago = (d: any) => {
+  if (!d) return 'no reading yet';
+  const h = (Date.now() - new Date(d).getTime()) / 3600_000;
+  return h < 1 ? 'just now' : h < 48 ? `${Math.round(h)}h ago` : `${Math.round(h / 24)}d ago`;
+};
+
+/** Oil-change status for every active unit (schedules flagged notify_telegram). */
+export async function oilStatus(db: Db = pool, unitNumber?: string) {
+  return q(`SELECT e.id AS equipment_id, e.unit_number, e.make, e.model, e.year, e.oil_type, e.current_odometer, e.odometer_updated_at,
+      (e.samsara_vehicle_id IS NOT NULL) AS samsara_linked,
+      s.id AS pm_schedule_id, s.name AS pm_name, s.interval_miles, s.due_soon_miles,
+      ps.status, ps.last_done_at, ps.last_done_odometer, ps.last_done_note, ps.next_due_odometer,
+      CASE WHEN ps.next_due_odometer IS NOT NULL AND e.current_odometer IS NOT NULL THEN ps.next_due_odometer - e.current_odometer END AS miles_left
+    FROM equipment_pm_status ps
+    JOIN pm_schedules s ON s.id = ps.pm_schedule_id AND s.active AND s.deleted_at IS NULL AND s.notify_telegram
+    JOIN equipment e ON e.id = ps.equipment_id AND e.deleted_at IS NULL AND e.status NOT IN ('sold','inactive')
+    WHERE ($1::text IS NULL OR lower(e.unit_number) = lower($1))
+    ORDER BY CASE WHEN ps.next_due_odometer IS NULL OR e.current_odometer IS NULL THEN 1 ELSE 0 END,
+             ps.next_due_odometer - e.current_odometer NULLS LAST, e.unit_number`, [unitNumber ?? null], db);
+}
+
+export function unitMessage(r: any, headline?: string) {
+  const left = r.miles_left;
+  const head = headline ?? (left === null ? `🛢 Unit ${esc(r.unit_number)}` : left < 0 ? `🔴 <b>Unit ${esc(r.unit_number)} — oil change OVERDUE by ${mi(-left)} mi</b>`
+    : left <= r.due_soon_miles ? `🟡 <b>Unit ${esc(r.unit_number)} — oil change due in ${mi(left)} mi</b>` : `🟢 Unit ${esc(r.unit_number)} — ${mi(left)} mi left`);
+  return [
+    head,
+    `Now: ${mi(r.current_odometer)} mi (${r.samsara_linked ? 'Samsara · ' : ''}${ago(r.odometer_updated_at)})`,
+    `Due at: ${mi(r.next_due_odometer)} mi`,
+    `Last: ${mi(r.last_done_odometer)} mi on ${fmtDate(r.last_done_at)}${r.last_done_note ? ` — ${esc(r.last_done_note)}` : ''}`,
+    r.oil_type ? `Oil: ${esc(r.oil_type)}` : '',
+    `${esc([r.year, r.make, r.model].filter(Boolean).join(' '))}`,
+  ].filter(Boolean).join('\n');
+}
+
+export function summaryMessage(rows: any[], all = false) {
+  const due = rows.filter((r) => r.miles_left !== null && r.miles_left <= r.due_soon_miles);
+  const noData = rows.filter((r) => r.miles_left === null);
+  const list = all ? rows.filter((r) => r.miles_left !== null) : due;
+  const lines = list.map((r) => `${r.miles_left < 0 ? '🔴' : r.miles_left <= r.due_soon_miles ? '🟡' : '🟢'} <b>${esc(r.unit_number)}</b> — ${r.miles_left < 0 ? `OVERDUE ${mi(-r.miles_left)} mi` : `${mi(r.miles_left)} mi left`} (now ${mi(r.current_odometer)}, due ${mi(r.next_due_odometer)})`);
+  const head = all ? `🛢 <b>Oil change status — all trucks</b>` : due.length ? `🛢 <b>Oil changes due (within 3,000 mi or overdue): ${due.length}</b>` : `✅ No oil changes due right now.`;
+  const tail = noData.length ? `\n\n⚪ No mileage/last oil change yet: ${noData.map((r) => esc(r.unit_number)).join(', ')}` : '';
+  return [head, ...lines].join('\n') + tail;
+}
+
+/** Called when a unit's PM status changes (from recalcPm). */
+export async function notifyPmTransition(db: Db, equipmentId: string, pmScheduleId: string) {
+  if (!telegramEnabled()) return;
+  const s = await one(`SELECT notify_telegram FROM pm_schedules WHERE id = $1`, [pmScheduleId], db);
+  if (!s?.notify_telegram) return;
+  const rows = (await oilStatus(db)).filter((r) => r.equipment_id === equipmentId && r.pm_schedule_id === pmScheduleId);
+  if (rows[0]) await broadcast(unitMessage(rows[0]), db);
+}
+
+// ── Commands ──
+const HELP = `🛢 <b>Atlantic Union Fleet bot</b>
+/oil — trucks due for an oil change (within 3,000 mi or overdue)
+/all — oil change status of every truck
+/unit 103 — details for one truck
+/done 103 — record an oil change done today at the current Samsara mileage
+/done 103 765210 Loves — …at a specific mileage, with a note
+/help — this list`;
+
+async function linkedChat(chatId: number) {
+  return one(`SELECT * FROM telegram_chats WHERE chat_id = $1 AND active`, [chatId]);
+}
+
+export async function handleUpdate(u: any) {
+  const msg = u.message ?? u.edited_message;
+  if (!msg?.text || !msg.chat) return;
+  const chatId: number = msg.chat.id;
+  const text: string = msg.text.trim();
+  const [cmdRaw, ...args] = text.split(/\s+/);
+  const cmd = cmdRaw.toLowerCase().replace(/@\w+$/, '');
+  const name = [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') || msg.chat.title || String(chatId);
+
+  if (cmd === '/start') {
+    if (await linkedChat(chatId)) return sendTo(chatId, `You're already linked. ${HELP}`);
+    const code = (await one(`SELECT value FROM settings WHERE key = 'telegram_link_code'`))?.value;
+    if (!code || args[0] !== code) {
+      return sendTo(chatId, `🔒 This bot is private to Atlantic Union.\nTo link this chat, send:\n<code>/start CODE</code>\nThe code is in the Fleet App under <b>Settings → Telegram</b>.`);
+    }
+    await q(`INSERT INTO telegram_chats (chat_id, name) VALUES ($1, $2) ON CONFLICT (chat_id) DO UPDATE SET active = true, name = EXCLUDED.name, linked_at = now()`, [chatId, name]);
+    await audit(pool, { user: null, ip: 'telegram' }, 'telegram_chats', null, 'create', null, { chat_id: chatId, name });
+    return sendTo(chatId, `✅ Linked! You'll get oil change alerts here.\n\n${HELP}`);
+  }
+  if (!(await linkedChat(chatId))) return sendTo(chatId, `🔒 Not linked. Send <code>/start CODE</code> (code in the Fleet App → Settings → Telegram).`);
+
+  if (cmd === '/help') return sendTo(chatId, HELP);
+  if (cmd === '/oil') return sendTo(chatId, summaryMessage(await oilStatus()));
+  if (cmd === '/all') return sendTo(chatId, summaryMessage(await oilStatus(), true));
+  if (cmd === '/unit') {
+    if (!args[0]) return sendTo(chatId, 'Send: /unit 103');
+    const rows = await oilStatus(pool, args[0]);
+    return sendTo(chatId, rows.length ? rows.map((r) => unitMessage(r)).join('\n\n') : `Unit ${esc(args[0])} not found (or has no oil change schedule).`);
+  }
+  if (cmd === '/done') {
+    if (!args[0]) return sendTo(chatId, 'Send: /done 103  (or /done 103 765210 Loves)');
+    const rows = await oilStatus(pool, args[0]);
+    if (!rows.length) return sendTo(chatId, `Unit ${esc(args[0])} not found.`);
+    const r = rows[0];
+    const given = args[1] && /^[\d,]+$/.test(args[1]) ? Number(args[1].replace(/,/g, '')) : null;
+    const odo = given ?? r.current_odometer;
+    if (!odo) return sendTo(chatId, `No mileage for unit ${esc(r.unit_number)} yet. Send: /done ${esc(r.unit_number)} MILEAGE`);
+    if (r.current_odometer && odo < r.current_odometer - 5000) return sendTo(chatId, `⚠️ ${mi(odo)} mi is far below the current ${mi(r.current_odometer)} mi. Check the number and try again.`);
+    const note = (given ? args.slice(2) : args.slice(1)).join(' ').slice(0, 200) || `Recorded via Telegram by ${name}`;
+    await tx(async (db) => {
+      if (given && (!r.current_odometer || given > r.current_odometer)) await recordOdometer(db, { user: null, ip: 'telegram' }, r.equipment_id, given, 'manual');
+      const before = await one(`SELECT * FROM equipment_pm_status WHERE equipment_id = $1 AND pm_schedule_id = $2`, [r.equipment_id, r.pm_schedule_id], db);
+      await markPmDone(db, r.equipment_id, r.pm_schedule_id, new Date(), odo, null, null);
+      await db.query(`UPDATE equipment_pm_status SET last_done_note = $3 WHERE equipment_id = $1 AND pm_schedule_id = $2`, [r.equipment_id, r.pm_schedule_id, note]);
+      const after = await one(`SELECT * FROM equipment_pm_status WHERE equipment_id = $1 AND pm_schedule_id = $2`, [r.equipment_id, r.pm_schedule_id], db);
+      await audit(db, { user: null, ip: 'telegram' }, 'equipment_pm_status', after.id, 'update', before, after, `Oil change recorded via Telegram by ${name}`);
+    });
+    const [fresh] = await oilStatus(pool, r.unit_number);
+    return sendTo(chatId, `✅ Oil change recorded for unit ${esc(r.unit_number)} at ${mi(odo)} mi.\nNext due at ${mi(fresh?.next_due_odometer)} mi.`);
+  }
+  return sendTo(chatId, HELP);
+}
+
+/** Long-poll style: fetch new messages since the stored offset. */
+export async function pollUpdates() {
+  if (!telegramEnabled()) return;
+  const off = Number((await one(`SELECT value FROM settings WHERE key = 'telegram_offset'`))?.value ?? 0);
+  const updates: any[] = await call('getUpdates', { offset: off, timeout: 0, allowed_updates: ['message'] });
+  let next = off;
+  for (const u of updates) {
+    next = Math.max(next, u.update_id + 1);
+    try { await handleUpdate(u); } catch (e) { console.error('[telegram] update', (e as Error).message); }
+  }
+  if (next !== off) await q(`INSERT INTO settings (key, value) VALUES ('telegram_offset', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [JSON.stringify(next)]);
+}
+
+export async function newLinkCode() {
+  const code = String(crypto.randomInt(100000, 999999));
+  await q(`INSERT INTO settings (key, value) VALUES ('telegram_link_code', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [JSON.stringify(code)]);
+  return code;
+}
+
+/** Morning summary (only sent when something is due). */
+export async function dailyOilSummary() {
+  if (!telegramEnabled()) return;
+  const rows = await oilStatus();
+  if (rows.some((r) => r.miles_left !== null && r.miles_left <= r.due_soon_miles)) await broadcast(summaryMessage(rows));
+}

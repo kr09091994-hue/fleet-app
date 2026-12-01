@@ -1,0 +1,284 @@
+// Defects + work orders.
+import React, { useEffect, useState } from 'react';
+import { LuCheck, LuLock, LuPlus, LuTrash2, LuWrench } from 'react-icons/lu';
+import { del, patch, post } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { ago, date, dateTime, duration, fromCents, label, miles, money, toCents } from '../lib/format';
+import { useApi, useDebounced } from '../lib/hooks';
+import { Link, navigate, useSearchParam } from '../lib/router';
+import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Segmented, Select, StatusBadge, Table, Textarea, useToast } from '../components/ui';
+import { FileThumbs, History, SignaturePad, UnitSelect, UserSelect } from '../components/widgets';
+import { uploadFile } from '../lib/upload';
+
+const CATEGORIES = ['engine', 'brakes', 'tires', 'electrical', 'lights', 'suspension', 'steering', 'body', 'cab', 'reefer', 'hvac', 'exhaust', 'transmission', 'pm', 'dot', 'pretrip', 'other'];
+
+export function DefectsList() {
+  const [status, setStatus] = useSearchParam('status', 'active');
+  const [severity, setSeverity] = useSearchParam('severity', '');
+  const [search, setSearch] = useState('');
+  const s = useDebounced(search);
+  const { data, loading, error, reload } = useApi<any[]>(`/api/defects?${new URLSearchParams({ status, ...(severity ? { severity } : {}), ...(s ? { search: s } : {}) })}`, { poll: 60_000 });
+  return (
+    <>
+      <PageHeader title="Defects" subtitle="Every reported problem, until it is repaired and signed off" actions={<Button variant="danger" icon={<LuPlus />} onClick={() => navigate('/report-defect')}>Report a problem</Button>} />
+      <Card pad={false}>
+        <div className="flex flex-col gap-3 border-b border-slate-100 p-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap gap-3">
+            <Chips value={status} onChange={setStatus} options={[{ value: 'active', label: 'Open' }, { value: 'repaired', label: 'Repaired (to verify)' }, { value: 'closed,no_repair_needed', label: 'Closed' }, { value: 'all', label: 'All' }]} />
+            <Chips value={severity} onChange={setSeverity} options={[{ value: '', label: 'Any severity' }, { value: 'critical', label: 'Critical' }, { value: 'major', label: 'Major' }, { value: 'minor', label: 'Minor' }]} />
+          </div>
+          <SearchBox value={search} onChange={setSearch} placeholder="Unit or description…" />
+        </div>
+        <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
+          <Table rows={data!} onRow={(r: any) => navigate(`/defects/${r.id}`)} empty="No defects here. 👍" rowClass={(r: any) => (r.severity === 'critical' && ['open', 'assigned', 'in_repair'].includes(r.status) ? 'bg-red-50/70' : '')} cols={[
+            { key: 'unit_number', header: 'Unit', mobile: 'title', render: (r: any) => <span className="font-semibold">Unit {r.unit_number} — <span className="font-normal">{r.description}</span></span> },
+            { key: 'severity', header: 'Severity', render: (r: any) => <StatusBadge value={r.severity} /> },
+            { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> },
+            { key: 'source', header: 'Source', render: (r: any) => label(r.source), mobile: false },
+            { key: 'reported', header: 'Reported', render: (r: any) => <span className={['open', 'assigned', 'in_repair'].includes(r.status) && r.age_hours > (r.severity === 'minor' ? 720 : 24) ? 'font-semibold text-red-700' : ''}>{ago(r.reported_at)}</span> },
+            { key: 'reported_by_name', header: 'By' }, { key: 'assigned_to_name', header: 'Assigned', render: (r: any) => r.assigned_to_name || '—' },
+            { key: 'wo', header: 'WO', render: (r: any) => (r.wo_number ? `#${r.wo_number}` : '—') }]} />
+        )}</Loadable>
+      </Card>
+    </>
+  );
+}
+
+export function DefectDetail({ id }: { id: string }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const { data: d, loading, error, reload } = useApi<any>(`/api/defects/${id}`);
+  const [modal, setModal] = useState<'' | 'repaired' | 'norepair' | 'severity' | 'close'>('');
+  const [assignee, setAssignee] = useState('');
+  const [sev, setSev] = useState('major');
+  const act = async (path: string, body: any, msg: string) => { await post(`/api/defects/${id}/${path}`, body); reload(); toast(msg); };
+  return (
+    <Loadable loading={loading && !d} error={error} onRetry={reload}>{() => {
+      const open = ['open', 'assigned', 'in_repair'].includes(d.status);
+      return (
+        <>
+          <PageHeader back="/defects" title={<span className="flex flex-wrap items-center gap-2">Defect — Unit {d.unit_number} <StatusBadge value={d.severity} /> <StatusBadge value={d.status} /></span>} subtitle={`Reported ${dateTime(d.reported_at)} by ${d.reported_by_name || 'system'} · ${label(d.source)}`} />
+          {d.severity === 'critical' && open && <div className="mb-4 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900"><b>Unit {d.unit_number} is out of service</b> until this defect is repaired (or certified as not needing repair).</div>}
+          <div className="grid gap-4 lg:grid-cols-3">
+            <div className="space-y-4 lg:col-span-2">
+              <Card title="Problem"><p className="whitespace-pre-wrap text-slate-800">{d.description}</p><div className="mt-4"><FileThumbs files={d.photos} /></div></Card>
+              {(d.repair_notes || d.close_reason) && (
+                <Card title="Resolution">
+                  {d.repair_notes && <p className="text-sm"><b>Repair:</b> {d.repair_notes} <span className="text-slate-500">— {d.repaired_by_name}, {dateTime(d.repaired_at)}</span></p>}
+                  {d.close_reason && <p className="mt-1 text-sm"><b>{d.status === 'no_repair_needed' ? 'No repair needed' : 'Closed'}:</b> {d.close_reason} <span className="text-slate-500">— {d.closed_by_name}, {dateTime(d.closed_at)}</span></p>}
+                </Card>
+              )}
+              <History table="defects" id={d.id} />
+            </div>
+            <div className="space-y-4">
+              <Card title="Details"><KV items={[['Unit', <Link className="text-blue-700" to={`/equipment/${d.equipment_id}`}>{d.unit_number}</Link>], ['Unit status', <StatusBadge value={d.equipment_status} />], ['Category', label(d.category)], ['Assigned to', d.assigned_to_name], ['Work order', d.work_order_id ? <Link className="text-blue-700" to={`/work-orders/${d.work_order_id}`}>#{d.wo_number}</Link> : '—'], ['Open for', open ? duration(d.age_hours) : '—']]} /></Card>
+              {can('defects.resolve') && open && (
+                <Card title="Actions">
+                  <div className="space-y-3">
+                    <div className="flex gap-2"><div className="flex-1"><UserSelect role="mechanic" value={assignee || d.assigned_to || ''} onChange={setAssignee} /></div><Button variant="secondary" disabled={!assignee} onClick={() => act('assign', { user_id: assignee }, 'Assigned')}>Assign</Button></div>
+                    {can('workorders.edit') && !d.work_order_id && <Button className="w-full" variant="secondary" icon={<LuWrench />} onClick={() => navigate(`/work-orders/new?unit=${d.equipment_id}&defect=${d.id}`)}>Create work order</Button>}
+                    <Button className="w-full" variant="success" icon={<LuCheck />} onClick={() => setModal('repaired')}>Mark repaired (sign)</Button>
+                    <Button className="w-full" variant="secondary" onClick={() => setModal('norepair')}>No repair needed</Button>
+                    <Button className="w-full" variant="ghost" onClick={() => { setSev(d.severity); setModal('severity'); }}>Change severity</Button>
+                  </div>
+                </Card>
+              )}
+              {can('defects.resolve') && d.status === 'repaired' && <Card title="Verify"><p className="mb-3 text-sm text-slate-600">Repair was certified. Close it once verified (e.g. driver confirmed on next pre-trip).</p><Button className="w-full" onClick={() => setModal('close')}>Verify & close</Button></Card>}
+            </div>
+          </div>
+          <ReasonModal open={modal === 'repaired'} onClose={() => setModal('')} title="Certify repair" label="What was repaired? (this is your repair certification)" confirm="Sign as repaired" onSubmit={(r) => act('repaired', { notes: r }, 'Marked repaired')} />
+          <ReasonModal open={modal === 'norepair'} onClose={() => setModal('')} title="Certify no repair needed" label="Why is no repair needed?" confirm="Certify" onSubmit={(r) => act('no-repair', { reason: r }, 'Certified — no repair needed')} />
+          <ReasonModal open={modal === 'close'} onClose={() => setModal('')} title="Verify & close" label="Verification note" confirm="Close defect" onSubmit={(r) => act('close', { note: r }, 'Defect closed')} />
+          <ReasonModal open={modal === 'severity'} onClose={() => setModal('')} title="Change severity" confirm="Save" onSubmit={(r) => act('severity', { severity: sev, reason: r }, 'Severity changed')}>
+            <Segmented value={sev} onChange={setSev} options={[{ value: 'minor', label: 'Minor' }, { value: 'major', label: 'Major', tone: 'yellow' }, { value: 'critical', label: 'Critical', tone: 'red' }] as any} />
+          </ReasonModal>
+        </>
+      );
+    }}</Loadable>
+  );
+}
+
+// ── Work orders ──
+export function WorkOrdersList() {
+  const { can } = useAuth();
+  const [status, setStatus] = useSearchParam('status', 'active');
+  const [mine, setMine] = useSearchParam('mine', '');
+  const [search, setSearch] = useState('');
+  const s = useDebounced(search);
+  const { data, loading, error, reload } = useApi<any[]>(`/api/work-orders?${new URLSearchParams({ status, ...(mine ? { assigned_to: 'me' } : {}), ...(s ? { search: s } : {}) })}`);
+  const costs = can('costs.view');
+  return (
+    <>
+      <PageHeader title="Work orders" actions={can('workorders.edit') && <Button icon={<LuPlus />} onClick={() => navigate('/work-orders/new')}>New work order</Button>} />
+      <Card pad={false}>
+        <div className="flex flex-col gap-3 border-b border-slate-100 p-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap gap-3">
+            <Chips value={status} onChange={setStatus} options={[{ value: 'active', label: 'Active' }, { value: 'open', label: 'Open' }, { value: 'in_progress', label: 'In progress' }, { value: 'waiting_parts', label: 'Waiting parts' }, { value: 'completed', label: 'Completed' }, { value: 'all', label: 'All' }]} />
+            {can('workorders.edit') && <Chips value={mine} onChange={setMine} options={[{ value: '', label: 'Everyone' }, { value: '1', label: 'Assigned to me' }]} />}
+          </div>
+          <SearchBox value={search} onChange={setSearch} placeholder="WO #, unit, work…" />
+        </div>
+        <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
+          <Table rows={data!} onRow={(r: any) => navigate(`/work-orders/${r.id}`)} empty="No work orders." cols={[
+            { key: 'wo', header: 'WO #', mobile: 'title', render: (r: any) => <span className="font-semibold">#{r.wo_number} · Unit {r.unit_number}</span> },
+            { key: 'description', header: 'Work' }, { key: 'priority', header: 'Priority', render: (r: any) => <StatusBadge value={r.priority} /> },
+            { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }, { key: 'category', header: 'Category', render: (r: any) => label(r.category) },
+            { key: 'assigned_to_name', header: 'Mechanic', render: (r: any) => r.assigned_to_name || <span className="text-slate-400">Unassigned</span> },
+            { key: 'opened_at', header: 'Opened', render: (r: any) => ago(r.opened_at) }, ...(costs ? [{ key: 'cost', header: 'Cost', render: (r: any) => money(r.total_cost_cents) }] : [])]} />
+        )}</Loadable>
+      </Card>
+    </>
+  );
+}
+
+export function WorkOrderNew() {
+  const [unit] = useSearchParam('unit');
+  const [defect] = useSearchParam('defect');
+  const { can } = useAuth();
+  const [f, setF] = useState<any>({ equipment_id: unit, priority: 'normal', category: 'other', defect_ids: defect ? [defect] : [] });
+  const { data: defects } = useApi<any[]>(f.equipment_id ? `/api/defects?equipment_id=${f.equipment_id}` : null);
+  const { data: settings } = useApi<any>('/api/settings');
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (defect && defects) { const d = defects.find((x) => x.id === defect); if (d && !f.description) setF((p: any) => ({ ...p, description: d.description, category: CATEGORIES.includes(d.category) ? d.category : 'other', priority: d.severity === 'critical' ? 'urgent' : d.severity === 'major' ? 'high' : 'normal' })); } }, [defects]);
+  void settings;
+  return (
+    <div className="mx-auto max-w-2xl">
+      <PageHeader back="/work-orders" title="New work order" />
+      <Card>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Unit" required className="sm:col-span-2"><UnitSelect value={f.equipment_id || ''} onChange={(v) => setF({ ...f, equipment_id: v, defect_ids: [] })} /></Field>
+          <Field label="Work to do" required className="sm:col-span-2" error={err?.fields?.description}><Textarea value={f.description || ''} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
+          <Field label="Category"><Select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{CATEGORIES.map((c) => <option key={c} value={c}>{label(c)}</option>)}</Select></Field>
+          <Field label="Priority"><Select value={f.priority} onChange={(e) => setF({ ...f, priority: e.target.value })}>{['urgent', 'high', 'normal', 'low'].map((c) => <option key={c} value={c}>{label(c)}</option>)}</Select></Field>
+          <Field label="Assign to"><UserSelect role="mechanic" value={f.assigned_to || ''} onChange={(v) => setF({ ...f, assigned_to: v || null })} /></Field>
+          {can('costs.view') && <Field label="Labor rate ($/hour)"><Input inputMode="decimal" value={f.labor_rate ?? ''} onChange={(e) => setF({ ...f, labor_rate: e.target.value })} placeholder="e.g. 95.00" /></Field>}
+          {!!defects?.length && (
+            <Field label="Defects this fixes" className="sm:col-span-2">
+              <div className="space-y-1.5 rounded-lg border border-slate-200 p-3">
+                {defects.map((d) => (
+                  <label key={d.id} className="flex items-start gap-2 text-sm">
+                    <input type="checkbox" className="mt-0.5 h-5 w-5 accent-blue-600" disabled={!!d.work_order_id} checked={f.defect_ids.includes(d.id)} onChange={(e) => setF({ ...f, defect_ids: e.target.checked ? [...f.defect_ids, d.id] : f.defect_ids.filter((x: string) => x !== d.id) })} />
+                    <span><StatusBadge value={d.severity} /> {d.description} {d.work_order_id && <span className="text-xs text-slate-500">(already on WO #{d.wo_number})</span>}</span>
+                  </label>
+                ))}
+              </div>
+            </Field>
+          )}
+        </div>
+        <div className="mt-3"><ErrorBox error={err} /></div>
+        <div className="mt-4 flex justify-end gap-2"><Button variant="secondary" onClick={() => history.back()}>Cancel</Button>
+          <Button loading={busy} disabled={!f.equipment_id || !f.description} onClick={async () => {
+            setBusy(true); setErr(null);
+            try {
+              const wo = await post('/api/work-orders', { equipment_id: f.equipment_id, description: f.description, category: f.category, priority: f.priority, assigned_to: f.assigned_to || null, defect_ids: f.defect_ids, labor_rate_cents: f.labor_rate ? toCents(f.labor_rate) : undefined });
+              navigate(`/work-orders/${wo.id}`, { replace: true });
+            } catch (e) { setErr(e); } finally { setBusy(false); }
+          }}>Create work order</Button></div>
+      </Card>
+    </div>
+  );
+}
+
+export function WorkOrderDetail({ id }: { id: string }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const { data: w, loading, error, reload } = useApi<any>(`/api/work-orders/${id}`);
+  const [part, setPart] = useState<any>({ qty: '1' });
+  const [complete, setComplete] = useState(false);
+  const [reopen, setReopen] = useState(false);
+  const [labor, setLabor] = useState('');
+  const [rate, setRate] = useState('');
+  const [err, setErr] = useState<any>(null);
+  const costs = can('costs.view');
+  useEffect(() => { if (w) { setLabor(String(w.labor_hours ?? '')); setRate(fromCents(w.labor_rate_cents)); } }, [w?.id, w?.labor_hours, w?.labor_rate_cents]);
+  return (
+    <Loadable loading={loading && !w} error={error} onRetry={reload}>{() => {
+      const editable = can('workorders.edit') && !w.locked_at;
+      const upd = async (body: any, msg = 'Saved') => { setErr(null); try { await patch(`/api/work-orders/${id}`, body); reload(); toast(msg); } catch (e) { setErr(e); } };
+      return (
+        <>
+          <PageHeader back="/work-orders" title={<span className="flex flex-wrap items-center gap-2">WO #{w.wo_number} — Unit {w.unit_number} <StatusBadge value={w.status} /> <StatusBadge value={w.priority} />{w.locked_at && <Badge tone="gray"><LuLock className="mr-1" />Locked</Badge>}</span>}
+            subtitle={`Opened ${dateTime(w.opened_at)} by ${w.created_by_name || 'system'} · ${label(w.source)}`}
+            actions={<>{w.locked_at && can('workorders.reopen') && <Button variant="secondary" onClick={() => setReopen(true)}>Reopen</Button>}
+              {editable && !['completed', 'cancelled'].includes(w.status) && <Button variant="success" icon={<LuCheck />} onClick={() => setComplete(true)}>Complete & sign</Button>}</>} />
+          <ErrorBox error={err} />
+          <div className="mt-2 grid gap-4 lg:grid-cols-3">
+            <div className="space-y-4 lg:col-span-2">
+              <Card title="Work"><p className="whitespace-pre-wrap text-slate-800">{w.description}</p>{w.resolution && <p className="mt-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900"><b>Work performed:</b> {w.resolution}<br /><span className="text-xs">Signed by {w.signed_by_name} · {dateTime(w.signed_at)}</span></p>}</Card>
+              {w.defects.length > 0 && <Card title="Defects on this work order" pad={false}><Table rows={w.defects} onRow={(r: any) => navigate(`/defects/${r.id}`)} cols={[{ key: 'description', header: 'Defect', mobile: 'title' }, { key: 'severity', header: 'Severity', render: (r: any) => <StatusBadge value={r.severity} /> }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }]} /></Card>}
+              <Card title="Parts" pad={false}>
+                <Table rows={w.parts} empty="No parts added." cols={[{ key: 'description', header: 'Part', mobile: 'title' }, { key: 'part_number', header: 'Part #' }, { key: 'qty', header: 'Qty' },
+                  ...(costs ? [{ key: 'unit', header: 'Unit cost', render: (r: any) => money(r.unit_cost_cents) }, { key: 'line', header: 'Line', render: (r: any) => money(Math.round(r.qty * r.unit_cost_cents)) }] : []),
+                  ...(editable ? [{ key: 'x', header: '', render: (r: any) => <button className="text-slate-400 hover:text-red-600" onClick={async (e) => { e.stopPropagation(); await del(`/api/work-orders/${id}/parts/${r.id}`); reload(); }}><LuTrash2 /></button> }] : [])]} />
+                {editable && (
+                  <div className="grid grid-cols-2 gap-2 border-t border-slate-100 p-3 sm:grid-cols-[1fr_120px_80px_120px_auto]">
+                    <Input placeholder="Part description" value={part.description || ''} onChange={(e) => setPart({ ...part, description: e.target.value })} className="col-span-2 sm:col-span-1" />
+                    <Input placeholder="Part #" value={part.part_number || ''} onChange={(e) => setPart({ ...part, part_number: e.target.value })} />
+                    <Input placeholder="Qty" inputMode="decimal" value={part.qty} onChange={(e) => setPart({ ...part, qty: e.target.value })} />
+                    {costs ? <Input placeholder="$ each" inputMode="decimal" value={part.cost || ''} onChange={(e) => setPart({ ...part, cost: e.target.value })} /> : <span />}
+                    <Button variant="secondary" icon={<LuPlus />} disabled={!part.description} onClick={async () => {
+                      setErr(null);
+                      try { await post(`/api/work-orders/${id}/parts`, { description: part.description, part_number: part.part_number || null, qty: Number(part.qty) || 1, unit_cost_cents: toCents(part.cost) || 0 }); setPart({ qty: '1' }); reload(); }
+                      catch (e) { setErr(e); }
+                    }}>Add</Button>
+                  </div>
+                )}
+              </Card>
+              <History table="work_orders" id={w.id} />
+            </div>
+            <div className="space-y-4">
+              <Card title="Details">
+                <div className="space-y-3">
+                  <KV items={[['Unit', <Link className="text-blue-700" to={`/equipment/${w.equipment_id}`}>{w.unit_number}</Link>], ['Category', label(w.category)], ['Opened', date(w.opened_at)], ['Started', date(w.started_at)], ['Completed', date(w.completed_at)], ['Odometer', miles(w.odometer)]]} />
+                  {editable && !['completed', 'cancelled'].includes(w.status) && (
+                    <>
+                      <Field label="Status"><Select value={w.status} onChange={(e) => upd({ status: e.target.value }, 'Status updated')}>{['open', 'in_progress', 'waiting_parts', 'cancelled'].map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select></Field>
+                      <Field label="Mechanic"><UserSelect role="mechanic" value={w.assigned_to || ''} onChange={(v) => upd({ assigned_to: v || null }, 'Assigned')} /></Field>
+                      <Field label="Priority"><Select value={w.priority} onChange={(e) => upd({ priority: e.target.value })}>{['urgent', 'high', 'normal', 'low'].map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select></Field>
+                      <div className="grid grid-cols-2 gap-2">
+                        <Field label="Labor hours"><Input inputMode="decimal" value={labor} onChange={(e) => setLabor(e.target.value)} onBlur={() => labor !== String(w.labor_hours) && upd({ labor_hours: labor || 0 })} /></Field>
+                        {costs && <Field label="Rate $/h"><Input inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} onBlur={() => toCents(rate) !== w.labor_rate_cents && upd({ labor_rate_cents: toCents(rate) || 0 })} /></Field>}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </Card>
+              {costs && <Card title="Cost"><KV items={[['Parts', money(w.parts_cost_cents)], ['Labor', `${w.labor_hours} h × ${money(w.labor_rate_cents)}`], ['Total', <b>{money(w.total_cost_cents)}</b>], ['Outside invoice', w.invoice ? <Link className="text-blue-700" to={`/invoices/${w.invoice.id}`}>{w.invoice.vendor_name} #{w.invoice.invoice_number} ({money(w.invoice.total_cents)})</Link> : '—'], ['Warranty', w.warranty ? 'Yes' : 'No']]} /></Card>}
+            </div>
+          </div>
+          <CompleteModal open={complete} wo={w} onClose={() => setComplete(false)} onDone={() => { reload(); toast('Work order completed & signed'); }} />
+          <ReasonModal open={reopen} onClose={() => setReopen(false)} title="Reopen work order" confirm="Reopen" onSubmit={async (r) => { await post(`/api/work-orders/${id}/reopen`, { reason: r }); reload(); toast('Reopened'); }} />
+        </>
+      );
+    }}</Loadable>
+  );
+}
+
+function CompleteModal({ open, wo, onClose, onDone }: { open: boolean; wo: any; onClose: () => void; onDone: () => void }) {
+  const { user } = useAuth();
+  const [f, setF] = useState<any>({});
+  const [sig, setSig] = useState<Blob | null>(null);
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (open) { setF({ resolution: '', signature_name: user?.name || '', labor_hours: wo.labor_hours || '', odometer: '' }); setErr(null); setSig(null); } }, [open]);
+  return (
+    <Modal open={open} onClose={onClose} title={`Complete WO #${wo.wo_number}`} footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button variant="success" loading={busy} onClick={async () => {
+      setBusy(true); setErr(null);
+      try {
+        const sigId = sig ? (await uploadFile(sig, `signature-wo-${wo.wo_number}.png`)).id : null;
+        await post(`/api/work-orders/${wo.id}/complete`, { resolution: f.resolution, signature_name: f.signature_name, signature_file_id: sigId, labor_hours: f.labor_hours || null, odometer: f.odometer ? Number(f.odometer) : null });
+        onDone(); onClose();
+      } catch (e) { setErr(e); } finally { setBusy(false); }
+    }}>Sign & complete</Button></>}>
+      <div className="space-y-3">
+        <Field label="Work performed" required><Textarea rows={4} value={f.resolution} onChange={(e) => setF({ ...f, resolution: e.target.value })} /></Field>
+        <div className="grid grid-cols-2 gap-3"><Field label="Labor hours"><Input inputMode="decimal" value={f.labor_hours} onChange={(e) => setF({ ...f, labor_hours: e.target.value })} /></Field><Field label="Odometer"><Input inputMode="numeric" value={f.odometer} onChange={(e) => setF({ ...f, odometer: e.target.value.replace(/\D/g, '') })} /></Field></div>
+        <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">Completing will mark the linked defects as repaired, return the unit to service if nothing else is open, and lock this work order.</p>
+        <Field label="Your name (signature)" required><Input value={f.signature_name} onChange={(e) => setF({ ...f, signature_name: e.target.value })} /></Field>
+        <SignaturePad onChange={setSig} />
+        <ErrorBox error={err} />
+      </div>
+    </Modal>
+  );
+}

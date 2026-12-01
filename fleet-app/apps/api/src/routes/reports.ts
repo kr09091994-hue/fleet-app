@@ -1,0 +1,200 @@
+// Dashboard summary, reports (JSON + CSV), DOT audit pack (printable HTML → Save as PDF).
+import { hasPerm, perm, requireUser, anyPerm } from '../lib/auth.js';
+import { config } from '../lib/config.js';
+import { toCsv } from '../lib/csv.js';
+import { one, q } from '../lib/db.js';
+import { Ctx, Router, badRequest, forbidden, notFound } from '../lib/http.js';
+import { getSettings } from '../services/settings.js';
+
+function range(ctx: Ctx) {
+  const to = ctx.query.to || new Date().toISOString().slice(0, 10);
+  const from = ctx.query.from || new Date(Date.now() - 90 * 86400_000).toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) throw badRequest('Dates must be YYYY-MM-DD');
+  return { from, to };
+}
+
+type Report = { title: string; perm: 'reports.ops' | 'reports.maintenance' | 'reports.all'; sql: string; columns: { key: string; label: string; money?: boolean }[] };
+
+const REPORTS: Record<string, Report> = {
+  cost_by_unit: {
+    title: 'Maintenance cost by unit', perm: 'reports.maintenance',
+    sql: `WITH inv AS (SELECT equipment_id, sum(total_cents) c, count(*) n FROM invoices WHERE deleted_at IS NULL AND status IN ('approved','paid') AND invoice_date BETWEEN $1 AND $2 GROUP BY 1),
+      wo AS (SELECT equipment_id, sum(total_cost_cents) c, count(*) n FROM work_orders WHERE deleted_at IS NULL AND status = 'completed' AND invoice_id IS NULL AND completed_at::date BETWEEN $1 AND $2 GROUP BY 1),
+      mi AS (SELECT equipment_id, max(reading) - min(reading) AS miles FROM odometer_readings WHERE recorded_at::date BETWEEN $1 AND $2 GROUP BY 1)
+      SELECT e.unit_number, e.type, COALESCE(inv.c,0) AS outside_cents, COALESCE(wo.c,0) AS internal_cents, COALESCE(inv.c,0)+COALESCE(wo.c,0) AS total_cents,
+        COALESCE(inv.n,0)+COALESCE(wo.n,0) AS repairs, mi.miles,
+        CASE WHEN mi.miles > 0 THEN round((COALESCE(inv.c,0)+COALESCE(wo.c,0))::numeric / mi.miles / 100, 3) END AS cost_per_mile
+      FROM equipment e LEFT JOIN inv ON inv.equipment_id = e.id LEFT JOIN wo ON wo.equipment_id = e.id LEFT JOIN mi ON mi.equipment_id = e.id
+      WHERE e.deleted_at IS NULL AND (inv.c IS NOT NULL OR wo.c IS NOT NULL OR mi.miles IS NOT NULL) ORDER BY total_cents DESC`,
+    columns: [{ key: 'unit_number', label: 'Unit' }, { key: 'type', label: 'Type' }, { key: 'outside_cents', label: 'Outside shops', money: true }, { key: 'internal_cents', label: 'Internal', money: true },
+      { key: 'total_cents', label: 'Total', money: true }, { key: 'repairs', label: 'Repairs' }, { key: 'miles', label: 'Miles' }, { key: 'cost_per_mile', label: '$ / mile' }],
+  },
+  cost_by_month: {
+    title: 'Maintenance cost by month', perm: 'reports.maintenance',
+    sql: `SELECT to_char(m, 'YYYY-MM') AS month, COALESCE(sum(c) FILTER (WHERE k='inv'),0) AS outside_cents, COALESCE(sum(c) FILTER (WHERE k='wo'),0) AS internal_cents, COALESCE(sum(c),0) AS total_cents
+      FROM (SELECT date_trunc('month', invoice_date) m, total_cents c, 'inv' k FROM invoices WHERE deleted_at IS NULL AND status IN ('approved','paid') AND invoice_date BETWEEN $1 AND $2
+            UNION ALL SELECT date_trunc('month', completed_at), total_cost_cents, 'wo' FROM work_orders WHERE deleted_at IS NULL AND status='completed' AND invoice_id IS NULL AND completed_at::date BETWEEN $1 AND $2) x
+      GROUP BY m ORDER BY m`,
+    columns: [{ key: 'month', label: 'Month' }, { key: 'outside_cents', label: 'Outside shops', money: true }, { key: 'internal_cents', label: 'Internal', money: true }, { key: 'total_cents', label: 'Total', money: true }],
+  },
+  cost_by_category: {
+    title: 'Repairs by category', perm: 'reports.maintenance',
+    sql: `SELECT category, count(*) AS work_orders, sum(labor_hours) AS labor_hours, sum(total_cost_cents) AS total_cents FROM work_orders
+      WHERE deleted_at IS NULL AND status = 'completed' AND completed_at::date BETWEEN $1 AND $2 GROUP BY category ORDER BY total_cents DESC`,
+    columns: [{ key: 'category', label: 'Category' }, { key: 'work_orders', label: 'Work orders' }, { key: 'labor_hours', label: 'Labor hrs' }, { key: 'total_cents', label: 'Cost', money: true }],
+  },
+  pm_compliance: {
+    title: 'PM compliance', perm: 'reports.maintenance',
+    sql: `SELECT s.name AS pm_name, s.equipment_type, count(*) AS units, count(*) FILTER (WHERE ps.status='ok') AS ok, count(*) FILTER (WHERE ps.status='due_soon') AS due_soon,
+        count(*) FILTER (WHERE ps.status='overdue') AS overdue, count(*) FILTER (WHERE ps.status='unknown') AS no_history,
+        round(100.0 * count(*) FILTER (WHERE ps.status IN ('ok','due_soon')) / NULLIF(count(*) FILTER (WHERE ps.status <> 'unknown'),0), 1) AS compliance_pct
+      FROM equipment_pm_status ps JOIN pm_schedules s ON s.id = ps.pm_schedule_id AND s.active AND s.deleted_at IS NULL JOIN equipment e ON e.id = ps.equipment_id AND e.deleted_at IS NULL AND e.status NOT IN ('sold','inactive')
+      WHERE $1::date IS NOT NULL AND $2::date IS NOT NULL GROUP BY s.name, s.equipment_type ORDER BY s.equipment_type, s.name`,
+    columns: [{ key: 'pm_name', label: 'PM' }, { key: 'equipment_type', label: 'Type' }, { key: 'units', label: 'Units' }, { key: 'ok', label: 'OK' }, { key: 'due_soon', label: 'Due soon' },
+      { key: 'overdue', label: 'Overdue' }, { key: 'no_history', label: 'No history' }, { key: 'compliance_pct', label: 'Compliance %' }],
+  },
+  downtime: {
+    title: 'Downtime by unit', perm: 'reports.maintenance',
+    sql: `SELECT e.unit_number, e.type, count(*) AS periods,
+        round(sum(EXTRACT(EPOCH FROM (LEAST(COALESCE(d.ended_at, now()), $2::date + 1) - GREATEST(d.started_at, $1::date))) / 86400)::numeric, 1) AS days_down,
+        round(sum(EXTRACT(EPOCH FROM (LEAST(COALESCE(d.ended_at, now()), $2::date + 1) - GREATEST(d.started_at, $1::date))) / 86400) FILTER (WHERE d.status='oos')::numeric, 1) AS days_oos,
+        bool_or(d.ended_at IS NULL) AS currently_down
+      FROM downtime_periods d JOIN equipment e ON e.id = d.equipment_id
+      WHERE d.started_at < $2::date + 1 AND COALESCE(d.ended_at, now()) > $1::date GROUP BY e.unit_number, e.type ORDER BY days_down DESC`,
+    columns: [{ key: 'unit_number', label: 'Unit' }, { key: 'type', label: 'Type' }, { key: 'periods', label: 'Times down' }, { key: 'days_down', label: 'Days down' }, { key: 'days_oos', label: 'Days OOS' }, { key: 'currently_down', label: 'Down now' }],
+  },
+  repeat_defects: {
+    title: 'Defects by unit & category (repeat problems)', perm: 'reports.maintenance',
+    sql: `SELECT e.unit_number, d.category, count(*) AS defects, count(*) FILTER (WHERE d.severity='critical') AS critical, max(d.reported_at)::date AS last_reported
+      FROM defects d JOIN equipment e ON e.id = d.equipment_id WHERE d.deleted_at IS NULL AND d.reported_at::date BETWEEN $1 AND $2
+      GROUP BY e.unit_number, d.category HAVING count(*) >= 1 ORDER BY defects DESC, critical DESC`,
+    columns: [{ key: 'unit_number', label: 'Unit' }, { key: 'category', label: 'Category' }, { key: 'defects', label: 'Defects' }, { key: 'critical', label: 'Critical' }, { key: 'last_reported', label: 'Last reported' }],
+  },
+  vendor_spend: {
+    title: 'Vendor spend', perm: 'reports.maintenance',
+    sql: `SELECT v.name AS vendor, count(*) AS invoices, sum(i.total_cents) AS total_cents, round(avg(i.total_cents)) AS avg_cents, count(DISTINCT i.equipment_id) AS units
+      FROM invoices i JOIN vendors v ON v.id = i.vendor_id WHERE i.deleted_at IS NULL AND i.status IN ('approved','paid') AND i.invoice_date BETWEEN $1 AND $2 GROUP BY v.name ORDER BY total_cents DESC`,
+    columns: [{ key: 'vendor', label: 'Vendor' }, { key: 'invoices', label: 'Invoices' }, { key: 'total_cents', label: 'Total', money: true }, { key: 'avg_cents', label: 'Average', money: true }, { key: 'units', label: 'Units' }],
+  },
+  alerts_by_driver: {
+    title: 'Safety alerts by driver', perm: 'reports.ops',
+    sql: `SELECT COALESCE(d.name, '(unassigned)') AS driver, count(*) AS alerts, count(*) FILTER (WHERE s.severity='high') AS high, count(*) FILTER (WHERE s.category='safety') AS safety,
+        count(*) FILTER (WHERE s.category='hos') AS hos, count(*) FILTER (WHERE s.action='coaching') AS coached, count(*) FILTER (WHERE s.status='new') AS not_reviewed
+      FROM samsara_events s LEFT JOIN drivers d ON d.id = s.driver_id WHERE s.occurred_at::date BETWEEN $1 AND $2 AND s.category IN ('safety','hos','geofence') GROUP BY 1 ORDER BY alerts DESC`,
+    columns: [{ key: 'driver', label: 'Driver' }, { key: 'alerts', label: 'Alerts' }, { key: 'high', label: 'High' }, { key: 'safety', label: 'Safety' }, { key: 'hos', label: 'HOS' }, { key: 'coached', label: 'Coached' }, { key: 'not_reviewed', label: 'Not reviewed' }],
+  },
+  checkin_log: {
+    title: 'Check-in / check-out log', perm: 'reports.ops',
+    sql: `SELECT to_char(c.occurred_at AT TIME ZONE '${config.timezone.replace(/'/g, '')}', 'YYYY-MM-DD HH24:MI') AS time, c.type, e.unit_number, t.unit_number AS trailer, d.name AS driver, c.odometer, c.fuel_pct,
+        jsonb_array_length(c.flagged_reasons) > 0 AS flagged, c.notes
+      FROM check_events c JOIN equipment e ON e.id = c.equipment_id LEFT JOIN equipment t ON t.id = c.trailer_id JOIN drivers d ON d.id = c.driver_id
+      WHERE c.deleted_at IS NULL AND c.occurred_at::date BETWEEN $1 AND $2 ORDER BY c.occurred_at DESC LIMIT 5000`,
+    columns: [{ key: 'time', label: 'Time' }, { key: 'type', label: 'In/Out' }, { key: 'unit_number', label: 'Unit' }, { key: 'trailer', label: 'Trailer' }, { key: 'driver', label: 'Driver' },
+      { key: 'odometer', label: 'Odometer' }, { key: 'fuel_pct', label: 'Fuel %' }, { key: 'flagged', label: 'Flagged' }, { key: 'notes', label: 'Notes' }],
+  },
+};
+
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+const money = (c: number) => '$' + (Number(c || 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtDate = (d: any) => (d ? new Date(d).toLocaleString('en-US', { timeZone: config.timezone, dateStyle: 'medium', timeStyle: 'short' }) : '');
+
+export function registerReports(r: Router) {
+  r.get('/api/dashboard', async (ctx) => {
+    const u = requireUser(ctx);
+    const s = await getSettings();
+    const costs = hasPerm(ctx, 'costs.view');
+    const [cards] = await Promise.all([one(`SELECT
+      (SELECT count(*)::int FROM open_trips) AS units_out,
+      (SELECT count(*)::int FROM equipment WHERE status = 'in_shop' AND deleted_at IS NULL) AS in_shop,
+      (SELECT count(*)::int FROM equipment WHERE status = 'oos' AND deleted_at IS NULL) AS oos,
+      (SELECT count(*)::int FROM equipment WHERE status NOT IN ('sold','inactive') AND deleted_at IS NULL) AS active_units,
+      (SELECT count(DISTINCT equipment_id)::int FROM equipment_pm_status ps JOIN pm_schedules sc ON sc.id = ps.pm_schedule_id AND sc.active WHERE ps.status = 'overdue') AS pm_overdue,
+      (SELECT count(DISTINCT equipment_id)::int FROM equipment_pm_status ps JOIN pm_schedules sc ON sc.id = ps.pm_schedule_id AND sc.active WHERE ps.status = 'due_soon') AS pm_due_soon,
+      (SELECT count(DISTINCT equipment_id)::int FROM equipment_pm_status ps JOIN pm_schedules sc ON sc.id = ps.pm_schedule_id AND sc.active WHERE ps.status = 'unknown') AS pm_unknown,
+      (SELECT count(*)::int FROM defects WHERE status IN ('open','assigned','in_repair') AND deleted_at IS NULL) AS open_defects,
+      (SELECT count(*)::int FROM defects WHERE status IN ('open','assigned','in_repair') AND severity = 'critical' AND deleted_at IS NULL) AS critical_defects,
+      (SELECT count(*)::int FROM work_orders WHERE status IN ('open','in_progress','waiting_parts') AND deleted_at IS NULL) AS open_work_orders,
+      (SELECT count(*)::int FROM samsara_events WHERE status = 'new') AS unreviewed_alerts,
+      (SELECT count(*)::int FROM samsara_events WHERE status = 'new' AND severity = 'high') AS high_alerts,
+      (SELECT count(*)::int FROM invoices WHERE status = 'submitted' AND deleted_at IS NULL) AS invoices_to_approve,
+      (SELECT COALESCE(sum(total_cents),0)::bigint FROM invoices WHERE status = 'submitted' AND deleted_at IS NULL) AS invoices_to_approve_cents,
+      (SELECT count(*)::int FROM documents WHERE deleted_at IS NULL AND expires_at <= current_date + 30) AS docs_expiring,
+      (SELECT count(*)::int FROM documents WHERE deleted_at IS NULL AND expires_at < current_date) AS docs_expired,
+      (SELECT count(*)::int FROM drivers WHERE deleted_at IS NULL AND status = 'active' AND (cdl_expiry <= current_date + 30 OR medical_expiry <= current_date + 30)) AS driver_docs_expiring,
+      (SELECT count(*)::int FROM open_trips WHERE out_at < now() - ($1 || ' hours')::interval) AS out_too_long,
+      (SELECT max(submitted_at) FROM yard_checks WHERE deleted_at IS NULL) AS last_yard_check,
+      (SELECT EXISTS (SELECT 1 FROM yard_checks WHERE deleted_at IS NULL AND (submitted_at AT TIME ZONE $2)::date = (now() AT TIME ZONE $2)::date)) AS yard_done_today`, [String(s.out_too_long_hours), config.timezone])]);
+    const [activity, alerts, myWos, myDefects] = await Promise.all([
+      hasPerm(ctx, 'checkin.viewAll') ? q(`SELECT c.id, c.type, c.occurred_at, c.odometer, c.flagged_reasons, e.unit_number, e.id AS equipment_id, d.name AS driver_name FROM check_events c JOIN equipment e ON e.id = c.equipment_id JOIN drivers d ON d.id = c.driver_id
+        WHERE c.deleted_at IS NULL AND (c.occurred_at AT TIME ZONE $1)::date = (now() AT TIME ZONE $1)::date ORDER BY c.occurred_at DESC LIMIT 25`, [config.timezone]) : [],
+      hasPerm(ctx, 'alerts.view') ? q(`SELECT s.id, s.event_type, s.severity, s.category, s.occurred_at, s.status, e.unit_number, d.name AS driver_name FROM samsara_events s LEFT JOIN equipment e ON e.id = s.equipment_id LEFT JOIN drivers d ON d.id = s.driver_id ORDER BY s.occurred_at DESC LIMIT 10`) : [],
+      hasPerm(ctx, 'workorders.edit') ? q(`SELECT w.id, w.wo_number, w.status, w.priority, w.description, e.unit_number FROM work_orders w JOIN equipment e ON e.id = w.equipment_id WHERE w.assigned_to = $1 AND w.status IN ('open','in_progress','waiting_parts') AND w.deleted_at IS NULL ORDER BY w.opened_at LIMIT 20`, [u.id]) : [],
+      hasPerm(ctx, 'defects.resolve') ? q(`SELECT d.id, d.description, d.severity, d.status, d.reported_at, e.unit_number FROM defects d JOIN equipment e ON e.id = d.equipment_id WHERE d.status IN ('open','assigned','in_repair') AND d.deleted_at IS NULL ORDER BY CASE d.severity WHEN 'critical' THEN 0 WHEN 'major' THEN 1 ELSE 2 END, d.reported_at LIMIT 10`) : [],
+    ]);
+    if (!costs) delete (cards as any).invoices_to_approve_cents;
+    return { cards, activity, alerts, myWorkOrders: myWos, openDefects: myDefects, yardCheckDueHour: s.yard_check_due_hour };
+  });
+
+  r.get('/api/reports', anyPerm('reports.ops', 'reports.maintenance'), async (ctx) =>
+    Object.entries(REPORTS).filter(([, v]) => hasPerm(ctx, v.perm) || hasPerm(ctx, 'reports.all')).map(([k, v]) => ({ key: k, title: v.title, columns: v.columns })));
+
+  r.get('/api/reports/:key', async (ctx) => {
+    requireUser(ctx);
+    const key = ctx.params.key.replace(/\.csv$/, '');
+    const rep = REPORTS[key];
+    if (!rep) throw notFound();
+    if (!hasPerm(ctx, rep.perm) && !hasPerm(ctx, 'reports.all')) throw forbidden();
+    const { from, to } = range(ctx);
+    const rows = await q(rep.sql, [from, to]);
+    if (ctx.params.key.endsWith('.csv')) {
+      const csvRows = rows.map((r0) => Object.fromEntries(rep.columns.map((c) => [c.label, c.money ? (Number(r0[c.key] || 0) / 100).toFixed(2) : r0[c.key]])));
+      ctx.res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${key}-${from}-to-${to}.csv"` });
+      ctx.res.end(toCsv(csvRows, rep.columns.map((c) => c.label)));
+      ctx.handled = true;
+      return;
+    }
+    return { title: rep.title, from, to, columns: rep.columns, rows };
+  });
+
+  /** DOT audit pack for one unit: inspections, repairs, defects/DVIRs, documents. Opens as a printable page (Print → Save as PDF). */
+  r.get('/api/equipment/:id/audit-pack', perm('pm.view'), async (ctx) => {
+    const { from, to } = range({ ...ctx, query: { from: ctx.query.from || new Date(Date.now() - 365 * 86400_000).toISOString().slice(0, 10), to: ctx.query.to || '' } } as Ctx);
+    const eq = await one(`SELECT * FROM equipment WHERE id = $1`, [ctx.params.id]);
+    if (!eq) throw notFound();
+    const [insp, wos, defects, docs, invoices] = await Promise.all([
+      q(`SELECT i.*, s.name AS pm_name, t.name AS template_name, u.name AS inspector FROM inspections i LEFT JOIN pm_schedules s ON s.id = i.pm_schedule_id JOIN checklist_templates t ON t.id = i.template_id JOIN users u ON u.id = i.inspector_id
+         WHERE i.equipment_id = $1 AND i.deleted_at IS NULL AND i.status = 'signed' AND i.performed_at::date BETWEEN $2 AND $3 ORDER BY i.performed_at`, [eq.id, from, to]),
+      q(`SELECT w.*, u.name AS mechanic, s.name AS signed_name FROM work_orders w LEFT JOIN users u ON u.id = w.assigned_to LEFT JOIN users s ON s.id = w.signed_by WHERE w.equipment_id = $1 AND w.deleted_at IS NULL AND w.opened_at::date BETWEEN $2 AND $3 ORDER BY w.opened_at`, [eq.id, from, to]),
+      q(`SELECT d.*, ru.name AS reporter, pu.name AS repairer, cu.name AS closer FROM defects d LEFT JOIN users ru ON ru.id = d.reported_by LEFT JOIN users pu ON pu.id = d.repaired_by LEFT JOIN users cu ON cu.id = d.closed_by
+         WHERE d.equipment_id = $1 AND d.deleted_at IS NULL AND d.reported_at::date BETWEEN $2 AND $3 ORDER BY d.reported_at`, [eq.id, from, to]),
+      q(`SELECT * FROM documents WHERE owner_type = 'equipment' AND owner_id = $1 AND deleted_at IS NULL ORDER BY doc_type`, [eq.id]),
+      hasPerm(ctx, 'costs.view') ? q(`SELECT i.*, v.name AS vendor FROM invoices i JOIN vendors v ON v.id = i.vendor_id WHERE i.equipment_id = $1 AND i.deleted_at IS NULL AND i.invoice_date BETWEEN $2 AND $3 ORDER BY i.invoice_date`, [eq.id, from, to]) : [],
+    ]);
+    const results = insp.length ? await q(`SELECT r.inspection_id, ci.section, ci.label, r.result, r.note FROM inspection_results r JOIN checklist_items ci ON ci.id = r.checklist_item_id WHERE r.inspection_id = ANY($1::uuid[]) ORDER BY ci.sort_order`, [insp.map((i) => i.id)]) : [];
+    const table = (head: string[], rows: string[][]) => `<table><thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.map((r0) => `<tr>${r0.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${head.length}"><em>None in this period</em></td></tr>`}</tbody></table>`;
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Audit pack — Unit ${esc(eq.unit_number)}</title>
+<style>body{font:12px/1.45 -apple-system,Segoe UI,Arial,sans-serif;color:#111;margin:24px}h1{font-size:20px;margin:0}h2{font-size:15px;margin:22px 0 6px;border-bottom:2px solid #1e3a5f;padding-bottom:3px}
+table{width:100%;border-collapse:collapse;margin:6px 0}th,td{border:1px solid #bbb;padding:4px 6px;text-align:left;vertical-align:top}th{background:#eef2f7}.meta{color:#444}.fail{color:#b91c1c;font-weight:600}
+.btn{position:fixed;top:12px;right:12px;padding:8px 14px;background:#1e3a5f;color:#fff;border:0;border-radius:6px;font-size:14px;cursor:pointer}@media print{.btn{display:none}body{margin:0}}.small{font-size:11px}</style></head><body>
+<button class="btn" onclick="window.print()">Print / Save as PDF</button>
+<h1>${esc(config.companyName)} — Vehicle Maintenance File</h1>
+<p class="meta">Unit <b>${esc(eq.unit_number)}</b> · ${esc([eq.year, eq.make, eq.model].filter(Boolean).join(' '))} · ${esc(eq.type)} · VIN ${esc(eq.vin || '—')} · Plate ${esc(eq.plate || '—')} ${esc(eq.plate_state || '')}<br>
+Period ${esc(from)} to ${esc(to)} · Current odometer ${eq.current_odometer?.toLocaleString() ?? '—'} · Generated ${esc(fmtDate(new Date()))} by ${esc(ctx.user!.name)}</p>
+<p class="small">Records retained per 49 CFR §396.3 (maintenance), §396.11 (DVIR), §396.21 (periodic inspection).</p>
+<h2>Periodic / PM inspections (${insp.length})</h2>
+${insp.map((i) => `<p><b>${esc(fmtDate(i.performed_at))}</b> — ${esc(i.pm_name || i.template_name)} — Result: <span class="${i.result === 'fail' ? 'fail' : ''}">${esc((i.result || '').toUpperCase())}</span> — Odometer ${i.odometer?.toLocaleString() ?? '—'} — Inspector: ${esc(i.inspector)} — Signed: ${esc(i.signature_name)} ${esc(fmtDate(i.signed_at))}</p>
+${table(['Section', 'Item', 'Result', 'Note'], results.filter((x) => x.inspection_id === i.id).map((x) => [esc(x.section), esc(x.label), `<span class="${x.result === 'fail' ? 'fail' : ''}">${esc(x.result.toUpperCase())}</span>`, esc(x.note)]))}`).join('') || '<p><em>None in this period</em></p>'}
+<h2>Defects reported (DVIR, inspections, yard) (${defects.length})</h2>
+${table(['Reported', 'Source', 'Severity', 'Description', 'Reported by', 'Repair certification', 'Status'], defects.map((d) => [esc(fmtDate(d.reported_at)), esc(d.source), esc(d.severity), esc(d.description), esc(d.reporter),
+  d.repaired_at ? `${esc(d.repair_notes)}<br><span class="small">${esc(d.repairer)} · ${esc(fmtDate(d.repaired_at))}</span>` : d.status === 'no_repair_needed' ? `No repair needed: ${esc(d.close_reason)}<br><span class="small">${esc(d.closer)} · ${esc(fmtDate(d.closed_at))}</span>` : '', esc(d.status)]))}
+<h2>Repairs & maintenance — work orders (${wos.length})</h2>
+${table(['WO #', 'Opened', 'Completed', 'Odometer', 'Work', 'Resolution', 'Signed by'], wos.map((w) => [String(w.wo_number), esc(fmtDate(w.opened_at)), esc(fmtDate(w.completed_at)), w.odometer?.toLocaleString() ?? '', esc(w.description), esc(w.resolution), esc(w.signed_name)]))}
+${invoices.length ? `<h2>Outside shop invoices (${invoices.length})</h2>${table(['Date', 'Vendor', 'Invoice #', 'Work', 'Amount', 'Status'], invoices.map((i) => [esc(i.invoice_date), esc(i.vendor), esc(i.invoice_number), esc(i.work_description), money(i.total_cents), esc(i.status)]))}` : ''}
+<h2>Documents</h2>
+${table(['Type', 'Number', 'Issued', 'Expires'], docs.map((d) => [esc(d.doc_type), esc(d.number), esc(d.issued_at), esc(d.expires_at)]))}
+</body></html>`;
+    ctx.res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" });
+    ctx.res.end(html);
+    ctx.handled = true;
+  });
+}

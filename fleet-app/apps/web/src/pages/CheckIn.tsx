@@ -1,0 +1,287 @@
+// Driver check-out / check-in (phone-first, target < 60 seconds) and "Report a problem".
+import React, { useEffect, useMemo, useState } from 'react';
+import { LuCircleCheck, LuPlus, LuSiren, LuTrash2, LuTruck } from 'react-icons/lu';
+import { ApiError, get } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { ago, label, num, uuid } from '../lib/format';
+import { useApi } from '../lib/hooks';
+import { submitOrQueue } from '../lib/offline';
+import { navigate, useSearchParam } from '../lib/router';
+import { Badge, Button, Card, ErrorBox, Field, Input, LinkButton, PageHeader, Segmented, Select, Spinner, Textarea, cx } from '../components/ui';
+import { PhotoPicker } from '../components/widgets';
+
+type Photo = { id: string; preview?: string };
+type DefectDraft = { key: string; description: string; severity: 'critical' | 'major' | 'minor'; photos: Photo[] };
+
+function useGeo() {
+  const [pos, setPos] = useState<{ lat: number; lng: number } | null>(null);
+  useEffect(() => { navigator.geolocation?.getCurrentPosition((p) => setPos({ lat: p.coords.latitude, lng: p.coords.longitude }), () => {}, { timeout: 8000, maximumAge: 300_000 }); }, []);
+  return pos;
+}
+
+const FUEL = [{ v: 100, l: 'Full' }, { v: 75, l: '¾' }, { v: 50, l: '½' }, { v: 25, l: '¼' }, { v: 10, l: 'Low' }];
+
+export function CheckInOut() {
+  const { user, can } = useAuth();
+  const [unitId, setUnitId] = useSearchParam('unit');
+  const { data: units, loading } = useApi<any[]>('/api/equipment?type=tractor,straight_truck,other');
+  const [filter, setFilter] = useState('');
+  const shown = (units || []).filter((u) => !['sold', 'inactive'].includes(u.status) && (!filter || u.unit_number.toLowerCase().includes(filter.toLowerCase())));
+  if (unitId) return <CheckForm unitId={unitId} onBack={() => setUnitId('')} />;
+  return (
+    <>
+      <PageHeader title="Check In / Out" subtitle="Pick the truck" />
+      <Input placeholder="Search unit number…" value={filter} onChange={(e) => setFilter(e.target.value)} className="mb-3" inputMode="search" />
+      {loading ? <Spinner /> : (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          {shown.map((u) => {
+            const mine = u.current_driver_id && u.current_driver_id === user?.driverId;
+            const tone = u.status === 'oos' ? 'border-red-300 bg-red-50' : u.status === 'in_shop' ? 'border-amber-300 bg-amber-50' : mine ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-200' : 'border-slate-200 bg-white';
+            return (
+              <button key={u.id} onClick={() => setUnitId(u.id)} className={cx('rounded-xl border p-4 text-left shadow-sm transition active:scale-[0.98]', tone)}>
+                <div className="flex items-center justify-between"><span className="text-2xl font-bold text-slate-900">{u.unit_number}</span><LuTruck className="text-xl text-slate-400" /></div>
+                <div className="mt-1 text-xs text-slate-500">{[u.make, u.model].filter(Boolean).join(' ') || label(u.type)}</div>
+                <div className="mt-2">
+                  {u.status === 'oos' ? <Badge tone="red">Out of service</Badge> : u.status === 'in_shop' ? <Badge tone="yellow">In shop</Badge>
+                    : u.current_driver ? <Badge tone={mine ? 'blue' : 'gray'}>{mine ? 'Checked out by you' : `Out · ${u.current_driver}`}</Badge> : <Badge tone="green">Available</Badge>}
+                </div>
+              </button>
+            );
+          })}
+          {!shown.length && <p className="col-span-full py-8 text-center text-sm text-slate-500">No units match.</p>}
+        </div>
+      )}
+      {!can('checkin.submit') && <p className="mt-4 text-sm text-slate-500">You don't have permission to check units in or out.</p>}
+    </>
+  );
+}
+
+function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
+  const { user, can } = useAuth();
+  const geo = useGeo();
+  const [info, setInfo] = useState<any>(null);
+  const [loadErr, setLoadErr] = useState<any>(null);
+  const [driverId, setDriverId] = useState(user?.driverId || '');
+  const onBehalf = can('checkin.viewAll');
+  const { data: drivers } = useApi<any[]>(onBehalf ? '/api/drivers?status=active' : null);
+  const { data: trailers } = useApi<any[]>('/api/equipment?type=trailer,reefer');
+  const [trailerId, setTrailerId] = useState('');
+  const [odo, setOdo] = useState('');
+  const [fuel, setFuel] = useState<number | null>(null);
+  const [checks, setChecks] = useState<Record<string, { ok: boolean | null; note: string }>>({});
+  const [defects, setDefects] = useState<DefectDraft[]>([]);
+  const [notes, setNotes] = useState('');
+  const [photos, setPhotos] = useState<Photo[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const [done, setDone] = useState<any>(null);
+  const [clientId] = useState(uuid);
+
+  const load = async (drv = driverId) => {
+    try {
+      const d = await get(`/api/checkin/blockers/${unitId}${drv ? `?driver_id=${drv}` : ''}`);
+      setInfo(d);
+      setOdo((o) => o || (d.equipment.current_odometer ? String(d.equipment.current_odometer) : ''));
+      setFuel((f) => f ?? d.equipment.fuel_pct ?? null);
+      setChecks((c) => (Object.keys(c).length ? c : Object.fromEntries(d.pretripItems.map((i: string) => [i, { ok: null, note: '' }]))));
+    } catch (e) { setLoadErr(e); }
+  };
+  useEffect(() => { load(); }, [unitId]);
+  useEffect(() => { if (info && driverId) load(driverId); }, [driverId]);
+
+  if (loadErr) return <><PageHeader title="Check In / Out" /><ErrorBox error={loadErr} /><Button variant="secondary" className="mt-3" onClick={onBack}>Back</Button></>;
+  if (!info) return <Spinner />;
+  const eq = info.equipment;
+  const type: 'out' | 'in' = info.checkedOut ? 'in' : 'out';
+  const outByOther = info.checkedOut && eq.out_driver_id !== user?.driverId && !onBehalf;
+  const samsaraOdo = eq.current_odometer;
+  const odoNum = odo ? Number(odo.replace(/[,\s]/g, '')) : null;
+  const unanswered = Object.values(checks).filter((c) => c.ok === null).length;
+  const failed = Object.entries(checks).filter(([, c]) => c.ok === false);
+  const blocked = type === 'out' && info.blockers.length > 0;
+
+  if (done) {
+    const stopped = done.result?.stopped;
+    return (
+      <div className="mx-auto max-w-md py-8 text-center">
+        {stopped ? <LuSiren className="mx-auto text-6xl text-red-600" /> : <LuCircleCheck className="mx-auto text-6xl text-emerald-600" />}
+        <h1 className="mt-3 text-2xl font-bold">{done.queued ? 'Saved on your phone' : stopped ? 'Do NOT drive this unit' : type === 'out' ? `Unit ${eq.unit_number} checked out` : `Unit ${eq.unit_number} checked in`}</h1>
+        <p className="mt-2 text-slate-600">
+          {done.queued ? 'No signal right now. It will be sent automatically when you are back online.'
+            : stopped ? 'You reported a critical defect. The unit is now OUT OF SERVICE and the shop has been notified. Pick another unit or contact dispatch.'
+              : done.result?.defects?.length ? `${done.result.defects.length} problem(s) reported to the shop.` : 'Thanks — all recorded.'}
+        </p>
+        {done.result?.flags?.some((f: string) => f.startsWith('odometer_jump')) && <p className="mt-2 text-sm text-amber-700">The odometer looked much higher than last time. Dispatch may double-check it.</p>}
+        <div className="mt-6 flex flex-col gap-2"><LinkButton to="/" size="lg">Done</LinkButton>{stopped && <Button variant="secondary" size="lg" onClick={onBack}>Pick another unit</Button>}</div>
+      </div>
+    );
+  }
+
+  const submit = async () => {
+    setErr(null);
+    if (!driverId) { setErr(new Error('Select the driver.')); return; }
+    if (unanswered) { setErr(new Error(`Answer all ${Object.keys(checks).length} checklist items (${unanswered} left).`)); return; }
+    if (odoNum !== null && (!Number.isInteger(odoNum) || odoNum < 0)) { setErr(new Error('Odometer must be a whole number.')); return; }
+    for (const d of defects) if (d.description.trim().length < 3) { setErr(new Error('Describe each problem you added (or remove it).')); return; }
+    const allDefects = [
+      ...failed.map(([item, c]) => ({ description: `${item}${c.note ? ': ' + c.note : ''}`, severity: 'major' as const, category: 'pretrip' })),
+      ...defects.map((d) => ({ description: d.description.trim(), severity: d.severity, photo_ids: d.photos.map((p) => p.id) })),
+    ];
+    const body = {
+      type, equipment_id: unitId, driver_id: driverId, trailer_id: type === 'out' ? trailerId || null : undefined,
+      odometer: odoNum, odometer_source: odoNum === null ? undefined : samsaraOdo && odoNum === samsaraOdo ? 'samsara' : samsaraOdo ? 'samsara_corrected' : 'driver',
+      fuel_pct: fuel, lat: geo?.lat, lng: geo?.lng, notes: notes || null, photo_ids: photos.map((p) => p.id),
+      checklist: Object.entries(checks).map(([item, c]) => ({ item, ok: !!c.ok, ...(c.note ? { note: c.note } : {}) })),
+      defects: allDefects, client_id: clientId, occurred_at: new Date().toISOString(),
+    };
+    setBusy(true);
+    try { setDone(await submitOrQueue('/api/checkin', body, `${type === 'out' ? 'Check-out' : 'Check-in'} unit ${eq.unit_number}`)); }
+    catch (e) { setErr(e); if (e instanceof ApiError && e.status === 409) load(); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <div className="mx-auto max-w-xl">
+      <button onClick={onBack} className="mb-2 text-sm font-medium text-blue-700">← Change unit</button>
+      <div className={cx('mb-4 rounded-2xl p-5 text-white shadow', type === 'out' ? 'bg-blue-600' : 'bg-emerald-600')}>
+        <div className="text-sm opacity-80">{type === 'out' ? 'Pre-trip · Check OUT' : 'Post-trip · Check IN'}</div>
+        <div className="text-3xl font-bold">Unit {eq.unit_number}</div>
+        <div className="text-sm opacity-80">{label(eq.type)} · {label(eq.status)}</div>
+      </div>
+
+      {blocked && (
+        <div className="mb-4 rounded-xl border border-red-300 bg-red-50 p-4 text-red-900">
+          <div className="mb-1 flex items-center gap-2 font-bold"><LuSiren /> This unit can't be checked out</div>
+          <ul className="list-disc pl-5 text-sm">{info.blockers.map((b: string) => <li key={b}>{b}</li>)}</ul>
+          <Button variant="secondary" className="mt-3" onClick={onBack}>Pick another unit</Button>
+        </div>
+      )}
+      {outByOther && <ErrorBox error={{ message: 'This unit is checked out by another driver. Ask dispatch if you need to check it in.' }} />}
+
+      {!blocked && !outByOther && (
+        <div className="space-y-4">
+          {onBehalf && (
+            <Card>
+              <Field label="Driver" required hint={!user?.driverId ? 'You are recording this on behalf of a driver.' : undefined}>
+                <Select value={driverId} onChange={(e) => setDriverId(e.target.value)}>
+                  <option value="">Select driver…</option>
+                  {(drivers || []).map((d) => <option key={d.id} value={d.id}>{d.name}{d.current_unit ? ` (has ${d.current_unit})` : ''}</option>)}
+                </Select>
+              </Field>
+            </Card>
+          )}
+          <Card>
+            <div className="space-y-4">
+              {type === 'out' && (
+                <Field label="Trailer (optional)">
+                  <Select value={trailerId} onChange={(e) => setTrailerId(e.target.value)}>
+                    <option value="">No trailer / bobtail</option>
+                    {(trailers || []).filter((t) => t.status === 'active' && !t.current_driver).map((t) => <option key={t.id} value={t.id}>{t.unit_number} — {label(t.type)}</option>)}
+                  </Select>
+                </Field>
+              )}
+              <Field label="Odometer (miles)" hint={samsaraOdo ? <>Filled from {eq.samsara_vehicle_id ? 'Samsara' : 'last reading'}{eq.odometer_updated_at ? ` (${ago(eq.odometer_updated_at)})` : ''}: {num(samsaraOdo)}. Correct it if the dash shows different.</> : 'Enter the reading on the dash.'}>
+                <Input inputMode="numeric" value={odo} onChange={(e) => setOdo(e.target.value.replace(/[^\d]/g, ''))} className="text-lg font-semibold" />
+              </Field>
+              <Field label="Fuel level">
+                <div className="grid grid-cols-5 gap-2">
+                  {FUEL.map((f) => <button key={f.v} type="button" onClick={() => setFuel(f.v)} className={cx('h-12 rounded-lg border text-sm font-bold', fuel !== null && Math.abs(fuel - f.v) < 13 ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-300 bg-white text-slate-700')}>{f.l}</button>)}
+                </div>
+              </Field>
+            </div>
+          </Card>
+
+          <Card title={`${type === 'out' ? 'Pre-trip' : 'Post-trip'} checklist`} actions={<button type="button" className="text-sm font-semibold text-blue-700" onClick={() => setChecks(Object.fromEntries(Object.entries(checks).map(([k, v]) => [k, { ...v, ok: v.ok === false ? false : true }])))}>All OK</button>}>
+            <ul className="space-y-3">
+              {Object.entries(checks).map(([item, c]) => (
+                <li key={item}>
+                  <div className="mb-1.5 text-sm font-medium text-slate-800">{item}</div>
+                  <Segmented value={c.ok === null ? '' : c.ok ? 'ok' : 'bad'} onChange={(v) => setChecks({ ...checks, [item]: { ...c, ok: v === 'ok' } })}
+                    options={[{ value: 'ok', label: 'OK', tone: 'green' }, { value: 'bad', label: 'Problem', tone: 'red' }] as any} />
+                  {c.ok === false && <Input className="mt-2" placeholder="What's wrong?" value={c.note} onChange={(e) => setChecks({ ...checks, [item]: { ...c, note: e.target.value } })} />}
+                </li>
+              ))}
+            </ul>
+          </Card>
+
+          <Card title="Other problems or damage">
+            <div className="space-y-4">
+              {defects.map((d, i) => (
+                <div key={d.key} className="rounded-lg border border-slate-200 p-3">
+                  <div className="mb-2 flex items-center justify-between"><span className="text-sm font-semibold">Problem {i + 1}</span><button type="button" onClick={() => setDefects(defects.filter((x) => x.key !== d.key))} className="text-slate-400 hover:text-red-600"><LuTrash2 /></button></div>
+                  <Textarea placeholder="Describe the problem" value={d.description} onChange={(e) => setDefects(defects.map((x) => (x.key === d.key ? { ...x, description: e.target.value } : x)))} />
+                  <div className="mt-2"><Segmented value={d.severity} onChange={(v) => setDefects(defects.map((x) => (x.key === d.key ? { ...x, severity: v } : x)))}
+                    options={[{ value: 'minor', label: 'Minor' }, { value: 'major', label: 'Major', tone: 'yellow' }, { value: 'critical', label: 'Unsafe', tone: 'red' }] as any} /></div>
+                  {d.severity === 'critical' && <p className="mt-1 text-xs font-medium text-red-700">Unsafe = the unit should not be driven. It will be put out of service.</p>}
+                  <div className="mt-2"><PhotoPicker value={d.photos} onChange={(p) => setDefects(defects.map((x) => (x.key === d.key ? { ...x, photos: p } : x)))} /></div>
+                </div>
+              ))}
+              <Button type="button" variant="secondary" icon={<LuPlus />} onClick={() => setDefects([...defects, { key: uuid(), description: '', severity: 'major', photos: [] }])}>Add a problem</Button>
+              <Field label="Notes (optional)"><Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={type === 'in' ? 'Anything dispatch or the shop should know' : ''} /></Field>
+              <Field label="Photos (optional)"><PhotoPicker value={photos} onChange={setPhotos} /></Field>
+            </div>
+          </Card>
+
+          <ErrorBox error={err} />
+          <Button size="lg" className="w-full" variant={type === 'out' ? 'primary' : 'success'} loading={busy} onClick={submit}>
+            {type === 'out' ? `Check OUT unit ${eq.unit_number}` : `Check IN unit ${eq.unit_number}`}
+          </Button>
+          <p className="pb-4 text-center text-xs text-slate-500">{user?.driverId ? 'By submitting, you confirm this inspection was done by you.' : `Recorded by ${user?.name} for the selected driver.`}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ReportDefect() {
+  const { user } = useAuth();
+  const [unitParam] = useSearchParam('unit');
+  const { data: units } = useApi<any[]>('/api/equipment');
+  const { data: mine } = useApi<any>(user?.driverId ? '/api/checkin/mine' : null);
+  const [unit, setUnit] = useState(unitParam);
+  const [desc, setDesc] = useState('');
+  const [severity, setSeverity] = useState<'critical' | 'major' | 'minor'>('major');
+  const [photos, setPhotos] = useState<Photo[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const [done, setDone] = useState<any>(null);
+  const [clientId, setClientId] = useState(uuid);
+  useEffect(() => { if (!unit && mine?.trip) setUnit(mine.trip.equipment_id); }, [mine]);
+  const sorted = useMemo(() => (units || []).filter((u) => !['sold', 'inactive'].includes(u.status)), [units]);
+
+  if (done) return (
+    <div className="mx-auto max-w-md py-8 text-center">
+      <LuCircleCheck className="mx-auto text-6xl text-emerald-600" />
+      <h1 className="mt-3 text-2xl font-bold">{done.queued ? 'Saved on your phone' : 'Problem reported'}</h1>
+      <p className="mt-2 text-slate-600">{done.queued ? 'It will be sent when you are back online.' : severity === 'critical' ? 'The unit is now out of service and the shop has been alerted.' : 'The shop has been notified.'}</p>
+      <div className="mt-6 flex flex-col gap-2"><LinkButton to="/" size="lg">Done</LinkButton><Button variant="secondary" onClick={() => { setDone(null); setDesc(''); setPhotos([]); setClientId(uuid()); }}>Report another</Button></div>
+    </div>
+  );
+
+  return (
+    <div className="mx-auto max-w-xl">
+      <PageHeader title="Report a problem" subtitle="Damage, a breakdown, or anything unsafe" />
+      <Card>
+        <div className="space-y-4">
+          <Field label="Unit" required>
+            <Select value={unit} onChange={(e) => setUnit(e.target.value)}><option value="">Select unit…</option>{sorted.map((u) => <option key={u.id} value={u.id}>{u.unit_number} — {label(u.type)}</option>)}</Select>
+          </Field>
+          <Field label="What's wrong?" required><Textarea rows={4} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="e.g. Air leak at rear axle, can hear hissing" /></Field>
+          <Field label="How serious?">
+            <Segmented size="lg" value={severity} onChange={setSeverity} options={[{ value: 'minor', label: 'Minor' }, { value: 'major', label: 'Needs repair', tone: 'yellow' }, { value: 'critical', label: 'UNSAFE', tone: 'red' }] as any} />
+          </Field>
+          {severity === 'critical' && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-800">Unsafe means the unit must not be driven. It will be marked <b>Out of Service</b> right away and the shop and manager will be alerted.</p>}
+          <Field label="Photos"><PhotoPicker value={photos} onChange={setPhotos} /></Field>
+          <ErrorBox error={err} />
+          <Button size="lg" variant={severity === 'critical' ? 'danger' : 'primary'} className="w-full" loading={busy} disabled={!unit || desc.trim().length < 3}
+            onClick={async () => {
+              setBusy(true); setErr(null);
+              try { setDone(await submitOrQueue('/api/defects', { equipment_id: unit, description: desc.trim(), severity, photo_ids: photos.map((p) => p.id), client_id: clientId }, 'Defect report')); }
+              catch (e) { setErr(e); } finally { setBusy(false); }
+            }}>Send report</Button>
+        </div>
+      </Card>
+    </div>
+  );
+}
+export { navigate };
