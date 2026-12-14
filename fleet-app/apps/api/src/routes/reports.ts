@@ -140,6 +140,54 @@ export function registerReports(r: Router) {
       too_long: x.out_at ? x.hours_out > s.out_too_long_hours : false }));
   });
 
+  // Quick search (header box): find a truck or trailer by unit #, ELD / Samsara serial, PrePass, plate, VIN or driver
+  // and return everything about it in one row.
+  r.get('/api/quick-search', perm('equipment.view'), async (ctx) => {
+    const raw = String(ctx.query.q ?? '').trim();
+    const by = String(ctx.query.by ?? 'all');
+    const qn = raw.replace(/[^A-Za-z0-9]/g, '');
+    if (qn.length < 1) return [];
+    const N = (col: string) => `regexp_replace(COALESCE(${col}, ''), '[^A-Za-z0-9]', '', 'g') ILIKE '%' || $1 || '%'`;
+    const TR = `e.type IN ('trailer','reefer')`;
+    const conds: Record<string, string> = {
+      unit: `NOT (${TR}) AND ${N('e.unit_number')}`,
+      eld: `(${N('e.eld_serial')} OR ${N('e.samsara_gateway_serial')} OR e.eld_provider ILIKE '%' || $2 || '%')`,
+      prepass: N('e.prepass_id'),
+      plate: `NOT (${TR}) AND ${N('e.plate')}`,
+      samsara: `(${N('e.samsara_gateway_serial')} OR ${N('e.samsara_vehicle_id')} OR (e.eld_provider ILIKE 'samsara%' AND ${N('e.eld_serial')}))`,
+      trailer: `${TR} AND ${N('e.unit_number')}`,
+      trailer_plate: `${TR} AND ${N('e.plate')}`,
+    };
+    const all = `(${N('e.unit_number')} OR ${N('e.eld_serial')} OR ${N('e.samsara_gateway_serial')} OR ${N('e.prepass_id')} OR ${N('e.plate')} OR ${N('e.vin')}
+      OR ${N('e.samsara_vehicle_id')} OR ${N('e.motive_vehicle_id')} OR d.name ILIKE '%' || $2 || '%' OR hd.name ILIKE '%' || $2 || '%')`;
+    const where = conds[by] ?? all;
+    const exactCol = by === 'eld' || by === 'samsara' ? 'COALESCE(e.eld_serial, e.samsara_gateway_serial)' : by === 'prepass' ? 'e.prepass_id' : by.includes('plate') ? 'e.plate' : 'e.unit_number';
+    return q(`SELECT e.id, e.unit_number, e.type, e.trailer_subtype, e.status, e.company, e.unit_category, e.year, e.make, e.model, e.vin, e.plate, e.plate_state,
+        e.prepass_id, e.eld_provider, e.eld_serial, e.samsara_gateway_serial, e.samsara_gateway_model, e.samsara_vehicle_id, e.motive_vehicle_id,
+        e.current_odometer, e.odometer_updated_at, e.last_location, e.last_lat, e.last_lng, e.location_updated_at, e.fuel_pct,
+        ot.out_at, d.name AS driver_name, d.phone AS driver_phone, tr.unit_number AS trailer_number, tr.plate AS trailer_plate, tr.id AS trailer_id,
+        hk.unit_number AS hooked_to_unit, hk.id AS hooked_to_id, hd.name AS hooked_driver,
+        sv.where_name AS shop_name, sv.expected_ready, sv.shop_status,
+        oil.status AS oil_status, CASE WHEN oil.next_due_odometer IS NOT NULL AND e.current_odometer IS NOT NULL THEN oil.next_due_odometer - e.current_odometer END AS oil_miles_left,
+        (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS open_defects
+      FROM equipment e
+      LEFT JOIN open_trips ot ON ot.equipment_id = e.id
+      LEFT JOIN drivers d ON d.id = ot.driver_id
+      LEFT JOIN equipment tr ON tr.id = ot.trailer_id
+      LEFT JOIN open_trips hot ON hot.trailer_id = e.id
+      LEFT JOIN equipment hk ON hk.id = hot.equipment_id
+      LEFT JOIN drivers hd ON hd.id = hot.driver_id
+      LEFT JOIN LATERAL (SELECT COALESCE(dp.shop_name, v.name) AS where_name, dp.expected_ready, dp.shop_status FROM downtime_periods dp LEFT JOIN vendors v ON v.id = dp.vendor_id
+          WHERE dp.equipment_id = e.id AND dp.ended_at IS NULL ORDER BY dp.started_at DESC LIMIT 1) sv ON true
+      LEFT JOIN LATERAL (SELECT p.status, p.next_due_odometer FROM equipment_pm_status p JOIN pm_schedules ps ON ps.id = p.pm_schedule_id
+          WHERE p.equipment_id = e.id AND ps.name ILIKE 'oil%' ORDER BY p.updated_at DESC LIMIT 1) oil ON true
+      WHERE e.deleted_at IS NULL AND ${where}
+      ORDER BY (upper(regexp_replace(COALESCE(${exactCol}, ''), '[^A-Za-z0-9]', '', 'g')) = upper($1)) DESC,
+               (regexp_replace(COALESCE(${exactCol}, ''), '[^A-Za-z0-9]', '', 'g') ILIKE $1 || '%') DESC,
+               e.status IN ('sold','inactive'), length(e.unit_number), e.unit_number
+      LIMIT 12`, [qn, raw]);
+  });
+
   r.get('/api/dashboard', async (ctx) => {
     const u = requireUser(ctx);
     const s = await getSettings();
