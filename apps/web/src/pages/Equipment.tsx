@@ -35,7 +35,7 @@ export function EquipmentList() {
             { key: 'type', header: 'Type', render: (r: any) => label(r.type) },
             { key: 'mm', header: 'Year / Make / Model', render: (r: any) => [r.year, r.make, r.model].filter(Boolean).join(' ') || '—', mobile: false },
             { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> },
-            { key: 'driver', header: 'Driver', render: (r: any) => r.current_driver ? <span>{r.current_driver} <span className="text-xs text-slate-500">({ago(r.out_at)})</span></span> : <span className="text-slate-400">In yard</span> },
+            { key: 'driver', header: 'Driver', render: (r: any) => r.current_driver ? <span>{r.hooked_to_unit && <b>On truck {r.hooked_to_unit} · </b>}{r.current_driver} <span className="text-xs text-slate-500">({ago(r.out_at)})</span></span> : <span className="text-slate-400">In yard</span> },
             { key: 'odo', header: 'Odometer', render: (r: any) => miles(r.current_odometer) },
             { key: 'pm', header: 'PM', render: (r: any) => <StatusBadge value={r.pm_status} /> },
             { key: 'def', header: 'Defects', render: (r: any) => r.open_defects ? <Badge tone={r.critical_defects ? 'red' : 'orange'}>{r.open_defects} open</Badge> : <span className="text-slate-400">—</span> },
@@ -58,7 +58,7 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
   const save = async () => {
     setBusy(true); setErr(null);
     const body: any = { unit_number: f.unit_number, type: f.type, trailer_subtype: f.trailer_subtype, year: f.year, make: f.make, model: f.model, vin: f.vin, plate: f.plate, plate_state: f.plate_state,
-      ownership: f.ownership, terminal_id: f.terminal_id || null, in_service_date: f.in_service_date || null, current_engine_hours: f.current_engine_hours, samsara_vehicle_id: f.samsara_vehicle_id, notes: f.notes };
+      ownership: f.ownership, oil_type: f.oil_type || null, terminal_id: f.terminal_id || null, in_service_date: f.in_service_date || null, current_engine_hours: f.current_engine_hours, samsara_vehicle_id: f.samsara_vehicle_id, notes: f.notes };
     if (isNew) body.current_odometer = f.current_odometer;
     try { onSaved(isNew ? await post('/api/equipment', body) : await patch(`/api/equipment/${initial.id}`, body)); }
     catch (e) { setErr(e); } finally { setBusy(false); }
@@ -81,6 +81,7 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
         <Field label="In-service date"><Input type="date" value={f.in_service_date || ''} onChange={set('in_service_date')} /></Field>
         {isNew && <Field label="Current odometer" hint="Samsara will keep it updated if connected."><Input inputMode="numeric" value={f.current_odometer || ''} onChange={set('current_odometer')} /></Field>}
         <Field label="Engine / reefer hours"><Input inputMode="decimal" value={f.current_engine_hours ?? ''} onChange={set('current_engine_hours')} /></Field>
+        <Field label="Oil type" hint="Shown in oil change alerts"><Input value={f.oil_type || ''} onChange={set('oil_type')} placeholder="e.g. 10w30 Rotella T5" /></Field>
         <Field label="Samsara vehicle ID" hint="Filled automatically by Samsara sync."><Input value={f.samsara_vehicle_id || ''} onChange={set('samsara_vehicle_id')} /></Field>
         <Field label="Notes" className="sm:col-span-2"><Textarea value={f.notes || ''} onChange={set('notes')} /></Field>
       </div>
@@ -131,7 +132,7 @@ export function EquipmentDetail({ id }: { id: string }) {
               <Card title="Details" actions={can('equipment.edit') && <div className="flex gap-1">
                 <Select className="h-8 w-36 text-xs" value="" onChange={(ev) => ev.target.value && setStatusModal(ev.target.value)}><option value="">Change status…</option>{['active', 'in_shop', 'oos', 'inactive', 'sold'].filter((s) => s !== e.status).map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select>
               </div>}>
-                <KV items={[['Unit #', e.unit_number], ['Type', label(e.type)], ['Status', <StatusBadge value={e.status} />], ['VIN', e.vin], ['Plate', [e.plate, e.plate_state].filter(Boolean).join(' ')], ['Ownership', label(e.ownership)],
+                <KV items={[['Unit #', e.unit_number], ['Type', label(e.type)], ['Status', <StatusBadge value={e.status} />], ['VIN', e.vin], ['Plate', [e.plate, e.plate_state].filter(Boolean).join(' ')], ['Ownership', label(e.ownership)], ['Oil type', e.oil_type],
                   ['Terminal', e.terminal_name], ['In service', date(e.in_service_date)], ['Engine hours', num(e.current_engine_hours)],
                   ['Odometer', <span>{miles(e.current_odometer)} {can('equipment.edit') && <button className="ml-1 text-xs font-semibold text-blue-700" onClick={() => setOdoModal(true)}>Correct</button>}</span>],
                   ['Samsara', e.samsara_vehicle_id || e.samsara_asset_id ? <Badge tone="green">Linked</Badge> : <Badge>Not linked</Badge>],
@@ -163,7 +164,7 @@ export function EquipmentDetail({ id }: { id: string }) {
                 { key: 'next', header: 'Next due', render: (r: any) => [r.next_due_date && date(r.next_due_date), r.next_due_odometer && `${num(r.next_due_odometer)} mi`, r.next_due_engine_hours && `${num(r.next_due_engine_hours)} h`].filter(Boolean).join(' or ') || '—' },
                 { key: 'act', header: '', render: (r: any) => <div className="flex gap-2">
                   {can('pm.inspect') && <Button size="sm" onClick={async () => { const i = await post('/api/inspections', { equipment_id: e.id, pm_schedule_id: r.pm_schedule_id }); navigate(`/inspections/${i.id}`); }}>Start</Button>}
-                  {can('pm.inspect') && <Button size="sm" variant="secondary" onClick={() => setBaseline(r)}>Set last done</Button>}</div> }]} /></Card>
+                  {can('pm.inspect') && <Button size="sm" variant="secondary" onClick={() => setBaseline(r)}>Mark done</Button>}</div> }]} /></Card>
               <Card title="Inspections" pad={false}><Table rows={inspections} onRow={(r: any) => navigate(`/inspections/${r.id}`)} empty="No inspections yet." cols={[
                 { key: 'performed_at', header: 'Date', render: (r: any) => dateTime(r.performed_at), mobile: 'title' }, { key: 'pm_name', header: 'Type', render: (r: any) => r.pm_name || 'Inspection' },
                 { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }, { key: 'result', header: 'Result', render: (r: any) => <StatusBadge value={r.result} /> }, { key: 'inspector_name', header: 'Inspector' }]} /></Card>
@@ -213,18 +214,19 @@ export function BaselineModal({ row, equipmentId, onClose, onDone }: { row: any;
   const [f, setF] = useState<any>({});
   const [err, setErr] = useState<any>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { if (row) { setF({ done_on: row.last_done_at?.slice(0, 10) || '', odometer: row.last_done_odometer || '', engine_hours: row.last_done_engine_hours || '' }); setErr(null); } }, [row]);
+  useEffect(() => { if (row) { setF({ done_on: row.last_done_at?.slice(0, 10) || new Date().toISOString().slice(0, 10), odometer: row.last_done_odometer || '', engine_hours: row.last_done_engine_hours || '', note: row.last_done_note || '' }); setErr(null); } }, [row]);
   return (
     <Modal open={!!row} onClose={onClose} title={`When was "${row?.name || row?.pm_name}" last done?`} footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={busy} disabled={!f.done_on} onClick={async () => {
       setBusy(true); setErr(null);
-      try { await post('/api/pm/baseline', { equipment_id: equipmentId, pm_schedule_id: row.pm_schedule_id, done_on: f.done_on, odometer: f.odometer || null, engine_hours: f.engine_hours || null }); onDone(); onClose(); }
+      try { await post('/api/pm/baseline', { equipment_id: equipmentId, pm_schedule_id: row.pm_schedule_id, done_on: f.done_on, odometer: f.odometer || null, engine_hours: f.engine_hours || null, note: f.note || null }); onDone(); onClose(); }
       catch (e) { setErr(e); } finally { setBusy(false); }
     }}>Save</Button></>}>
-      <p className="mb-3 text-sm text-slate-600">Use this for PMs done before the app (from paper or spreadsheet records). The next due date is calculated from it.</p>
+      <p className="mb-3 text-sm text-slate-600">Record a service that was done (today or from old records). The next due mileage/date is calculated from it.</p>
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Date done" required><Input type="date" value={f.done_on || ''} onChange={(e) => setF({ ...f, done_on: e.target.value })} /></Field>
         <Field label="Odometer then"><Input inputMode="numeric" value={f.odometer} onChange={(e) => setF({ ...f, odometer: e.target.value.replace(/\D/g, '') })} /></Field>
         <Field label="Engine hours then"><Input inputMode="decimal" value={f.engine_hours} onChange={(e) => setF({ ...f, engine_hours: e.target.value })} /></Field>
+        <Field label="Where / note" className="sm:col-span-3"><Input value={f.note || ''} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="e.g. Done in Loves" /></Field>
       </div>
       <div className="mt-3"><ErrorBox error={err} /></div>
     </Modal>

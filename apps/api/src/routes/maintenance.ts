@@ -41,10 +41,11 @@ export function registerMaintenance(r: Router) {
 
   /** Record when a PM was last done (for units coming from paper/spreadsheet records). */
   r.post('/api/pm/baseline', perm('pm.inspect'), async (ctx) => {
-    const b = z.object({ equipment_id: z.string().uuid(), pm_schedule_id: z.string().uuid(), done_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), odometer: zOptInt, engine_hours: zOptNum }).parse(ctx.body);
+    const b = z.object({ equipment_id: z.string().uuid(), pm_schedule_id: z.string().uuid(), done_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), odometer: zOptInt, engine_hours: zOptNum, note: zOptStr }).parse(ctx.body);
     return tx(async (db) => {
       const before = await one(`SELECT * FROM equipment_pm_status WHERE equipment_id = $1 AND pm_schedule_id = $2`, [b.equipment_id, b.pm_schedule_id], db);
       await markPmDone(db, b.equipment_id, b.pm_schedule_id, new Date(b.done_on + 'T12:00:00Z'), b.odometer, b.engine_hours, null);
+      await db.query(`UPDATE equipment_pm_status SET last_done_note = $3 WHERE equipment_id = $1 AND pm_schedule_id = $2`, [b.equipment_id, b.pm_schedule_id, b.note ?? null]);
       const after = await one(`SELECT * FROM equipment_pm_status WHERE equipment_id = $1 AND pm_schedule_id = $2`, [b.equipment_id, b.pm_schedule_id], db);
       await audit(db, ctx, 'equipment_pm_status', after.id, 'update', before, after, 'PM baseline entered');
       return after;

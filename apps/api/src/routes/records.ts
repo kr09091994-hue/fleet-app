@@ -300,6 +300,7 @@ async function importRow(db: any, ctx: any, kind: string, row: Record<string, st
     if (!['tractor', 'straight_truck', 'trailer', 'reefer', 'other'].includes(type)) throw new Error(`type "${row.type}" must be tractor, straight_truck, trailer, reefer or other`);
     const data: any = { type, year: intOrNull(row.year), make: row.make || null, model: row.model || null, vin: row.vin ? row.vin.toUpperCase() : null, plate: row.plate || null, plate_state: row.plate_state || null,
       ownership: (row.ownership || 'owned').toLowerCase().replace(/[\s-]+/g, '_'), in_service_date: dateOrNull(row.in_service_date), trailer_subtype: row.trailer_subtype || null };
+    if (row.oil_type) data.oil_type = row.oil_type;
     const ex = await one(`SELECT * FROM equipment WHERE lower(unit_number) = lower($1) AND deleted_at IS NULL`, [unit], db);
     let id;
     if (ex) { await updateRow(db, ctx, 'equipment', ex.id, data, { before: ex }); id = ex.id; }
@@ -328,6 +329,7 @@ async function importRow(db: any, ctx: any, kind: string, row: Record<string, st
     if (!done) throw new Error('last_done_date is required');
     const { markPmDone } = await import('../services/pm.js');
     await markPmDone(db, eq.id, s.id, new Date(done + 'T12:00:00Z'), intOrNull(row.last_done_odometer || row.odometer), intOrNull(row.last_done_engine_hours), null);
+    if (row.last_done_note || row.note) await db.query(`UPDATE equipment_pm_status SET last_done_note = $3 WHERE equipment_id = $1 AND pm_schedule_id = $2`, [eq.id, s.id, row.last_done_note || row.note]);
     return `PM baseline set for ${row.unit_number || row.unit}`;
   }
   if (kind === 'documents') {

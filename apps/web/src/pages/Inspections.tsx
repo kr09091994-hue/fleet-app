@@ -40,13 +40,13 @@ export function PmBoard() {
             <Table rows={rows} empty="Nothing due. 👍" rowClass={(r: any) => (r.status === 'overdue' ? 'bg-red-50/60' : '')} cols={[
               { key: 'unit', header: 'Unit', mobile: 'title', render: (r: any) => <Link to={`/equipment/${r.equipment_id}?tab=pm`} className="font-semibold text-slate-900 hover:text-blue-700">Unit {r.unit_number} · {r.pm_name}</Link> },
               { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> },
-              { key: 'last', header: 'Last done', render: (r: any) => (r.last_done_at ? date(r.last_done_at) : '—') },
+              { key: 'last', header: 'Last done', render: (r: any) => (r.last_done_at ? <>{date(r.last_done_at)}{r.last_done_odometer ? ` · ${num(r.last_done_odometer)} mi` : ''}{r.last_done_note && <div className="text-xs text-slate-500">{r.last_done_note}</div>}</> : '—') },
               { key: 'due', header: 'Due', render: (r: any) => r.status === 'unknown' ? '—' : [r.days_left != null && <span key="d" className={r.days_left < 0 ? 'font-semibold text-red-700' : ''}>{r.days_left < 0 ? `${-r.days_left} days late` : `in ${r.days_left} days`}</span>,
                 r.miles_left != null && <span key="m" className={r.miles_left < 0 ? 'font-semibold text-red-700' : ''}>{r.miles_left < 0 ? `${num(-r.miles_left)} mi over` : `${num(r.miles_left)} mi left`}</span>].filter(Boolean).reduce((a: any[], b, i) => (i ? [...a, ' · ', b] : [b]), []) },
               { key: 'odo', header: 'Odometer', render: (r: any) => num(r.current_odometer), mobile: false },
               { key: 'act', header: '', render: (r: any) => can('pm.inspect') && <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
                 <Button size="sm" onClick={() => startInspection(r)}>Start</Button>
-                {r.status === 'unknown' && <Button size="sm" variant="secondary" onClick={() => setBaseline(r)}>Set last done</Button>}</div> }]} />
+                <Button size="sm" variant="secondary" onClick={() => setBaseline(r)}>{r.status === 'unknown' ? 'Set last done' : 'Mark done'}</Button></div> }]} />
           )}</Loadable>
         </Card>
       ) : (

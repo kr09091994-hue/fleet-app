@@ -66,6 +66,8 @@ function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
   const { data: drivers } = useApi<any[]>(onBehalf ? '/api/drivers?status=active' : null);
   const { data: trailers } = useApi<any[]>('/api/equipment?type=trailer,reefer');
   const [trailerId, setTrailerId] = useState('');
+  const [trailerMode, setTrailerMode] = useState<'' | 'trailer' | 'bobtail'>('');
+  const [newTrailer, setNewTrailer] = useState('');
   const [odo, setOdo] = useState('');
   const [fuel, setFuel] = useState<number | null>(null);
   const [checks, setChecks] = useState<Record<string, { ok: boolean | null; note: string }>>({});
@@ -82,6 +84,10 @@ function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
       const d = await get(`/api/checkin/blockers/${unitId}${drv ? `?driver_id=${drv}` : ''}`);
       setInfo(d);
       setOdo((o) => o || (d.equipment.current_odometer ? String(d.equipment.current_odometer) : ''));
+      if (d.checkedOut) {
+        setTrailerMode((m) => m || (d.equipment.out_trailer_id ? 'trailer' : 'bobtail'));
+        setTrailerId((t) => t || d.equipment.out_trailer_id || '');
+      }
       setFuel((f) => f ?? d.equipment.fuel_pct ?? null);
       setChecks((c) => (Object.keys(c).length ? c : Object.fromEntries(d.pretripItems.map((i: string) => [i, { ok: null, note: '' }]))));
     } catch (e) { setLoadErr(e); }
@@ -120,6 +126,8 @@ function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
   const submit = async () => {
     setErr(null);
     if (!driverId) { setErr(new Error('Select the driver.')); return; }
+    if (!trailerMode) { setErr(new Error('Choose "With trailer" or "Bobtail".')); return; }
+    if (trailerMode === 'trailer' && (!trailerId || (trailerId === '__new' && !newTrailer.trim()))) { setErr(new Error('Pick the trailer, or type the trailer number.')); return; }
     if (unanswered) { setErr(new Error(`Answer all ${Object.keys(checks).length} checklist items (${unanswered} left).`)); return; }
     if (odoNum !== null && (!Number.isInteger(odoNum) || odoNum < 0)) { setErr(new Error('Odometer must be a whole number.')); return; }
     for (const d of defects) if (d.description.trim().length < 3) { setErr(new Error('Describe each problem you added (or remove it).')); return; }
@@ -128,7 +136,9 @@ function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
       ...defects.map((d) => ({ description: d.description.trim(), severity: d.severity, photo_ids: d.photos.map((p) => p.id) })),
     ];
     const body = {
-      type, equipment_id: unitId, driver_id: driverId, trailer_id: type === 'out' ? trailerId || null : undefined,
+      type, equipment_id: unitId, driver_id: driverId, trailer_mode: trailerMode,
+      trailer_id: trailerMode === 'trailer' && trailerId !== '__new' ? trailerId || null : null,
+      trailer_number: trailerMode === 'trailer' && trailerId === '__new' ? newTrailer.trim() : null,
       odometer: odoNum, odometer_source: odoNum === null ? undefined : samsaraOdo && odoNum === samsaraOdo ? 'samsara' : samsaraOdo ? 'samsara_corrected' : 'driver',
       fuel_pct: fuel, lat: geo?.lat, lng: geo?.lng, notes: notes || null, photo_ids: photos.map((p) => p.id),
       checklist: Object.entries(checks).map(([item, c]) => ({ item, ok: !!c.ok, ...(c.note ? { note: c.note } : {}) })),
@@ -146,7 +156,7 @@ function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
       <div className={cx('mb-4 rounded-2xl p-5 text-white shadow', type === 'out' ? 'bg-blue-600' : 'bg-emerald-600')}>
         <div className="text-sm opacity-80">{type === 'out' ? 'Pre-trip · Check OUT' : 'Post-trip · Check IN'}</div>
         <div className="text-3xl font-bold">Unit {eq.unit_number}</div>
-        <div className="text-sm opacity-80">{label(eq.type)} · {label(eq.status)}</div>
+        <div className="text-sm opacity-80">{label(eq.type)} · {label(eq.status)}{type === 'in' && <> · {eq.out_trailer_number ? `Trailer ${eq.out_trailer_number}` : 'Bobtail'}</>}</div>
       </div>
 
       {blocked && (
@@ -172,14 +182,8 @@ function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
           )}
           <Card>
             <div className="space-y-4">
-              {type === 'out' && (
-                <Field label="Trailer (optional)">
-                  <Select value={trailerId} onChange={(e) => setTrailerId(e.target.value)}>
-                    <option value="">No trailer / bobtail</option>
-                    {(trailers || []).filter((t) => t.status === 'active' && !t.current_driver).map((t) => <option key={t.id} value={t.id}>{t.unit_number} — {label(t.type)}</option>)}
-                  </Select>
-                </Field>
-              )}
+              <TrailerPicker type={type} mode={trailerMode} setMode={setTrailerMode} trailerId={trailerId} setTrailerId={setTrailerId}
+                newTrailer={newTrailer} setNewTrailer={setNewTrailer} trailers={trailers || []} currentTrailerId={eq.out_trailer_id} currentTrailerNumber={eq.out_trailer_number} />
               <Field label="Odometer (miles)" hint={samsaraOdo ? <>Filled from {eq.samsara_vehicle_id ? 'Samsara' : 'last reading'}{eq.odometer_updated_at ? ` (${ago(eq.odometer_updated_at)})` : ''}: {num(samsaraOdo)}. Correct it if the dash shows different.</> : 'Enter the reading on the dash.'}>
                 <Input inputMode="numeric" value={odo} onChange={(e) => setOdo(e.target.value.replace(/[^\d]/g, ''))} className="text-lg font-semibold" />
               </Field>
@@ -285,3 +289,31 @@ export function ReportDefect() {
   );
 }
 export { navigate };
+
+function TrailerPicker({ type, mode, setMode, trailerId, setTrailerId, newTrailer, setNewTrailer, trailers, currentTrailerId, currentTrailerNumber }: {
+  type: 'out' | 'in'; mode: '' | 'trailer' | 'bobtail'; setMode: (m: 'trailer' | 'bobtail') => void; trailerId: string; setTrailerId: (v: string) => void;
+  newTrailer: string; setNewTrailer: (v: string) => void; trailers: any[]; currentTrailerId?: string | null; currentTrailerNumber?: string | null;
+}) {
+  // Trailers you can pick: active, not hooked to another truck. On check-in, the trailer already on this truck is included.
+  const free = trailers.filter((t) => !['sold', 'inactive'].includes(t.status) && (t.id === currentTrailerId || !t.current_driver));
+  const typing = trailerId === '__new';
+  return (
+    <div className="space-y-2">
+      <Field label={type === 'out' ? 'Leaving with' : 'Coming back with'} required>
+        <Segmented value={mode} onChange={(v) => setMode(v as any)} size="lg"
+          options={[{ value: 'trailer', label: 'With trailer' }, { value: 'bobtail', label: 'Bobtail (no trailer)' }] as any} />
+      </Field>
+      {type === 'in' && currentTrailerNumber && mode === 'bobtail' && <p className="text-xs text-amber-700">Trailer {currentTrailerNumber} will be marked as dropped (back in the yard).</p>}
+      {mode === 'trailer' && (
+        <Field label="Trailer" hint={type === 'in' && currentTrailerNumber ? `Left with trailer ${currentTrailerNumber}. Pick a different one if it was swapped.` : 'Not in the list? Choose "Type a trailer number" and it will be added.'}>
+          <Select value={trailerId} onChange={(e) => { setTrailerId(e.target.value); if (e.target.value !== '__new') setNewTrailer(''); }}>
+            <option value="">Select trailer…</option>
+            {free.map((t) => <option key={t.id} value={t.id}>{t.unit_number}{t.trailer_subtype ? ` — ${label(t.trailer_subtype)}` : t.type === 'reefer' ? ' — Reefer' : ''}{t.id === currentTrailerId ? ' (on this truck)' : ''}</option>)}
+            <option value="__new">+ Type a trailer number…</option>
+          </Select>
+          {typing && <Input className="mt-2" autoFocus placeholder="Trailer number, e.g. 5301" value={newTrailer} onChange={(e) => setNewTrailer(e.target.value.toUpperCase())} />}
+        </Field>
+      )}
+    </div>
+  );
+}

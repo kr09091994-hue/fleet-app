@@ -41,6 +41,10 @@ export const config = {
     demoMode: bool(env.SAMSARA_DEMO_MODE, false), // generate fake alerts/stats when no token (for demos)
   },
 
+  telegram: {
+    botToken: env.TELEGRAM_BOT_TOKEN || '',
+  },
+
   email: {
     resendApiKey: env.RESEND_API_KEY || '',
     from: env.EMAIL_FROM || 'Fleet App <fleet@example.com>',

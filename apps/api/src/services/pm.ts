@@ -20,7 +20,7 @@ export async function recalcPm(db: Db = pool, equipmentId?: string) {
   await ensurePmRows(db);
   const changed = await q(
     `WITH calc AS (
-       SELECT ps.id, e.unit_number, s.name AS pm_name, ps.status AS old_status, e.id AS equipment_id,
+       SELECT ps.id, e.unit_number, s.name AS pm_name, ps.status AS old_status, e.id AS equipment_id, s.id AS pm_schedule_id,
          CASE WHEN s.interval_days IS NOT NULL AND ps.last_done_at IS NOT NULL
               THEN (ps.last_done_at AT TIME ZONE 'UTC')::date + s.interval_days END AS next_date,
          CASE WHEN s.interval_miles IS NOT NULL AND ps.last_done_odometer IS NOT NULL
@@ -37,6 +37,8 @@ export async function recalcPm(db: Db = pool, equipmentId?: string) {
        SELECT c.*,
          CASE
            WHEN never_done THEN 'unknown'
+           -- mileage-only schedule but no odometer reading yet (e.g. waiting for Samsara): can't tell
+           WHEN next_odo IS NOT NULL AND current_odometer IS NULL AND next_date IS NULL AND next_hours IS NULL THEN 'unknown'
            WHEN (next_date IS NOT NULL AND next_date < current_date)
              OR (next_odo IS NOT NULL AND current_odometer IS NOT NULL AND current_odometer >= next_odo)
              OR (next_hours IS NOT NULL AND current_engine_hours IS NOT NULL AND current_engine_hours >= next_hours) THEN 'overdue'
@@ -49,7 +51,7 @@ export async function recalcPm(db: Db = pool, equipmentId?: string) {
      UPDATE equipment_pm_status ps SET next_due_date = st.next_date, next_due_odometer = st.next_odo,
             next_due_engine_hours = st.next_hours, status = st.new_status, updated_at = now()
        FROM st WHERE ps.id = st.id
-     RETURNING ps.id, st.unit_number, st.pm_name, st.old_status, st.new_status, st.equipment_id`,
+     RETURNING ps.id, st.unit_number, st.pm_name, st.old_status, st.new_status, st.equipment_id, st.pm_schedule_id`,
     [equipmentId ?? null], db);
   for (const c of changed) {
     if (c.old_status !== c.new_status && (c.new_status === 'overdue' || c.new_status === 'due_soon')) {
@@ -61,6 +63,10 @@ export async function recalcPm(db: Db = pool, equipmentId?: string) {
         dedupeKey: `pm:${c.id}:${c.new_status}:${new Date().toISOString().slice(0, 10)}`,
         email: c.new_status === 'overdue',
       }, db);
+      try {
+        const { notifyPmTransition } = await import('../integrations/telegram.js');
+        await notifyPmTransition(db, c.equipment_id, c.pm_schedule_id);
+      } catch (e) { console.error('[telegram] pm alert', (e as Error).message); }
     }
   }
   return changed.length;

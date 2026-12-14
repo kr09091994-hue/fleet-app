@@ -14,6 +14,9 @@ process.env.SAMSARA_API_TOKEN = 'test-token';
 process.env.SAMSARA_BASE_URL = 'https://samsara.test';
 const WEBHOOK_SECRET = Buffer.from('super-secret-webhook-key').toString('base64');
 process.env.SAMSARA_WEBHOOK_SECRET = WEBHOOK_SECRET;
+process.env.TELEGRAM_BOT_TOKEN = 'test-bot';
+const tgSent: { chat_id: number; text: string }[] = [];
+const tgQueue: any[] = [];
 
 let base = '';
 let db: typeof import('../src/lib/db.js');
@@ -61,7 +64,15 @@ before(async () => {
   console.log = (...a: any[]) => { if (!String(a[0]).startsWith('[email') && !String(a[0]).startsWith('[migrate]') && !String(a[0]).startsWith('[seed]')) log(...a); };
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = new URL(String(input instanceof URL ? input : input.url ?? input));
+    if (url.host === 'api.telegram.org') {
+      const body = JSON.parse(init?.body ?? '{}');
+      if (url.pathname.endsWith('/sendMessage')) { tgSent.push({ chat_id: body.chat_id, text: body.text }); return new Response(JSON.stringify({ ok: true, result: {} })); }
+      if (url.pathname.endsWith('/getUpdates')) { const r = tgQueue.filter((u) => u.update_id >= (body.offset || 0)); return new Response(JSON.stringify({ ok: true, result: r })); }
+      return new Response(JSON.stringify({ ok: false, description: 'unknown' }));
+    }
     if (url.host !== 'samsara.test') return realFetch(input, init);
+    if (url.searchParams.get('after') === 'null' || url.searchParams.get('after') === 'undefined') return new Response(JSON.stringify({ message: 'invalid or expired pagination cursor' }), { status: 400 });
+    if (url.pathname === '/fleet/safety-events' && Number(url.searchParams.get('limit')) > 200) return new Response(JSON.stringify({ message: 'Limit must be <= 200' }), { status: 400 });
     const types = url.searchParams.get('types');
     const key = url.pathname + (types ? ':' + types.split(',')[0] : '');
     const fx = samsaraFixtures[key];
@@ -450,5 +461,59 @@ describe('import & reports', () => {
       assert.equal(res.status, 200, `${r.key}: ${JSON.stringify(res.body)}`);
       assert.equal((await manager.get(`/api/reports/${r.key}.csv?from=2025-01-01&to=2026-12-31`)).status, 200);
     }
+  });
+});
+
+describe('oil change every 25,000 mi + Telegram bot', () => {
+  let upd = 1;
+  const say = async (chatId: number, text: string) => {
+    tgQueue.push({ update_id: upd++, message: { chat: { id: chatId }, from: { first_name: 'Kay' }, text } });
+    const { pollUpdates } = await import('../src/integrations/telegram.js');
+    await pollUpdates();
+    return tgSent.filter((m) => m.chat_id === chatId).at(-1)?.text ?? '';
+  };
+  test('oil change schedule exists: 25,000 mi, warn 3,000 mi', async () => {
+    const s = await db.one(`SELECT * FROM pm_schedules WHERE name = 'Oil Change' AND equipment_type = 'tractor'`);
+    assert.equal(s.interval_miles, 25000); assert.equal(s.due_soon_miles, 3000); assert.equal(s.notify_telegram, true);
+  });
+  test('bot only links chats with the code from the app', async () => {
+    const st = await manager.get('/api/telegram');
+    assert.equal(st.status, 200); assert.match(st.body.linkCode, /^\d{6}$/);
+    assert.match(await say(555, '/oil'), /Not linked/);
+    assert.match(await say(555, '/start 000000'), /private/);
+    assert.match(await say(555, `/start ${st.body.linkCode}`), /Linked/);
+  });
+  test('import sheet data: units with oil type + last oil change with note', async () => {
+    const units = 'unit_number,type,year,make,model,vin,odometer,oil_type\n903,tractor,2020,Freightliner,CASCADIA,3AKJHHDRXLSLH2283,752529,10w30 delvac extreme\n';
+    assert.equal((await manager.post('/api/import/equipment', { csv: units, dry_run: false })).body.ok, 1);
+    const pm = 'unit_number,pm_name,last_done_date,last_done_odometer,last_done_note\n903,Oil Change,2026-10-20,740000,Done in TA\n';
+    const r = await manager.post('/api/import/pm_baseline', { csv: pm, dry_run: false });
+    assert.equal(r.body.ok, 1, JSON.stringify(r.body));
+    const rows = (await manager.get('/api/oil-status')).body;
+    const u = rows.find((x: any) => x.unit_number === '903');
+    assert.equal(u.next_due_odometer, 765000); assert.equal(u.miles_left, 12471); assert.equal(u.oil_type, '10w30 delvac extreme'); assert.equal(u.last_done_note, 'Done in TA');
+  });
+  test('crossing into the last 3,000 mi sends a Telegram alert; overdue sends another', async () => {
+    const u = await unit('903');
+    const { recalcPm } = await import('../src/services/pm.js');
+    const before = tgSent.length;
+    await db.pool.query(`UPDATE equipment SET current_odometer = 762600 WHERE id = $1`, [u.id]); // 2,400 left
+    await recalcPm(db.pool, u.id);
+    const msg = tgSent.slice(before).map((m) => m.text).join('\n');
+    assert.match(msg, /Unit 903 — oil change due in 2,400 mi/); assert.match(msg, /Oil: 10w30 delvac extreme/); assert.match(msg, /Done in TA/);
+    await recalcPm(db.pool, u.id);
+    assert.equal(tgSent.length, before + 1, 'no repeat while status is unchanged');
+    await db.pool.query(`UPDATE equipment SET current_odometer = 765400 WHERE id = $1`, [u.id]);
+    await recalcPm(db.pool, u.id);
+    assert.match(tgSent.at(-1)!.text, /OVERDUE by 400 mi/);
+  });
+  test('/oil lists due trucks; /done records the oil change and resets the next due', async () => {
+    assert.match(await say(555, '/oil'), /903/);
+    const reply = await say(555, '/done 903 765500 Loves Dallas');
+    assert.match(reply, /recorded for unit 903 at 765,500 mi/); assert.match(reply, /Next due at 790,500/);
+    const u = (await manager.get('/api/oil-status')).body.find((x: any) => x.unit_number === '903');
+    assert.equal(u.status, 'ok'); assert.equal(u.last_done_note, 'Loves Dallas');
+    assert.match(await say(555, '/unit 903'), /25,000|790,500/);
+    assert.match(await say(555, '/done 903 1000'), /far below/);
   });
 });

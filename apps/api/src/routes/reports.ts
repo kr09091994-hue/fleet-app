@@ -99,6 +99,42 @@ const money = (c: number) => '$' + (Number(c || 0) / 100).toLocaleString('en-US'
 const fmtDate = (d: any) => (d ? new Date(d).toLocaleString('en-US', { timeZone: config.timezone, dateStyle: 'medium', timeStyle: 'short' }) : '');
 
 export function registerReports(r: Router) {
+  // Master fleet overview: one row per unit with driver, status, location, faults, PM and last trip.
+  r.get('/api/fleet-overview', perm('board.view'), async () => {
+    const s = await getSettings();
+    const rows = await q(`SELECT e.id, e.unit_number, e.type, e.status, e.vin, e.year, e.make, e.model,
+        e.current_odometer, e.odometer_updated_at, e.fuel_pct, e.last_location, e.last_lat, e.last_lng, e.location_updated_at,
+        (e.samsara_vehicle_id IS NOT NULL) AS in_samsara,
+        ot.out_at, d.name AS driver_name, d.phone AS driver_phone, tr.unit_number AS trailer_number,
+        EXTRACT(EPOCH FROM (now() - ot.out_at))/3600 AS hours_out,
+        lc.type AS last_check_type, lc.occurred_at AS last_check_at, lcd.name AS last_check_driver, lc.odometer AS last_check_odometer,
+        (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS open_defects,
+        (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.severity = 'critical' AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS critical_defects,
+        (SELECT count(*)::int FROM samsara_events f WHERE f.equipment_id = e.id AND f.category = 'fault' AND f.status = 'new' AND f.occurred_at > now() - interval '30 days') AS open_faults,
+        lf.description AS last_fault, lf.occurred_at AS last_fault_at,
+        (SELECT count(*)::int FROM samsara_events a WHERE a.equipment_id = e.id AND a.category <> 'fault' AND a.status = 'new') AS open_alerts,
+        (SELECT count(*)::int FROM work_orders w WHERE w.equipment_id = e.id AND w.status NOT IN ('completed','cancelled') AND w.deleted_at IS NULL) AS open_work_orders,
+        pm.pm_status, oil.status AS oil_status, oil.next_due_odometer AS oil_next_due,
+        CASE WHEN oil.next_due_odometer IS NOT NULL AND e.current_odometer IS NOT NULL THEN oil.next_due_odometer - e.current_odometer END AS oil_miles_left
+      FROM equipment e
+      LEFT JOIN open_trips ot ON ot.equipment_id = e.id
+      LEFT JOIN drivers d ON d.id = ot.driver_id
+      LEFT JOIN equipment tr ON tr.id = ot.trailer_id
+      LEFT JOIN LATERAL (SELECT c.type, c.occurred_at, c.driver_id, c.odometer FROM check_events c WHERE c.equipment_id = e.id AND c.deleted_at IS NULL ORDER BY c.occurred_at DESC LIMIT 1) lc ON true
+      LEFT JOIN drivers lcd ON lcd.id = lc.driver_id
+      LEFT JOIN LATERAL (SELECT f.description, f.occurred_at FROM samsara_events f WHERE f.equipment_id = e.id AND f.category = 'fault' ORDER BY f.occurred_at DESC LIMIT 1) lf ON true
+      LEFT JOIN LATERAL (SELECT CASE WHEN bool_or(p.status = 'overdue') THEN 'overdue' WHEN bool_or(p.status = 'due_soon') THEN 'due_soon'
+            WHEN bool_or(p.status = 'ok') THEN 'ok' ELSE 'unknown' END AS pm_status
+          FROM equipment_pm_status p JOIN pm_schedules ps ON ps.id = p.pm_schedule_id WHERE p.equipment_id = e.id AND ps.active) pm ON true
+      LEFT JOIN LATERAL (SELECT p.status, p.next_due_odometer FROM equipment_pm_status p JOIN pm_schedules ps ON ps.id = p.pm_schedule_id
+          WHERE p.equipment_id = e.id AND ps.name ILIKE 'oil%' ORDER BY p.updated_at DESC LIMIT 1) oil ON true
+      WHERE e.deleted_at IS NULL AND e.status NOT IN ('sold','inactive') AND e.type NOT IN ('trailer','reefer')
+      ORDER BY e.unit_number`);
+    return rows.map((x: any) => ({ ...x,
+      board_status: x.status === 'oos' ? 'oos' : x.status === 'in_shop' ? 'in_shop' : x.out_at ? 'out' : 'in_yard',
+      too_long: x.out_at ? x.hours_out > s.out_too_long_hours : false }));
+  });
+
   r.get('/api/dashboard', async (ctx) => {
     const u = requireUser(ctx);
     const s = await getSettings();

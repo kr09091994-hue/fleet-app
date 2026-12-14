@@ -4,9 +4,10 @@ import { one, pool, q } from '../lib/db.js';
 import { notifyRoles, sendEmail, usersWithRoles } from '../lib/notify.js';
 import { demoTick, runFullSync, samsaraEnabled } from '../integrations/samsara.js';
 import { recalcPm } from '../services/pm.js';
+import { dailyOilSummary, pollUpdates, telegramEnabled } from '../integrations/telegram.js';
 import { getSettings } from '../services/settings.js';
 
-const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106 };
+const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106, telegram_poll: 9107, telegram_daily: 9108 };
 
 async function withLock(name: string, fn: () => Promise<void>) {
   const client = await pool.connect();
@@ -111,6 +112,17 @@ export function startScheduler() {
     every(6 * 3600_000, 'samsara_full', async () => { await runFullSync('all'); }, 20_000);
   } else if (config.samsara.demoMode) {
     every(60_000, 'demo', demoTick, 10_000);
+  }
+  if (telegramEnabled()) {
+    every(15_000, 'telegram_poll', pollUpdates, 8_000);
+    every(15 * 60_000, 'telegram_daily', async () => {
+      const s = await getSettings(); const ln = localNow();
+      if (ln.hour !== s.daily_digest_hour) return;
+      const done = await one(`SELECT 1 FROM job_runs WHERE name = 'telegram_daily_sent' AND (last_finished_at AT TIME ZONE $1)::date = $2::date`, [config.timezone, ln.date]);
+      if (done) return;
+      await dailyOilSummary();
+      await q(`INSERT INTO job_runs (name, last_finished_at) VALUES ('telegram_daily_sent', now()) ON CONFLICT (name) DO UPDATE SET last_finished_at = now()`);
+    }, 40_000);
   }
   console.log(`[jobs] scheduler started (samsara: ${samsaraEnabled() ? 'live' : config.samsara.demoMode ? 'demo' : 'off'})`);
 }

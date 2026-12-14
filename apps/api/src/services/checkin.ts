@@ -13,6 +13,9 @@ export type CheckInput = {
   type: 'out' | 'in';
   equipment_id: string;
   trailer_id?: string | null;
+  /** 'trailer' = hooked to trailer_id (or a new trailer_number), 'bobtail' = no trailer. Omitted = old behaviour. */
+  trailer_mode?: 'trailer' | 'bobtail';
+  trailer_number?: string | null;
   driver_id: string;
   odometer?: number | null;
   odometer_source?: 'samsara' | 'driver' | 'samsara_corrected';
@@ -40,6 +43,8 @@ export async function checkoutBlockers(db: Db, equipmentId: string, driverId: st
   if (crit.n > 0 && eq.status !== 'oos') reasons.push(`Unit ${eq.unit_number} has ${crit.n} unresolved critical defect(s).`);
   const trip = await one(`SELECT t.*, d.name AS driver_name FROM open_trips t JOIN drivers d ON d.id = t.driver_id WHERE t.equipment_id = $1`, [equipmentId], db);
   if (trip) reasons.push(`Unit ${eq.unit_number} is already checked out by ${trip.driver_name}.`);
+  const hooked = await one(`SELECT e.unit_number, d.name AS driver_name FROM open_trips t JOIN equipment e ON e.id = t.equipment_id JOIN drivers d ON d.id = t.driver_id WHERE t.trailer_id = $1`, [equipmentId], db);
+  if (hooked) reasons.push(`Trailer ${eq.unit_number} is already hooked to unit ${hooked.unit_number} (${hooked.driver_name}).`);
   if (driverId) {
     const s = await getSettings(db);
     const dr = await one(`SELECT name, cdl_expiry, medical_expiry, status FROM drivers WHERE id = $1`, [driverId], db);
@@ -68,10 +73,22 @@ export async function submitCheck(db: Db, ctx: C, d: CheckInput) {
   const flags: string[] = [];
   let linkedOut: string | null = null;
 
+  // Trailer: "bobtail" means no trailer; a typed trailer number that isn't in the app yet is added as a new trailer.
+  if (d.trailer_mode === 'bobtail') d.trailer_id = null;
+  else if (d.trailer_mode === 'trailer' && !d.trailer_id) {
+    const num = (d.trailer_number || '').trim();
+    if (!num) throw badRequest('Pick the trailer or choose Bobtail.');
+    const ex = await one(`SELECT id, type FROM equipment WHERE lower(unit_number) = lower($1) AND deleted_at IS NULL ORDER BY (type IN ('trailer','reefer')) DESC LIMIT 1`, [num], db);
+    if (ex && !['trailer', 'reefer'].includes(ex.type)) throw badRequest(`${num} is a truck, not a trailer.`);
+    d.trailer_id = ex ? ex.id : (await insertRow(db, ctx, 'equipment', { unit_number: num, type: 'trailer', status: 'active' })).id;
+    if (!ex) flags.push('trailer_added_at_check');
+  }
+
   if (d.type === 'out') {
     const blockers = await checkoutBlockers(db, d.equipment_id, d.driver_id);
     if (blockers.length) throw conflict(blockers.join(' '), { blockers });
     if (d.trailer_id) {
+      await q(`SELECT id FROM equipment WHERE id = $1 FOR UPDATE`, [d.trailer_id], db);
       const tb = await checkoutBlockers(db, d.trailer_id, null);
       const tr = await one(`SELECT type FROM equipment WHERE id = $1`, [d.trailer_id], db);
       if (!tr || !['trailer', 'reefer'].includes(tr.type)) throw badRequest('Selected trailer is not a trailer.');
@@ -82,7 +99,15 @@ export async function submitCheck(db: Db, ctx: C, d: CheckInput) {
     if (!trip) throw conflict('This unit is not checked out, so it cannot be checked in.');
     if (trip.driver_id !== d.driver_id) flags.push('checked_in_by_different_driver');
     linkedOut = trip.check_out_id;
-    if (!d.trailer_id && trip.trailer_id) d.trailer_id = trip.trailer_id;
+    if (d.trailer_mode === undefined && !d.trailer_id && trip.trailer_id) d.trailer_id = trip.trailer_id;
+    if (d.trailer_id && d.trailer_id !== trip.trailer_id) {
+      // came back with a different trailer: it must not be hooked to another truck
+      const other = await one(`SELECT e.unit_number FROM open_trips t JOIN equipment e ON e.id = t.equipment_id WHERE t.trailer_id = $1 AND t.equipment_id <> $2`, [d.trailer_id, d.equipment_id], db);
+      if (other) throw conflict(`That trailer is hooked to unit ${other.unit_number}. Check that unit in first.`);
+      const tr = await one(`SELECT type FROM equipment WHERE id = $1`, [d.trailer_id], db);
+      if (!tr || !['trailer', 'reefer'].includes(tr.type)) throw badRequest('Selected trailer is not a trailer.');
+    }
+    if ((trip.trailer_id || null) !== (d.trailer_id || null)) flags.push(!d.trailer_id ? 'trailer_dropped' : !trip.trailer_id ? 'trailer_picked_up' : 'trailer_swapped');
   }
 
   const odo = await recordOdometer(db, ctx, d.equipment_id, d.odometer ?? null, d.odometer_source === 'samsara' ? 'samsara' : 'checkin');

@@ -20,6 +20,7 @@ export function Settings() {
     can('pm.configure') && { value: 'checklists', label: 'Checklists' },
     can('settings.manage') && { value: 'rules', label: 'Rules & alerts' },
     can('settings.manage') && { value: 'terminals', label: 'Terminals' },
+    can('settings.manage') && { value: 'telegram', label: 'Telegram' },
     can('alerts.view') && { value: 'integrations', label: 'Samsara' },
     can('import.run') && { value: 'import', label: 'Import data' },
     can('audit.view') && { value: 'audit', label: 'Audit log' },
@@ -35,6 +36,7 @@ export function Settings() {
       {tab === 'checklists' && <Checklists />}
       {tab === 'rules' && <Rules />}
       {tab === 'terminals' && <Terminals />}
+      {tab === 'telegram' && <Telegram />}
       {tab === 'integrations' && <Integrations />}
       {tab === 'import' && <Import />}
       {tab === 'audit' && <AuditLog />}
@@ -208,7 +210,7 @@ function Rules() {
       await patch('/api/settings', {
         driver_login_enabled: !!f.driver_login_enabled, odometer_jump_miles: Number(f.odometer_jump_miles), out_too_long_hours: Number(f.out_too_long_hours), block_checkout_expired_driver_docs: !!f.block_checkout_expired_driver_docs,
         invoice_auto_approve_under_cents: Math.round(Number(f.auto_dollars || 0) * 100), yard_check_required_daily: !!f.yard_check_required_daily, yard_check_due_hour: Number(f.yard_check_due_hour),
-        daily_digest_hour: Number(f.daily_digest_hour), pretrip_items: f.pretrip_text.split('\n').map((x: string) => x.trim()).filter(Boolean), samsara_import_types: f.samsara_import_types,
+        daily_digest_hour: Number(f.daily_digest_hour), samsara_add_new_units: !!f.samsara_add_new_units, pretrip_items: f.pretrip_text.split('\n').map((x: string) => x.trim()).filter(Boolean), samsara_import_types: f.samsara_import_types,
       });
       reload(); toast('Settings saved');
     } catch (e) { setErr(e); }
@@ -233,12 +235,46 @@ function Rules() {
             <Field label="Daily summary email to managers at (hour, 0–23)"><Input inputMode="numeric" value={f.daily_digest_hour} onChange={n('daily_digest_hour')} /></Field>
           </div>
         </Card>
+        <Card title="Samsara trucks">
+          <Checkbox label="Add trucks/trailers from Samsara that aren't in the app yet (off = only update trucks already in the app)" checked={!!f.samsara_add_new_units} onChange={(v) => setF({ ...f, samsara_add_new_units: v })} />
+        </Card>
         <Card title="Samsara alert types to import">
           <div className="grid grid-cols-2 gap-2">{['safety', 'fault', 'hos', 'dvir', 'geofence'].map((t) => <Checkbox key={t} label={label(t)} checked={f.samsara_import_types.includes(t)} onChange={(v) => setF({ ...f, samsara_import_types: v ? [...f.samsara_import_types, t] : f.samsara_import_types.filter((x: string) => x !== t) })} />)}</div>
         </Card>
         <ErrorBox error={err} />
         <div className="flex justify-end"><Button onClick={save}>Save settings</Button></div>
       </div>
+    </div>
+  );
+}
+
+function Telegram() {
+  const toast = useToast();
+  const { data, loading, reload } = useApi<any>('/api/telegram');
+  const [err, setErr] = useState<any>(null);
+  if (loading || !data) return <Spinner />;
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Card title="Telegram oil change bot">
+        <div className="space-y-3 text-sm">
+          <KV items={[['Bot token', data.enabled ? <Badge tone="green">Connected</Badge> : <Badge tone="red">Not set</Badge>], ['Linked chats', data.chats.filter((c: any) => c.active).length]]} />
+          {!data.enabled && <p className="rounded-lg bg-slate-50 p-3 text-slate-600">In Telegram, message <b>@BotFather</b> → <code>/newbot</code> → pick a name. Copy the token it gives you into Railway as <code>TELEGRAM_BOT_TOKEN</code> (fleet-app → Variables), then redeploy.</p>}
+          <div className="rounded-lg border border-blue-200 bg-blue-50 p-3">
+            <div className="text-slate-700">To link your Telegram, open your bot and send:</div>
+            <div className="mt-1 font-mono text-lg font-bold text-blue-800">/start {data.linkCode}</div>
+            <button className="mt-1 text-xs font-semibold text-blue-700" onClick={async () => { await post('/api/telegram/code'); reload(); }}>Make a new code</button>
+          </div>
+          <p className="text-slate-600">The bot messages linked chats when a truck is <b>3,000 miles</b> from its oil change, again if it goes <b>overdue</b>, and every morning while anything is due. Commands: <code>/oil</code>, <code>/all</code>, <code>/unit 103</code>, <code>/done 103</code>.</p>
+          <ErrorBox error={err} />
+          <Button disabled={!data.enabled} onClick={async () => { setErr(null); try { const r = await post('/api/telegram/test'); toast(`Sent to ${r.sent} chat(s)`); } catch (e) { setErr(e); } }}>Send oil change summary now</Button>
+        </div>
+      </Card>
+      <Card title="Linked chats" pad={false}>
+        <Table rows={data.chats.map((c: any) => ({ ...c, id: c.chat_id }))} empty="No chats linked yet." cols={[
+          { key: 'name', header: 'Name', mobile: 'title' }, { key: 'linked_at', header: 'Linked', render: (r: any) => dateTime(r.linked_at) },
+          { key: 'active', header: 'Status', render: (r: any) => r.active ? <Badge tone="green">Active</Badge> : <Badge>Removed</Badge> },
+          { key: 'x', header: '', render: (r: any) => r.active && <Button size="sm" variant="ghost" onClick={async () => { await post(`/api/telegram/chats/${r.chat_id}/remove`); reload(); }}>Remove</Button> }]} />
+      </Card>
     </div>
   );
 }
