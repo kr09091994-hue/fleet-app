@@ -35,7 +35,7 @@ export function EquipmentList() {
             { key: 'type', header: 'Type', render: (r: any) => label(r.type) },
             { key: 'mm', header: 'Year / Make / Model', render: (r: any) => [r.year, r.make, r.model].filter(Boolean).join(' ') || '—', mobile: false },
             { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> },
-            { key: 'driver', header: 'Driver', render: (r: any) => r.current_driver ? <span>{r.hooked_to_unit && <b>On truck {r.hooked_to_unit} · </b>}{r.current_driver} <span className="text-xs text-slate-500">({ago(r.out_at)})</span></span> : <span className="text-slate-400">In yard</span> },
+            { key: 'driver', header: 'Driver', render: (r: any) => r.current_driver ? <span>{r.current_driver} <span className="text-xs text-slate-500">({ago(r.out_at)})</span></span> : <span className="text-slate-400">In yard</span> },
             { key: 'odo', header: 'Odometer', render: (r: any) => miles(r.current_odometer) },
             { key: 'pm', header: 'PM', render: (r: any) => <StatusBadge value={r.pm_status} /> },
             { key: 'def', header: 'Defects', render: (r: any) => r.open_defects ? <Badge tone={r.critical_defects ? 'red' : 'orange'}>{r.open_defects} open</Badge> : <span className="text-slate-400">—</span> },

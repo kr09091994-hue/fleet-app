@@ -51,17 +51,16 @@ export function Card({ title, actions, children, className, pad = true }: { titl
     </section>
   );
 }
-export function Stat({ label: l, value, sub, tone = 'default', to, icon, onClick, active }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: 'default' | 'red' | 'yellow' | 'green' | 'blue'; to?: string; icon?: React.ReactNode; onClick?: () => void; active?: boolean }) {
+export function Stat({ label: l, value, sub, tone = 'default', to, icon }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: 'default' | 'red' | 'yellow' | 'green' | 'blue'; to?: string; icon?: React.ReactNode }) {
   const t = { default: 'text-slate-900', red: 'text-red-600', yellow: 'text-amber-600', green: 'text-emerald-600', blue: 'text-blue-700' }[tone];
-  const ring = active ? 'ring-2 ring-blue-500 border-blue-500' : tone === 'red' ? 'ring-1 ring-red-200 bg-red-50/40' : '';
+  const ring = tone === 'red' ? 'ring-1 ring-red-200 bg-red-50/40' : '';
   const body = (
-    <div className={cx('h-full rounded-xl border border-slate-200 bg-white p-4 text-left shadow-sm transition', (to || onClick) && 'hover:border-blue-300 hover:shadow', ring)}>
+    <div className={cx('h-full rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition', to && 'hover:border-blue-300 hover:shadow', ring)}>
       <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wide text-slate-500"><span>{l}</span><span className="text-slate-400">{icon}</span></div>
       <div className={cx('mt-1 text-3xl font-bold', t)}>{value}</div>
       {sub && <div className="mt-0.5 text-xs text-slate-500">{sub}</div>}
     </div>
   );
-  if (onClick) return <button type="button" onClick={onClick} aria-pressed={!!active} className="block w-full">{body}</button>;
   return to ? <Link to={to} className="block">{body}</Link> : body;
 }
 

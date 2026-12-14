@@ -13,7 +13,6 @@ export const DEFAULT_SETTINGS = {
   defect_major_sla_hours: 24,
   defect_minor_sla_days: 30,
   pretrip_items: ['Brakes & air lines', 'Tires & wheels', 'Lights & reflectors', 'Mirrors & windshield', 'Horn & wipers', 'Fluid leaks', 'Coupling / fifth wheel', 'Emergency equipment'],
-  samsara_add_new_units: true,        // false = only update trucks already in the app (match by Samsara ID / VIN / unit #)
   samsara_import_types: ['safety', 'fault', 'hos', 'dvir', 'geofence'],
   daily_digest_hour: 6,
 };

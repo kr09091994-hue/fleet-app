@@ -210,7 +210,7 @@ function Rules() {
       await patch('/api/settings', {
         driver_login_enabled: !!f.driver_login_enabled, odometer_jump_miles: Number(f.odometer_jump_miles), out_too_long_hours: Number(f.out_too_long_hours), block_checkout_expired_driver_docs: !!f.block_checkout_expired_driver_docs,
         invoice_auto_approve_under_cents: Math.round(Number(f.auto_dollars || 0) * 100), yard_check_required_daily: !!f.yard_check_required_daily, yard_check_due_hour: Number(f.yard_check_due_hour),
-        daily_digest_hour: Number(f.daily_digest_hour), samsara_add_new_units: !!f.samsara_add_new_units, pretrip_items: f.pretrip_text.split('\n').map((x: string) => x.trim()).filter(Boolean), samsara_import_types: f.samsara_import_types,
+        daily_digest_hour: Number(f.daily_digest_hour), pretrip_items: f.pretrip_text.split('\n').map((x: string) => x.trim()).filter(Boolean), samsara_import_types: f.samsara_import_types,
       });
       reload(); toast('Settings saved');
     } catch (e) { setErr(e); }
@@ -234,9 +234,6 @@ function Rules() {
             <Field label="Remind if not done by (hour, 0–23)"><Input inputMode="numeric" value={f.yard_check_due_hour} onChange={n('yard_check_due_hour')} /></Field>
             <Field label="Daily summary email to managers at (hour, 0–23)"><Input inputMode="numeric" value={f.daily_digest_hour} onChange={n('daily_digest_hour')} /></Field>
           </div>
-        </Card>
-        <Card title="Samsara trucks">
-          <Checkbox label="Add trucks/trailers from Samsara that aren't in the app yet (off = only update trucks already in the app)" checked={!!f.samsara_add_new_units} onChange={(v) => setF({ ...f, samsara_add_new_units: v })} />
         </Card>
         <Card title="Samsara alert types to import">
           <div className="grid grid-cols-2 gap-2">{['safety', 'fault', 'hos', 'dvir', 'geofence'].map((t) => <Checkbox key={t} label={label(t)} checked={f.samsara_import_types.includes(t)} onChange={(v) => setF({ ...f, samsara_import_types: v ? [...f.samsara_import_types, t] : f.samsara_import_types.filter((x: string) => x !== t) })} />)}</div>
