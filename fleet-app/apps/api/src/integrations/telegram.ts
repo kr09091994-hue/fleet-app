@@ -117,7 +117,13 @@ export async function handleUpdate(u: any) {
   const name = [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') || msg.chat.title || String(chatId);
 
   if (cmd === '/start') {
-    if (await linkedChat(chatId)) return sendTo(chatId, `You're already linked. ${HELP}`);
+    if (await linkedChat(chatId)) {
+      // Telegram re-sends /start when the START / Restart button is tapped; answer at most once every 10 minutes.
+      const last = lastLinkedReply.get(chatId) ?? 0;
+      if (Date.now() - last < 10 * 60_000) return;
+      lastLinkedReply.set(chatId, Date.now());
+      return sendTo(chatId, `✅ This chat is already linked. ${HELP}`);
+    }
     const code = (await one(`SELECT value FROM settings WHERE key = 'telegram_link_code'`))?.value;
     if (!code || args[0] !== code) {
       return sendTo(chatId, `🔒 This bot is private to Atlantic Union.\nTo link this chat, send:\n<code>/start CODE</code>\nThe code is in the Fleet App under <b>Settings → Telegram</b>.`);
@@ -161,16 +167,34 @@ export async function handleUpdate(u: any) {
 }
 
 /** Long-poll style: fetch new messages since the stored offset. */
+const lastLinkedReply = new Map<number, number>();
+const handledUpdates = new Set<string>();
+let lastOffset = 0;
+
 export async function pollUpdates() {
   if (!telegramEnabled()) return;
-  const off = Number((await one(`SELECT value FROM settings WHERE key = 'telegram_offset'`))?.value ?? 0);
+  const off = Number((await one(`SELECT value FROM settings WHERE key = 'telegram_offset'`))?.value ?? 0) || lastOffset;
   const updates: any[] = await call('getUpdates', { offset: off, timeout: 0, allowed_updates: ['message'] });
-  let next = off;
   for (const u of updates) {
-    next = Math.max(next, u.update_id + 1);
-    try { await handleUpdate(u); } catch (e) { console.error('[telegram] update', (e as Error).message); }
+    // Always move to the update Telegram just gave us. (After a bot token change Telegram's numbering can restart
+    // lower than the saved offset; refusing to go "backwards" made the same messages repeat forever.)
+    lastOffset = u.update_id + 1;
+    // Save the offset BEFORE handling, so a slow or failed reply can never make the same message be answered twice.
+    await q(`INSERT INTO settings (key, value) VALUES ('telegram_offset', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [JSON.stringify(lastOffset)]);
+    const key = `${u.update_id}:${u.message?.chat?.id}:${u.message?.message_id}`;
+    if (handledUpdates.has(key)) continue;
+    handledUpdates.add(key);
+    if (handledUpdates.size > 5000) handledUpdates.clear();
+    const m = u.message ?? u.edited_message;
+    // Don't answer old messages that piled up while the bot was down or repeating.
+    if (m?.date && Date.now() / 1000 - m.date > 120) continue;
+    console.log(`[telegram] update ${u.update_id} chat …${String(m?.chat?.id ?? '').slice(-4)} ${String(m?.text ?? '').split(/\s+/)[0].slice(0, 20)} (offset ${off})`);
+    try { await handleUpdate(u); } catch (e) { console.error('[telegram] update', u.update_id, (e as Error).message); }
   }
-  if (next !== off) await q(`INSERT INTO settings (key, value) VALUES ('telegram_offset', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [JSON.stringify(next)]);
+  if (updates.length) {
+    const check = Number((await one(`SELECT value FROM settings WHERE key = 'telegram_offset'`))?.value ?? 0);
+    if (check !== lastOffset) console.error(`[telegram] offset did not save: wanted ${lastOffset}, database has ${check}`);
+  }
 }
 
 export async function newLinkCode() {
