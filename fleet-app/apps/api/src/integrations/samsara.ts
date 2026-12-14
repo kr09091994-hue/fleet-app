@@ -2,6 +2,7 @@
 // Strategy: webhooks for real-time alerts + cursor-based polling as a safety net, so nothing is missed.
 // All mapping is defensive: unknown/missing fields are tolerated and the raw payload is kept.
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { config } from '../lib/config.js';
 import { Db, one, pool, q } from '../lib/db.js';
 import { notifyRoles } from '../lib/notify.js';
@@ -12,12 +13,22 @@ import { getSettings } from '../services/settings.js';
 const M_PER_MI = 1609.344;
 export const samsaraEnabled = () => !!config.samsara.apiToken;
 
+// Several Samsara accounts (orgs) can be connected: SAMSARA_API_TOKEN (main) and SAMSARA_API_TOKEN_EX (second account).
+// Each sync runs inside one account's context; its sync state is stored per account ("vehicles", "vehicles@ex", …).
+type Org = { key: string; token: string };
+export const samsaraOrgs = (): Org[] =>
+  [{ key: 'main', token: config.samsara.apiToken }, { key: 'ex', token: config.samsara.apiTokenEx }].filter((o) => o.token);
+const orgCtx = new AsyncLocalStorage<Org>();
+const curOrg = () => orgCtx.getStore() ?? samsaraOrgs()[0] ?? { key: 'main', token: config.samsara.apiToken };
+/** Sync-state name for the account being synced. */
+const R = (name: string) => (curOrg().key === 'main' ? name : `${name}@${curOrg().key}`);
+
 // ── HTTP client with pagination + 429 back-off ──
 async function sget(path: string, params: Record<string, string | undefined> = {}): Promise<any> {
   const url = new URL(path, config.samsara.baseUrl);
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, v);
   for (let attempt = 0; attempt < 5; attempt++) {
-    const r = await fetch(url, { headers: { Authorization: `Bearer ${config.samsara.apiToken}`, Accept: 'application/json' } });
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${curOrg().token}`, Accept: 'application/json' } });
     if (r.status === 429 || r.status >= 500) {
       const wait = Number(r.headers.get('retry-after')) * 1000 || 1000 * 2 ** attempt;
       await new Promise((res) => setTimeout(res, Math.min(wait, 30_000)));
@@ -77,12 +88,19 @@ const audCtx = { user: null, ip: 'samsara' };
 
 // ── Vehicles / trailers / drivers ──
 export async function syncVehicles() {
-  return run('vehicles', async () => {
+  return run(R('vehicles'), async () => {
     const addNew = (await getSettings()).samsara_add_new_units;
     for await (const v of paged('/fleet/vehicles', { limit: '512' })) {
       const unit = String(v.name ?? v.id).trim();
       const vin = v.vin ? String(v.vin).toUpperCase() : null;
-      const existing = await one(`SELECT id FROM equipment WHERE deleted_at IS NULL AND (samsara_vehicle_id = $1 OR ($2::text IS NOT NULL AND upper(vin) = $2) OR lower(unit_number) = lower($3)) ORDER BY (samsara_vehicle_id = $1) DESC NULLS LAST LIMIT 1`, [String(v.id), vin, unit]);
+      const gw = v.gateway?.serial ? String(v.gateway.serial).toUpperCase() : null;
+      // leading unit number of the Samsara name: "Unit 3535 SENOL BALLI" -> "3535"
+      const num = unit.replace(/^(unit|truck)\s*#?\s*/i, '').replace(/^#\s*/, '').trim().split(/\s+/)[0];
+      const existing = await one(`SELECT id FROM equipment WHERE deleted_at IS NULL AND type NOT IN ('trailer','reefer') AND (samsara_vehicle_id = $1
+          OR ($2::text IS NOT NULL AND upper(vin) = $2) OR lower(unit_number) = lower($3)
+          OR ($4::text IS NOT NULL AND (upper(eld_serial) = $4 OR upper(samsara_gateway_serial) = $4))
+          OR (samsara_vehicle_id IS NULL AND lower(unit_number) = lower($5)))
+        ORDER BY (samsara_vehicle_id = $1) DESC NULLS LAST, ($4::text IS NOT NULL AND upper(eld_serial) = $4) DESC, (lower(unit_number) = lower($3)) DESC LIMIT 1`, [String(v.id), vin, unit, gw, num]);
       if (existing) {
         await q(`UPDATE equipment SET samsara_vehicle_id = $2, vin = COALESCE(vin, $3), make = COALESCE(make, $4), model = COALESCE(model, $5), year = COALESCE(year, $6),
                  plate = COALESCE(plate, $7), samsara_gateway_serial = COALESCE($8, samsara_gateway_serial), samsara_gateway_model = COALESCE($9, samsara_gateway_model), updated_at = now() WHERE id = $1`,
@@ -96,7 +114,7 @@ export async function syncVehicles() {
 }
 
 export async function syncTrailers() {
-  return run('trailers', async () => {
+  return run(R('trailers'), async () => {
     const addNew = (await getSettings()).samsara_add_new_units;
     for await (const t of paged('/fleet/trailers', { limit: '512' })) {
       const unit = String(t.name ?? t.id).trim();
@@ -108,7 +126,7 @@ export async function syncTrailers() {
 }
 
 export async function syncDrivers() {
-  return run('drivers', async () => {
+  return run(R('drivers'), async () => {
     for await (const d of paged('/fleet/drivers', { limit: '512', driverActivationStatus: 'active' })) {
       const phone = d.phone ? String(d.phone).replace(/[^\d]/g, '').replace(/^1(\d{10})$/, '$1') : null;
       const existing = await one(`SELECT id FROM drivers WHERE deleted_at IS NULL AND (samsara_driver_id = $1 OR ($2::text IS NOT NULL AND phone = $2) OR lower(name) = lower($3)) ORDER BY (samsara_driver_id = $1) DESC NULLS LAST LIMIT 1`, [String(d.id), phone, d.name]);
@@ -140,8 +158,8 @@ async function vehicleMap() {
 }
 
 export async function syncStatsFeed() {
-  const odo = await run('stats_odometer', async () => {
-    const st = await syncState('stats_odometer');
+  const odo = await run(R('stats_odometer'), async () => {
+    const st = await syncState(R('stats_odometer'));
     const map = await vehicleMap();
     let cursor = (st.cursor || undefined) as string | undefined;
     const touched = new Set<string>();
@@ -166,8 +184,8 @@ export async function syncStatsFeed() {
     return cursor;
   });
 
-  const status = await run('stats_status', async () => {
-    const st = await syncState('stats_status');
+  const status = await run(R('stats_status'), async () => {
+    const st = await syncState(R('stats_status'));
     const map = await vehicleMap();
     const s = await getSettings();
     let cursor = (st.cursor || undefined) as string | undefined;
@@ -227,8 +245,8 @@ async function idsFor(vehicleId?: string, driverId?: string) {
 const HIGH_SAFETY = /collision|crash|near|distract|drowsy|mobile|phone|seat ?belt|rolling ?stop|red ?light|forward ?collision/i;
 
 export async function syncSafetyEvents() {
-  return run('safety_events', async () => {
-    const st = await syncState('safety_events');
+  return run(R('safety_events'), async () => {
+    const st = await syncState(R('safety_events'));
     // look back from the last successful window (minus 1h overlap; dedupe protects us), max 3 days
     const start = new Date(Math.max(st.cursor ? Date.parse(st.cursor) - 3600_000 : Date.now() - 86400_000, Date.now() - 3 * 86400_000));
     const end = new Date(Date.now() - 5 * 60_000); // Samsara recommends a short delay so event media is ready
@@ -245,8 +263,8 @@ export async function syncSafetyEvents() {
 }
 
 export async function syncDvirDefects() {
-  return run('dvir_defects', async () => {
-    const st = await syncState('dvir_defects');
+  return run(R('dvir_defects'), async () => {
+    const st = await syncState(R('dvir_defects'));
     const start = new Date(Math.max(st.cursor ? Date.parse(st.cursor) - 3600_000 : Date.now() - 7 * 86400_000, Date.now() - 29 * 86400_000));
     const end = new Date();
     for await (const d of paged('/fleet/defects/history', { startTime: start.toISOString(), endTime: end.toISOString(), limit: '200' })) {
@@ -265,8 +283,8 @@ export async function syncDvirDefects() {
 }
 
 export async function syncHosViolations() {
-  return run('hos_violations', async () => {
-    const st = await syncState('hos_violations');
+  return run(R('hos_violations'), async () => {
+    const st = await syncState(R('hos_violations'));
     const start = new Date(Math.max(st.cursor ? Date.parse(st.cursor) - 3600_000 : Date.now() - 86400_000, Date.now() - 7 * 86400_000));
     const end = new Date();
     const res = await sget('/fleet/hos/violations', { startTime: start.toISOString(), endTime: end.toISOString() });
@@ -282,15 +300,23 @@ export async function syncHosViolations() {
   });
 }
 
-export async function runFullSync(kind: 'all' | 'fast' = 'all') {
-  if (!samsaraEnabled()) return [{ resource: 'samsara', ok: false, error: 'SAMSARA_API_TOKEN not set' }];
+async function runFullSyncOne(kind: 'all' | 'fast' = 'all') {
   const s = await getSettings();
   const out: any[] = [];
+  // A newly connected account: load its trucks right away instead of waiting for the 6-hour full sync.
+  if (kind === 'fast' && !(await syncState(R('vehicles'))).last_success_at) out.push(await syncVehicles());
   if (kind === 'all') out.push(await syncVehicles(), await syncTrailers(), await syncDrivers());
   out.push(...(await syncStatsFeed()));
   if (s.samsara_import_types.includes('safety')) out.push(await syncSafetyEvents());
   if (s.samsara_import_types.includes('dvir')) out.push(await syncDvirDefects());
   if (s.samsara_import_types.includes('hos')) out.push(await syncHosViolations());
+  return out;
+}
+
+export async function runFullSync(kind: 'all' | 'fast' = 'all') {
+  if (!samsaraEnabled()) return [{ resource: 'samsara', ok: false, error: 'SAMSARA_API_TOKEN not set' }];
+  const out: any[] = [];
+  for (const org of samsaraOrgs()) out.push(...(await orgCtx.run(org, () => runFullSyncOne(kind))));
   return out;
 }
 
