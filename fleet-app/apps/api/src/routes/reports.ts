@@ -103,8 +103,9 @@ export function registerReports(r: Router) {
   r.get('/api/fleet-overview', perm('board.view'), async () => {
     const s = await getSettings();
     const rows = await q(`SELECT e.id, e.unit_number, e.type, e.status, e.vin, e.year, e.make, e.model,
+        e.company, e.unit_category, e.prepass_id, e.eld_provider, COALESCE(e.eld_serial, e.samsara_gateway_serial) AS eld_serial,
         e.current_odometer, e.odometer_updated_at, e.fuel_pct, e.last_location, e.last_lat, e.last_lng, e.location_updated_at,
-        (e.samsara_vehicle_id IS NOT NULL) AS in_samsara,
+        (e.samsara_vehicle_id IS NOT NULL) AS in_samsara, e.motive_vehicle_id,
         ot.out_at, d.name AS driver_name, d.phone AS driver_phone, tr.unit_number AS trailer_number,
         EXTRACT(EPOCH FROM (now() - ot.out_at))/3600 AS hours_out,
         lc.type AS last_check_type, lc.occurred_at AS last_check_at, lcd.name AS last_check_driver, lc.odometer AS last_check_odometer,

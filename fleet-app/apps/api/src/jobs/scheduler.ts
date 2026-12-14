@@ -3,11 +3,12 @@ import { config } from '../lib/config.js';
 import { one, pool, q } from '../lib/db.js';
 import { notifyRoles, sendEmail, usersWithRoles } from '../lib/notify.js';
 import { demoTick, runFullSync, samsaraEnabled } from '../integrations/samsara.js';
+import { motiveEnabled, runMotiveSync } from '../integrations/motive.js';
 import { recalcPm } from '../services/pm.js';
 import { dailyOilSummary, pollUpdates, telegramEnabled } from '../integrations/telegram.js';
 import { getSettings } from '../services/settings.js';
 
-const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106, telegram_poll: 9107, telegram_daily: 9108 };
+const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106, telegram_poll: 9107, telegram_daily: 9108, motive_fast: 9109, motive_full: 9110 };
 
 async function withLock(name: string, fn: () => Promise<void>) {
   const client = await pool.connect();
@@ -137,5 +138,10 @@ export function startScheduler() {
       await q(`INSERT INTO job_runs (name, last_finished_at) VALUES ('telegram_daily_sent', now()) ON CONFLICT (name) DO UPDATE SET last_finished_at = now()`);
     }, 40_000);
   }
+  if (motiveEnabled()) {
+    every(config.motive.pollSeconds * 1000, 'motive_fast', async () => { await runMotiveSync('fast'); }, 15_000);
+    every(6 * 3600_000, 'motive_full', async () => { await runMotiveSync('all'); }, 25_000);
+  }
+  console.log(`[jobs] motive: ${motiveEnabled() ? 'live' : 'off'}`);
   console.log(`[jobs] scheduler started (samsara: ${samsaraEnabled() ? 'live' : config.samsara.demoMode ? 'demo' : 'off'})`);
 }

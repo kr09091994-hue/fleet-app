@@ -41,6 +41,12 @@ export const config = {
     demoMode: bool(env.SAMSARA_DEMO_MODE, false), // generate fake alerts/stats when no token (for demos)
   },
 
+  motive: {
+    apiKey: env.MOTIVE_API_KEY || '',
+    baseUrl: env.MOTIVE_BASE_URL || 'https://api.gomotive.com',
+    pollSeconds: Number(env.MOTIVE_POLL_SECONDS || 300),
+  },
+
   telegram: {
     botToken: env.TELEGRAM_BOT_TOKEN || '',
   },

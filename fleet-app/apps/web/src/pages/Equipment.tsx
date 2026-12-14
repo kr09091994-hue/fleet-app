@@ -1,4 +1,7 @@
 import { SendToShopModal, ShopVisitPanel } from './Shop';
+import { noEld } from '../components/FleetOverview';
+
+export const CAT_TEXT: Record<string, string> = { company: 'Company unit (company driver)', investor: 'Investor unit (company driver)', owner_operator: 'Owner-operator', lease: 'Lease' };
 import React, { useEffect, useState } from 'react';
 import { LuMapPin, LuPencil, LuPlus, LuPrinter, LuTriangleAlert, LuWrench } from 'react-icons/lu';
 import { patch, post } from '../lib/api';
@@ -31,7 +34,8 @@ export function EquipmentList() {
           </div>
         </div>
         <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
-          <Table rows={data!} onRow={(r: any) => navigate(`/equipment/${r.id}`)} empty="No units found." cols={[
+          <Table rows={data!} onRow={(r: any) => navigate(`/equipment/${r.id}`)} empty="No units found."
+            rowClass={(r: any) => (noEld(r) ? 'bg-red-50! border-l-4 border-l-red-600' : '')} cols={[
             { key: 'unit_number', header: 'Unit', mobile: 'title', render: (r: any) => <span className="font-semibold text-slate-900">{r.unit_number}</span> },
             { key: 'type', header: 'Type', render: (r: any) => label(r.type) },
             { key: 'mm', header: 'Year / Make / Model', render: (r: any) => [r.year, r.make, r.model].filter(Boolean).join(' ') || '—', mobile: false },
@@ -59,7 +63,8 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
   const save = async () => {
     setBusy(true); setErr(null);
     const body: any = { unit_number: f.unit_number, type: f.type, trailer_subtype: f.trailer_subtype, year: f.year, make: f.make, model: f.model, vin: f.vin, plate: f.plate, plate_state: f.plate_state,
-      ownership: f.ownership, oil_type: f.oil_type || null, terminal_id: f.terminal_id || null, in_service_date: f.in_service_date || null, current_engine_hours: f.current_engine_hours, samsara_vehicle_id: f.samsara_vehicle_id, notes: f.notes };
+      ownership: f.ownership, oil_type: f.oil_type || null, terminal_id: f.terminal_id || null, in_service_date: f.in_service_date || null, current_engine_hours: f.current_engine_hours, samsara_vehicle_id: f.samsara_vehicle_id, notes: f.notes,
+      company: f.company || null, unit_category: f.unit_category || null, prepass_id: f.prepass_id || null, eld_provider: f.eld_provider || null, eld_serial: f.eld_serial || null };
     if (isNew) body.current_odometer = f.current_odometer;
     try { onSaved(isNew ? await post('/api/equipment', body) : await patch(`/api/equipment/${initial.id}`, body)); }
     catch (e) { setErr(e); } finally { setBusy(false); }
@@ -83,6 +88,12 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
         {isNew && <Field label="Current odometer" hint="Samsara will keep it updated if connected."><Input inputMode="numeric" value={f.current_odometer || ''} onChange={set('current_odometer')} /></Field>}
         <Field label="Engine / reefer hours"><Input inputMode="decimal" value={f.current_engine_hours ?? ''} onChange={set('current_engine_hours')} /></Field>
         <Field label="Oil type" hint="Shown in oil change alerts"><Input value={f.oil_type || ''} onChange={set('oil_type')} placeholder="e.g. 10w30 Rotella T5" /></Field>
+        <Field label="Company"><Input list="companies" value={f.company || ''} onChange={set('company')} placeholder="Atlantic Union / Atlantic Union Express" />
+          <datalist id="companies"><option value="Atlantic Union" /><option value="Atlantic Union Express" /></datalist></Field>
+        <Field label="Category"><Select value={f.unit_category || ''} onChange={set('unit_category')}><option value="">—</option>{Object.entries(CAT_TEXT).map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select></Field>
+        <Field label="PrePass / transponder #"><Input value={f.prepass_id || ''} onChange={set('prepass_id')} placeholder="e.g. 777849316 or Own PrePass" /></Field>
+        <Field label="ELD / camera system"><Select value={f.eld_provider || ''} onChange={set('eld_provider')}><option value="">—</option>{['Samsara', 'Samsara EX', 'Motive', 'Other', 'None'].map((o) => <option key={o} value={o}>{o}</option>)}</Select></Field>
+        <Field label="Device serial #"><Input value={f.eld_serial || ''} onChange={set('eld_serial')} className="uppercase font-mono" placeholder="e.g. G9VC-BM5-E8K" /></Field>
         <Field label="Samsara vehicle ID" hint="Filled automatically by Samsara sync."><Input value={f.samsara_vehicle_id || ''} onChange={set('samsara_vehicle_id')} /></Field>
         <Field label="Notes" className="sm:col-span-2"><Textarea value={f.notes || ''} onChange={set('notes')} /></Field>
       </div>
@@ -140,6 +151,16 @@ export function EquipmentDetail({ id }: { id: string }) {
                   ['Samsara', e.samsara_vehicle_id || e.samsara_asset_id ? <Badge tone="green">Linked</Badge> : <Badge>Not linked</Badge>],
                   ['Last location', e.last_location ? <span className="inline-flex items-center gap-1"><LuMapPin />{e.last_location} <span className="text-xs text-slate-500">({ago(e.location_updated_at)})</span></span> : '—']]} />
                 {e.notes && <p className="mt-3 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm text-slate-700">{e.notes}</p>}
+              </Card>
+              <Card title="Company, PrePass & ELD device">
+                <KV items={[['Company', e.company || '—'], ['Category', e.unit_category ? <Badge tone={e.unit_category === 'company' ? 'blue' : e.unit_category === 'investor' ? 'purple' : 'gray'}>{CAT_TEXT[e.unit_category] ?? e.unit_category}</Badge> : '—'],
+                  ['PrePass / transponder', e.prepass_id ? <span className="font-mono">{e.prepass_id}</span> : '—'],
+                  ['ELD / camera system', !noEld(e) ? <Badge tone={/motive/i.test(e.eld_provider) ? 'blue' : 'gray'}>{e.eld_provider}</Badge> : <Badge tone="red">No ELD device</Badge>],
+                  ['Device serial #', e.eld_serial ? <span className="font-mono">{e.eld_serial}</span> : <span className="font-semibold text-red-700">Missing</span>],
+                  ['Samsara gateway (from Samsara)', e.samsara_gateway_serial ? <span className="font-mono">{e.samsara_gateway_serial}{e.samsara_gateway_model ? ` · ${e.samsara_gateway_model}` : ''}</span> : '—'],
+                  ['Motive', e.motive_vehicle_id ? <Badge tone="green">Linked</Badge> : '—']]} />
+                {e.eld_serial && e.samsara_gateway_serial && e.eld_serial.toUpperCase() !== e.samsara_gateway_serial.toUpperCase() && (
+                  <p className="mt-3 rounded-lg bg-amber-50 p-2 text-sm text-amber-800">⚠️ The serial on file ({e.eld_serial}) is different from the gateway Samsara reports ({e.samsara_gateway_serial}). Check which device is in this truck.</p>)}
               </Card>
               <Card title="Shop & downtime history" pad={false}>
                 <Table rows={downtime} empty="No downtime recorded." cols={[{ key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} />, mobile: 'title' }, { key: 'started_at', header: 'From', render: (r: any) => dateTime(r.started_at) },

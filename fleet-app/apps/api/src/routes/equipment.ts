@@ -23,6 +23,11 @@ const eqSchema = z.object({
   current_engine_hours: zOptNum,
   samsara_vehicle_id: zOptStr,
   oil_type: zOptStr,
+  company: zOptStr,
+  unit_category: z.enum(['company', 'investor', 'owner_operator', 'lease']).optional().nullable(),
+  prepass_id: zOptStr,
+  eld_provider: zOptStr,
+  eld_serial: zOptStr.transform((v) => (v ? v.toUpperCase() : v)),
   notes: zOptStr,
 });
 
@@ -61,7 +66,8 @@ export function registerEquipment(r: Router) {
     if (type) { p.push(type.split(',')); where.push(`e.type = ANY($${p.length}::text[])`); }
     if (status) { p.push(status.split(',')); where.push(`e.status = ANY($${p.length}::text[])`); }
     if (terminal_id) { p.push(terminal_id); where.push(`e.terminal_id = $${p.length}`); }
-    if (search) { p.push(`%${search}%`); where.push(`(e.unit_number ILIKE $${p.length} OR e.vin ILIKE $${p.length} OR e.plate ILIKE $${p.length} OR e.make ILIKE $${p.length})`); }
+    if (search) { p.push(`%${search}%`); where.push(`(e.unit_number ILIKE $${p.length} OR e.vin ILIKE $${p.length} OR e.plate ILIKE $${p.length} OR e.make ILIKE $${p.length}
+      OR e.prepass_id ILIKE $${p.length} OR e.eld_serial ILIKE $${p.length} OR e.samsara_gateway_serial ILIKE $${p.length} OR e.company ILIKE $${p.length})`); }
     return q(`${EQ_LIST} WHERE ${where.join(' AND ')} ORDER BY e.unit_number`, p);
   });
 

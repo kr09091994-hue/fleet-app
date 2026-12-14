@@ -42,7 +42,7 @@ async function* paged(path: string, params: Record<string, string | undefined> =
 async function syncState(resource: string) {
   return (await one(`SELECT * FROM samsara_sync_state WHERE resource = $1`, [resource])) ?? { resource, cursor: null };
 }
-async function saveState(resource: string, ok: boolean, cursor?: string | null, err?: string) {
+export async function saveState(resource: string, ok: boolean, cursor?: string | null, err?: string) {
   await q(`INSERT INTO samsara_sync_state (resource, cursor, last_success_at, last_error, last_error_at, consecutive_failures)
            VALUES ($1, $2, CASE WHEN $3 THEN now() END, $4, CASE WHEN $3 THEN NULL ELSE now() END, CASE WHEN $3 THEN 0 ELSE 1 END)
            ON CONFLICT (resource) DO UPDATE SET
@@ -85,10 +85,11 @@ export async function syncVehicles() {
       const existing = await one(`SELECT id FROM equipment WHERE deleted_at IS NULL AND (samsara_vehicle_id = $1 OR ($2::text IS NOT NULL AND upper(vin) = $2) OR lower(unit_number) = lower($3)) ORDER BY (samsara_vehicle_id = $1) DESC NULLS LAST LIMIT 1`, [String(v.id), vin, unit]);
       if (existing) {
         await q(`UPDATE equipment SET samsara_vehicle_id = $2, vin = COALESCE(vin, $3), make = COALESCE(make, $4), model = COALESCE(model, $5), year = COALESCE(year, $6),
-                 plate = COALESCE(plate, $7), updated_at = now() WHERE id = $1`, [existing.id, String(v.id), vin, v.make ?? null, v.model ?? null, v.year ? Number(v.year) : null, v.licensePlate ?? null]);
+                 plate = COALESCE(plate, $7), samsara_gateway_serial = COALESCE($8, samsara_gateway_serial), samsara_gateway_model = COALESCE($9, samsara_gateway_model), updated_at = now() WHERE id = $1`,
+          [existing.id, String(v.id), vin, v.make ?? null, v.model ?? null, v.year ? Number(v.year) : null, v.licensePlate ?? null, v.gateway?.serial ? String(v.gateway.serial).toUpperCase() : null, v.gateway?.model ?? null]);
       } else if (addNew) {
-        await q(`INSERT INTO equipment (unit_number, type, vin, make, model, year, plate, samsara_vehicle_id, notes) VALUES ($1,'tractor',$2,$3,$4,$5,$6,$7,'Imported from Samsara')`,
-          [unit, vin, v.make ?? null, v.model ?? null, v.year ? Number(v.year) : null, v.licensePlate ?? null, String(v.id)]);
+        await q(`INSERT INTO equipment (unit_number, type, vin, make, model, year, plate, samsara_vehicle_id, samsara_gateway_serial, samsara_gateway_model, notes) VALUES ($1,'tractor',$2,$3,$4,$5,$6,$7,$8,$9,'Imported from Samsara')`,
+          [unit, vin, v.make ?? null, v.model ?? null, v.year ? Number(v.year) : null, v.licensePlate ?? null, String(v.id), v.gateway?.serial ? String(v.gateway.serial).toUpperCase() : null, v.gateway?.model ?? null]);
       }
     }
   });
