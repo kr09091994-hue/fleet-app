@@ -77,11 +77,13 @@ export function unitMessage(r: any, headline?: string) {
 
 export function summaryMessage(rows: any[], all = false) {
   const due = rows.filter((r) => r.miles_left !== null && r.miles_left <= r.due_soon_miles);
-  const noData = rows.filter((r) => r.miles_left === null);
+  const noData = rows.filter((r) => r.miles_left === null && r.last_done_at); // has oil change history, waiting for mileage
+  const noHistory = rows.filter((r) => !r.last_done_at).length;
   const list = all ? rows.filter((r) => r.miles_left !== null) : due;
   const lines = list.map((r) => `${r.miles_left < 0 ? '🔴' : r.miles_left <= r.due_soon_miles ? '🟡' : '🟢'} <b>${esc(r.unit_number)}</b> — ${r.miles_left < 0 ? `OVERDUE ${mi(-r.miles_left)} mi` : `${mi(r.miles_left)} mi left`} (now ${mi(r.current_odometer)}, due ${mi(r.next_due_odometer)})`);
   const head = all ? `🛢 <b>Oil change status — all trucks</b>` : due.length ? `🛢 <b>Oil changes due (within 3,000 mi or overdue): ${due.length}</b>` : `✅ No oil changes due right now.`;
-  const tail = noData.length ? `\n\n⚪ No mileage/last oil change yet: ${noData.map((r) => esc(r.unit_number)).join(', ')}` : '';
+  const tail = (noData.length ? `\n\n⚪ Waiting for mileage: ${noData.map((r) => esc(r.unit_number)).join(', ')}` : '')
+    + (noHistory ? `\n⚪ ${noHistory} truck(s) have no oil change history yet (add it in the app: PM & Inspections → Set last done).` : '');
   return [head, ...lines].join('\n') + tail;
 }
 
@@ -168,6 +170,7 @@ export async function handleUpdate(u: any) {
 
 /** Long-poll style: fetch new messages since the stored offset. */
 const lastLinkedReply = new Map<number, number>();
+
 const handledUpdates = new Set<string>();
 let lastOffset = 0;
 

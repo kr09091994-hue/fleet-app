@@ -15,7 +15,7 @@ export const samsaraEnabled = () => !!config.samsara.apiToken;
 // ── HTTP client with pagination + 429 back-off ──
 async function sget(path: string, params: Record<string, string | undefined> = {}): Promise<any> {
   const url = new URL(path, config.samsara.baseUrl);
-  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') url.searchParams.set(k, v);
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, v);
   for (let attempt = 0; attempt < 5; attempt++) {
     const r = await fetch(url, { headers: { Authorization: `Bearer ${config.samsara.apiToken}`, Accept: 'application/json' } });
     if (r.status === 429 || r.status >= 500) {
@@ -62,7 +62,15 @@ async function saveState(resource: string, ok: boolean, cursor?: string | null, 
 
 async function run(resource: string, fn: () => Promise<string | null | void>) {
   try { const cursor = await fn(); await saveState(resource, true, cursor || null); return { resource, ok: true }; }
-  catch (e) { console.error(`[samsara] ${resource}`, (e as Error).message); await saveState(resource, false, null, (e as Error).message); return { resource, ok: false, error: (e as Error).message }; }
+  catch (e) {
+    const msg = (e as Error).message;
+    if (/ 403 /.test(msg) && /license/i.test(msg)) { // feature not included in this Samsara plan: skip quietly
+      await saveState(resource, true, null);
+      await q(`UPDATE samsara_sync_state SET last_error = 'Not included in your Samsara plan (skipped)' WHERE resource = $1`, [resource]);
+      return { resource, ok: true, skipped: true };
+    }
+    console.error(`[samsara] ${resource}`, msg); await saveState(resource, false, null, msg); return { resource, ok: false, error: msg };
+  }
 }
 
 const audCtx = { user: null, ip: 'samsara' };
@@ -70,6 +78,7 @@ const audCtx = { user: null, ip: 'samsara' };
 // ── Vehicles / trailers / drivers ──
 export async function syncVehicles() {
   return run('vehicles', async () => {
+    const addNew = (await getSettings()).samsara_add_new_units;
     for await (const v of paged('/fleet/vehicles', { limit: '512' })) {
       const unit = String(v.name ?? v.id).trim();
       const vin = v.vin ? String(v.vin).toUpperCase() : null;
@@ -77,7 +86,7 @@ export async function syncVehicles() {
       if (existing) {
         await q(`UPDATE equipment SET samsara_vehicle_id = $2, vin = COALESCE(vin, $3), make = COALESCE(make, $4), model = COALESCE(model, $5), year = COALESCE(year, $6),
                  plate = COALESCE(plate, $7), updated_at = now() WHERE id = $1`, [existing.id, String(v.id), vin, v.make ?? null, v.model ?? null, v.year ? Number(v.year) : null, v.licensePlate ?? null]);
-      } else {
+      } else if (addNew) {
         await q(`INSERT INTO equipment (unit_number, type, vin, make, model, year, plate, samsara_vehicle_id, notes) VALUES ($1,'tractor',$2,$3,$4,$5,$6,$7,'Imported from Samsara')`,
           [unit, vin, v.make ?? null, v.model ?? null, v.year ? Number(v.year) : null, v.licensePlate ?? null, String(v.id)]);
       }
@@ -87,11 +96,12 @@ export async function syncVehicles() {
 
 export async function syncTrailers() {
   return run('trailers', async () => {
+    const addNew = (await getSettings()).samsara_add_new_units;
     for await (const t of paged('/fleet/trailers', { limit: '512' })) {
       const unit = String(t.name ?? t.id).trim();
       const existing = await one(`SELECT id FROM equipment WHERE deleted_at IS NULL AND (samsara_asset_id = $1 OR lower(unit_number) = lower($2)) LIMIT 1`, [String(t.id), unit]);
       if (existing) await q(`UPDATE equipment SET samsara_asset_id = $2, updated_at = now() WHERE id = $1`, [existing.id, String(t.id)]);
-      else await q(`INSERT INTO equipment (unit_number, type, samsara_asset_id, plate, notes) VALUES ($1,'trailer',$2,$3,'Imported from Samsara')`, [unit, String(t.id), t.licensePlate ?? null]);
+      else if (addNew) await q(`INSERT INTO equipment (unit_number, type, samsara_asset_id, plate, notes) VALUES ($1,'trailer',$2,$3,'Imported from Samsara')`, [unit, String(t.id), t.licensePlate ?? null]);
     }
   });
 }
@@ -114,6 +124,15 @@ export async function syncDrivers() {
 // ── Vehicle stats feed: odometer, engine hours, fuel, GPS, fault codes ──
 const lastVal = (arr: any) => (Array.isArray(arr) && arr.length ? arr[arr.length - 1] : null);
 
+/** Stats feed page; if Samsara rejects an old/invalid cursor, start a fresh feed. */
+async function feedPage(types: string, cursor: string | undefined) {
+  try { return await sget('/fleet/vehicles/stats/feed', { types, after: cursor || undefined }); }
+  catch (e) {
+    if (cursor && /pagination cursor/i.test((e as Error).message)) return sget('/fleet/vehicles/stats/feed', { types });
+    throw e;
+  }
+}
+
 async function vehicleMap() {
   const rows = await q(`SELECT id, samsara_vehicle_id, unit_number FROM equipment WHERE samsara_vehicle_id IS NOT NULL AND deleted_at IS NULL`);
   return new Map(rows.map((r) => [r.samsara_vehicle_id, r]));
@@ -123,10 +142,10 @@ export async function syncStatsFeed() {
   const odo = await run('stats_odometer', async () => {
     const st = await syncState('stats_odometer');
     const map = await vehicleMap();
-    let cursor = st.cursor as string | undefined;
+    let cursor = (st.cursor || undefined) as string | undefined;
     const touched = new Set<string>();
     for (let page = 0; page < 50; page++) {
-      const res = await sget('/fleet/vehicles/stats/feed', { types: 'obdOdometerMeters,gpsOdometerMeters,obdEngineSeconds', after: cursor });
+      const res = await feedPage('obdOdometerMeters,gpsOdometerMeters,obdEngineSeconds', cursor);
       for (const v of res.data ?? []) {
         const eq = map.get(String(v.id)); if (!eq) continue;
         const obd = lastVal(v.obdOdometerMeters), gps = lastVal(v.gpsOdometerMeters), eng = lastVal(v.obdEngineSeconds);
@@ -150,9 +169,9 @@ export async function syncStatsFeed() {
     const st = await syncState('stats_status');
     const map = await vehicleMap();
     const s = await getSettings();
-    let cursor = st.cursor as string | undefined;
+    let cursor = (st.cursor || undefined) as string | undefined;
     for (let page = 0; page < 50; page++) {
-      const res = await sget('/fleet/vehicles/stats/feed', { types: 'fuelPercents,gps,faultCodes', after: cursor });
+      const res = await feedPage('fuelPercents,gps,faultCodes', cursor);
       for (const v of res.data ?? []) {
         const eq = map.get(String(v.id)); if (!eq) continue;
         const fuel = lastVal(v.fuelPercents), gps = lastVal(v.gps);
@@ -212,7 +231,7 @@ export async function syncSafetyEvents() {
     // look back from the last successful window (minus 1h overlap; dedupe protects us), max 3 days
     const start = new Date(Math.max(st.cursor ? Date.parse(st.cursor) - 3600_000 : Date.now() - 86400_000, Date.now() - 3 * 86400_000));
     const end = new Date(Date.now() - 5 * 60_000); // Samsara recommends a short delay so event media is ready
-    for await (const ev of paged('/fleet/safety-events', { startTime: start.toISOString(), endTime: end.toISOString(), limit: '512' })) {
+    for await (const ev of paged('/fleet/safety-events', { startTime: start.toISOString(), endTime: end.toISOString(), limit: '200' })) {
       const ids = await idsFor(ev.vehicle?.id, ev.driver?.id);
       const labels = (ev.behaviorLabels ?? []).map((l: any) => l.name ?? l.label).filter(Boolean);
       const type = labels[0] ?? 'Safety event';

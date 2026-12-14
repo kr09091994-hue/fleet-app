@@ -38,6 +38,7 @@ const driverSchema = z.object({
 const EQ_LIST = `
   SELECT e.*, t.name AS terminal_name,
     ot.out_at, d.name AS current_driver, d.id AS current_driver_id,
+    hk.unit_number AS hooked_to_unit, hk.id AS hooked_to_id,
     (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS open_defects,
     (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.severity = 'critical' AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS critical_defects,
     (SELECT count(*)::int FROM work_orders w WHERE w.equipment_id = e.id AND w.status IN ('open','in_progress','waiting_parts') AND w.deleted_at IS NULL) AS open_work_orders,
@@ -46,8 +47,9 @@ const EQ_LIST = `
     (SELECT min(expires_at) FROM documents doc WHERE doc.owner_type = 'equipment' AND doc.owner_id = e.id AND doc.deleted_at IS NULL) AS next_doc_expiry
   FROM equipment e
   LEFT JOIN terminals t ON t.id = e.terminal_id
-  LEFT JOIN open_trips ot ON ot.equipment_id = e.id
-  LEFT JOIN drivers d ON d.id = ot.driver_id`;
+  LEFT JOIN open_trips ot ON ot.equipment_id = e.id OR ot.trailer_id = e.id
+  LEFT JOIN drivers d ON d.id = ot.driver_id
+  LEFT JOIN equipment hk ON hk.id = ot.equipment_id AND ot.trailer_id = e.id`;
 
 export function registerEquipment(r: Router) {
   // ── Equipment ──

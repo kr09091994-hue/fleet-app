@@ -16,6 +16,8 @@ const checkSchema = z.object({
   type: z.enum(['out', 'in']),
   equipment_id: z.string().uuid(),
   trailer_id: z.string().uuid().optional().nullable(),
+  trailer_mode: z.enum(['trailer', 'bobtail']).optional(),
+  trailer_number: z.string().trim().max(40).optional().nullable(),
   driver_id: z.string().uuid().optional().nullable(),
   odometer: zOptInt,
   odometer_source: z.enum(['samsara', 'driver', 'samsara_corrected']).optional(),
@@ -51,8 +53,8 @@ export function registerOperations(r: Router) {
   r.get('/api/checkin/blockers/:equipmentId', perm('checkin.submit'), async (ctx) => {
     const u = requireUser(ctx);
     const driverId = ctx.query.driver_id || u.driverId;
-    const eq = await one(`SELECT e.id, e.unit_number, e.type, e.status, e.current_odometer, e.odometer_updated_at, e.fuel_pct, e.def_pct, e.samsara_vehicle_id, ot.driver_id AS out_driver_id, ot.trailer_id AS out_trailer_id
-      FROM equipment e LEFT JOIN open_trips ot ON ot.equipment_id = e.id WHERE e.id = $1 AND e.deleted_at IS NULL`, [ctx.params.equipmentId]);
+    const eq = await one(`SELECT e.id, e.unit_number, e.type, e.status, e.current_odometer, e.odometer_updated_at, e.fuel_pct, e.def_pct, e.samsara_vehicle_id, ot.driver_id AS out_driver_id, ot.trailer_id AS out_trailer_id, otr.unit_number AS out_trailer_number
+      FROM equipment e LEFT JOIN open_trips ot ON ot.equipment_id = e.id LEFT JOIN equipment otr ON otr.id = ot.trailer_id WHERE e.id = $1 AND e.deleted_at IS NULL`, [ctx.params.equipmentId]);
     if (!eq) throw notFound();
     const s = await getSettings();
     return { equipment: eq, blockers: eq.out_driver_id ? [] : await checkoutBlockers(pool, eq.id, driverId), checkedOut: !!eq.out_driver_id, pretripItems: s.pretrip_items };
