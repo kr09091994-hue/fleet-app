@@ -35,6 +35,7 @@ export const config = {
 
   samsara: {
     apiToken: env.SAMSARA_API_TOKEN || '',
+    apiTokenEx: env.SAMSARA_API_TOKEN_EX || '', // optional second Samsara account
     baseUrl: env.SAMSARA_BASE_URL || 'https://api.samsara.com',
     webhookSecret: env.SAMSARA_WEBHOOK_SECRET || '', // base64 secret from Samsara webhook settings
     pollSeconds: Number(env.SAMSARA_POLL_SECONDS || 120),
