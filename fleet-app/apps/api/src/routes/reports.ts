@@ -181,7 +181,7 @@ export function registerReports(r: Router) {
           WHERE dp.equipment_id = e.id AND dp.ended_at IS NULL ORDER BY dp.started_at DESC LIMIT 1) sv ON true
       LEFT JOIN LATERAL (SELECT p.status, p.next_due_odometer FROM equipment_pm_status p JOIN pm_schedules ps ON ps.id = p.pm_schedule_id
           WHERE p.equipment_id = e.id AND ps.name ILIKE 'oil%' ORDER BY p.updated_at DESC LIMIT 1) oil ON true
-      WHERE e.deleted_at IS NULL AND ${where}
+      WHERE e.deleted_at IS NULL AND $2::text IS NOT NULL AND ${where}
       ORDER BY (upper(regexp_replace(COALESCE(${exactCol}, ''), '[^A-Za-z0-9]', '', 'g')) = upper($1)) DESC,
                (regexp_replace(COALESCE(${exactCol}, ''), '[^A-Za-z0-9]', '', 'g') ILIKE $1 || '%') DESC,
                e.status IN ('sold','inactive'), length(e.unit_number), e.unit_number
