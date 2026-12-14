@@ -6,6 +6,7 @@ import { Router, badRequest, notFound } from '../lib/http.js';
 import { recordOdometer, setEquipmentStatus } from '../services/equipment.js';
 import { recalcPm } from '../services/pm.js';
 import { normPhone } from './auth.js';
+import { applyShopFields, shopFields } from './shop.js';
 
 const EQ_TYPES = ['tractor', 'straight_truck', 'trailer', 'reefer', 'other'] as const;
 
@@ -78,7 +79,8 @@ export function registerEquipment(r: Router) {
       q(`SELECT e.*, d.name AS driver_name FROM samsara_events e LEFT JOIN drivers d ON d.id = e.driver_id WHERE e.equipment_id = $1 ORDER BY e.occurred_at DESC LIMIT 50`, [id]),
       q(`SELECT i.id, i.performed_at, i.status, i.result, i.odometer, s.name AS pm_name, u.name AS inspector_name FROM inspections i LEFT JOIN pm_schedules s ON s.id = i.pm_schedule_id JOIN users u ON u.id = i.inspector_id WHERE i.equipment_id = $1 AND i.deleted_at IS NULL ORDER BY i.performed_at DESC LIMIT 100`, [id]),
       costs ? q(`SELECT i.id, i.invoice_number, i.invoice_date, i.total_cents, i.status, v.name AS vendor_name FROM invoices i JOIN vendors v ON v.id = i.vendor_id WHERE i.equipment_id = $1 AND i.deleted_at IS NULL ORDER BY i.invoice_date DESC`, [id]) : Promise.resolve([]),
-      q(`SELECT * FROM downtime_periods WHERE equipment_id = $1 ORDER BY started_at DESC LIMIT 50`, [id]),
+      q(`SELECT dp.*, COALESCE(dp.shop_name, v.name) AS where_name, COALESCE(dp.shop_address, v.address) AS where_address, COALESCE(dp.shop_phone, v.phone) AS where_phone
+         FROM downtime_periods dp LEFT JOIN vendors v ON v.id = dp.vendor_id WHERE dp.equipment_id = $1 ORDER BY dp.started_at DESC LIMIT 50`, [id]),
       q(`SELECT reading, source, recorded_at FROM odometer_readings WHERE equipment_id = $1 ORDER BY recorded_at DESC LIMIT 20`, [id]),
     ]);
     let cost = null;
@@ -116,7 +118,7 @@ export function registerEquipment(r: Router) {
   });
 
   r.post('/api/equipment/:id/status', perm('equipment.edit'), async (ctx) => {
-    const b = z.object({ status: z.enum(['active', 'in_shop', 'oos', 'inactive', 'sold']), reason: z.string().trim().min(3, 'Give a reason') }).parse(ctx.body);
+    const b = z.object({ status: z.enum(['active', 'in_shop', 'oos', 'inactive', 'sold']), reason: z.string().trim().min(3, 'Give a reason'), shop: shopFields.optional() }).parse(ctx.body);
     return tx(async (db) => {
       if (b.status === 'active') {
         const crit = await one(`SELECT count(*)::int n FROM defects WHERE equipment_id = $1 AND severity = 'critical' AND status IN ('open','assigned','in_repair') AND deleted_at IS NULL`, [ctx.params.id], db);
@@ -127,6 +129,10 @@ export function registerEquipment(r: Router) {
         if (trip) throw badRequest('This unit is checked out. Check it in first.');
       }
       const row = await setEquipmentStatus(db, ctx, ctx.params.id, b.status, b.reason);
+      if (b.shop && (b.status === 'in_shop' || b.status === 'oos')) {
+        const open = await one(`SELECT id FROM downtime_periods WHERE equipment_id = $1 AND ended_at IS NULL`, [ctx.params.id], db);
+        if (open) await applyShopFields(db, ctx, open.id, b.shop, b.reason);
+      }
       if (b.status === 'sold') await db.query(`UPDATE equipment SET out_of_service_date = current_date WHERE id = $1`, [ctx.params.id]);
       return row;
     });

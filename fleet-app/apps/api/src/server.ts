@@ -17,6 +17,7 @@ import { registerMaintenance } from './routes/maintenance.js';
 import { registerRecords } from './routes/records.js';
 import { registerReports } from './routes/reports.js';
 import { registerTelegram } from './routes/telegram.js';
+import { registerShop } from './routes/shop.js';
 import { startScheduler } from './jobs/scheduler.js';
 
 const router = new Router();
@@ -28,6 +29,7 @@ registerMaintenance(router);
 registerRecords(router);
 registerReports(router);
 registerTelegram(router);
+registerShop(router);
 router.get('/api/health', async () => { await pool.query('SELECT 1'); return { ok: true, time: new Date().toISOString() }; });
 
 const WEB_DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist');

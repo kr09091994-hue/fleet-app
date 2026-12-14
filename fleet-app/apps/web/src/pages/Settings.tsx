@@ -8,8 +8,8 @@ import { useSearchParam } from '../lib/router';
 import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, KV, Loadable, Modal, PageHeader, Segmented, Select, Spinner, StatusBadge, Table, Tabs, Textarea, useToast } from '../components/ui';
 import { VendorModal } from './Office';
 
-const ROLES = ['driver', 'yard', 'dispatcher', 'mechanic', 'manager', 'admin'];
-const ROLE_HELP: Record<string, string> = { driver: 'Check in/out, report problems', yard: 'Yard checks, check-in/out for drivers', dispatcher: 'Board, alerts, check-ins', mechanic: 'Defects, work orders, PM, invoices', manager: 'Everything + approvals, reports', admin: 'Users, settings, integrations' };
+const ROLES = ['driver', 'yard', 'fleet_assistant', 'dispatcher', 'mechanic', 'manager', 'admin'];
+const ROLE_HELP: Record<string, string> = { driver: 'Check in/out, report problems', yard: 'Yard checks, check-in/out for drivers', fleet_assistant: 'All fleet work: trucks, trailers, drivers, oil changes & PM, shop tracking, defects, work orders, invoices, documents', dispatcher: 'Board, alerts, check-ins', mechanic: 'Defects, work orders, PM, invoices', manager: 'Everything + approvals, reports', admin: 'Users, settings, integrations' };
 
 export function Settings() {
   const { can } = useAuth();
@@ -47,22 +47,69 @@ export function Settings() {
 function Users() {
   const { data, loading, error, reload } = useApi<any[]>('/api/users');
   const [edit, setEdit] = useState<any>(null);
+  const [temp, setTemp] = useState<{ name: string; email: string; password?: string; link?: string; sent?: boolean; error?: string | null } | null>(null);
   const toast = useToast();
   return (
-    <Card title="Users & roles" actions={<Button size="sm" icon={<LuPlus />} onClick={() => setEdit({ roles: ['dispatcher'], status: 'active' })}>Add user</Button>} pad={false}>
+    <Card title="Users & roles" actions={<Button size="sm" icon={<LuPlus />} onClick={() => setEdit({ roles: ['fleet_assistant'], status: 'active' })}>Add user</Button>} pad={false}>
       <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
         <Table rows={data!} onRow={setEdit} cols={[
           { key: 'name', header: 'Name', mobile: 'title', render: (r: any) => <span className="font-semibold">{r.name}</span> }, { key: 'login', header: 'Login', render: (r: any) => r.email || r.phone || '—' },
           { key: 'roles', header: 'Roles', render: (r: any) => <div className="flex flex-wrap gap-1">{r.roles.map((x: string) => <Badge key={x} tone={x === 'admin' ? 'purple' : x === 'manager' ? 'blue' : 'gray'}>{label(x)}</Badge>)}</div> },
           { key: 'status', header: 'Status', render: (r: any) => <>{<StatusBadge value={r.status} />}{r.locked_until && new Date(r.locked_until) > new Date() && <Badge tone="red" className="ml-1">Locked</Badge>}</> },
-          { key: 'last_login_at', header: 'Last login', render: (r: any) => (r.last_login_at ? ago(r.last_login_at) : 'Never') }]} />
+          { key: 'last_login_at', header: 'Last login', render: (r: any) => (r.last_login_at ? ago(r.last_login_at) : r.invite_pending_since ? <Badge tone="blue">Invited {ago(r.invite_pending_since)}</Badge> : r.must_change_password ? <Badge tone="yellow">Waiting for first sign-in</Badge> : r.email && !r.has_password ? <Badge tone="yellow">Invitation expired</Badge> : 'Never') }]} />
       )}</Loadable>
-      <UserModal user={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); toast('User saved'); }} />
+      <UserModal user={edit} onClose={() => setEdit(null)} onTemp={setTemp} onSaved={() => { setEdit(null); reload(); toast('User saved'); }} />
+      <TempPasswordModal temp={temp} onClose={() => setTemp(null)} />
     </Card>
   );
 }
 
-function UserModal({ user, onClose, onSaved }: { user: any; onClose: () => void; onSaved: () => void }) {
+/** Opens the user's own email app with the invitation already written (sent from their own address). */
+function mailtoInvite(email: string, name: string, link: string) {
+  const subject = 'Your invitation to the Atlantic Union Fleet App';
+  const body = `Hi ${name.split(' ')[0]},\n\nYou've been added to the Atlantic Union Fleet App.\n\nOpen this link to choose your password and sign in:\n${link}\n\nYour sign-in email is ${email}. The link works once and expires in 7 days.\n\nThank you`;
+  return `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
+function TempPasswordModal({ temp, onClose }: { temp: { name: string; email: string; password?: string; link?: string; sent?: boolean; error?: string | null } | null; onClose: () => void }) {
+  const toast = useToast();
+  if (!temp) return null;
+  if (temp.link) {
+    const msg = `You're invited to the Atlantic Union Fleet App. Open this link to set your password and sign in (works once, 7 days):\n${temp.link}`;
+    return (
+      <Modal open onClose={onClose} title={temp.sent ? `Invitation sent to ${temp.name}` : `Invitation link for ${temp.name}`} footer={<>
+        <Button variant="secondary" onClick={async () => { try { await navigator.clipboard.writeText(msg); toast('Copied'); } catch { /* blocked */ } }}>Copy invitation</Button>
+        {!temp.sent && <Button onClick={() => { window.location.href = mailtoInvite(temp.email, temp.name, temp.link!); }}>Send from my email</Button>}
+        <Button variant={temp.sent ? 'primary' : 'secondary'} onClick={onClose}>Done</Button></>}>
+        <div className="space-y-3 text-sm">
+          {temp.sent
+            ? <p>✅ An email was sent to <b>{temp.email}</b> with a link to set their password. If it doesn't arrive (check spam), copy the invitation below and send it by text or Telegram.</p>
+            : <p>{temp.error ? <>The automatic email could not be sent ({temp.error}). </> : null}Click <b>Send from my email</b>: your email app (Gmail, Outlook, Mail) opens with the invitation already written to <b>{temp.email}</b>. Just press Send. Or copy it and send by text or Telegram.</p>}
+          <div className="break-all rounded-lg bg-slate-50 p-3 font-mono text-xs">{temp.link}</div>
+          <p className="text-slate-600">The link works once and expires in 7 days. They choose their own password; nobody else sees it. To send a new link later, open the user and click <b>Resend invitation</b>.</p>
+        </div>
+      </Modal>
+    );
+  }
+  const mine = (temp as any).mine;
+  const text = mine ? `Atlantic Union Fleet App: ${location.origin}\nEmail: ${temp.email}\nPassword: ${temp.password}`
+    : `Fleet App: ${location.origin}\nEmail: ${temp.email}\nTemporary password: ${temp.password}\nYou will choose your own password when you sign in.`;
+  return (
+    <Modal open onClose={onClose} title={mine ? `${temp.name} can sign in now` : `Temporary password for ${temp.name}`} footer={<>
+      <Button variant="secondary" onClick={async () => { try { await navigator.clipboard.writeText(text); toast('Copied'); } catch { /* clipboard blocked */ } }}>Copy sign-in message</Button>
+      <Button onClick={onClose}>Done</Button></>}>
+      <div className="space-y-3 text-sm">
+        <p>Send these to {temp.name} (text, Telegram or email).{mine ? ' They open the link and sign in with this email and password.' : <b> This password is shown only once.</b>}</p>
+        <div className="select-all rounded-lg bg-slate-50 p-3 font-mono text-sm leading-6">
+          <div>Link: {location.origin}</div><div>Email: {temp.email}</div><div>Password: <b className="text-base">{temp.password}</b></div>
+        </div>
+        <p className="text-slate-600">{mine ? <>They can change it later under My account. If they forget it, open their user here and type a new password.</> : <>When they sign in, the app asks them to choose their own password. If they forget it, open their user here and click <b>Reset password</b>.</>}</p>
+      </div>
+    </Modal>
+  );
+}
+
+function UserModal({ user, onClose, onSaved, onTemp }: { user: any; onClose: () => void; onSaved: () => void; onTemp: (t: { name: string; email: string; password?: string; link?: string; sent?: boolean; error?: string | null }) => void }) {
   const { can } = useAuth();
   const [f, setF] = useState<any>({});
   const [err, setErr] = useState<any>(null);
@@ -77,13 +124,32 @@ function UserModal({ user, onClose, onSaved }: { user: any; onClose: () => void;
   return (
     <Modal open onClose={onClose} title={isNew ? 'Add user' : `Edit ${user.name}`} footer={<>
       {!isNew && user.locked_until && <Button variant="ghost" className="mr-auto" onClick={async () => { await post(`/api/users/${user.id}/unlock`); onSaved(); }}>Unlock account</Button>}
+      {!isNew && user.email && !user.has_password && <Button variant="ghost" className="mr-auto" onClick={async () => {
+        setErr(null);
+        try { const r: any = await post(`/api/users/${user.id}/invite`); onSaved(); onTemp({ name: user.name, email: r.email, link: r.link, sent: r.sent, error: r.error }); } catch (e) { setErr(e); }
+      }}>Resend invitation</Button>}
+      {!isNew && user.email && user.has_password && <Button variant="ghost" className={user.locked_until ? '' : 'mr-auto'} onClick={async () => {
+        setErr(null);
+        try { const r: any = await post(`/api/users/${user.id}/reset-password`); onSaved(); onTemp({ name: user.name, email: user.email, password: r.temp_password }); } catch (e) { setErr(e); }
+      }}>Reset password</Button>}
       <Button variant="secondary" onClick={onClose}>Cancel</Button>
       <Button loading={busy} onClick={async () => {
         setBusy(true); setErr(null);
         const body: any = { name: f.name, email: f.email || null, phone: f.phone || null, roles: f.roles, status: f.status };
         if (f.password) body.password = f.password;
+        if (isNew && office && (f.access || 'password') === 'password') {
+          if (!f.email) { setBusy(false); setErr(new Error('Enter their email. It is their sign-in.')); return; }
+          if (!f.password || f.password.length < 10) { setBusy(false); setErr(new Error('Enter a password of at least 10 characters.')); return; }
+        }
+        if (isNew && f.email && !f.password) body.access = 'invite';
         if (f.pin) body.pin = f.pin;
-        try { isNew ? await post('/api/users', body) : await patch(`/api/users/${user.id}`, body); onSaved(); } catch (e) { setErr(e); } finally { setBusy(false); }
+        try {
+          const r: any = isNew ? await post('/api/users', body) : await patch(`/api/users/${user.id}`, body);
+          onSaved();
+          if (isNew && f.password && f.email) onTemp({ name: r.name, email: r.email, password: f.password, mine: true } as any);
+          else if (r?.temp_password) onTemp({ name: r.name, email: r.email, password: r.temp_password });
+          else if (r?.invite) onTemp({ name: r.name, email: r.invite.email, link: r.invite.link, sent: r.invite.sent, error: r.invite.error });
+        } catch (e) { setErr(e); } finally { setBusy(false); }
       }}>Save</Button></>}>
       <div className="space-y-3">
         <Field label="Full name" required error={err?.fields?.name}><Input value={f.name || ''} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
@@ -95,7 +161,16 @@ function UserModal({ user, onClose, onSaved }: { user: any; onClose: () => void;
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Email (office login)" error={err?.fields?.email}><Input type="email" value={f.email || ''} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
           <Field label="Mobile phone"><Input type="tel" value={f.phone || ''} onChange={(e) => setF({ ...f, phone: e.target.value })} /></Field>
-          {(office || f.email) && <Field label={isNew ? 'Password' : 'New password'} hint="At least 10 characters"><Input type="password" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></Field>}
+          {(office || f.email) && isNew && (
+            <Field label="How do they get access?" className="sm:col-span-2">
+              <Segmented value={f.access || 'password'} onChange={(v) => setF({ ...f, access: v })} options={[{ value: 'password', label: 'I set the password' }, { value: 'invite', label: 'Invitation link' }] as any} />
+            </Field>
+          )}
+          {(office || f.email) && (!isNew || (f.access || 'password') === 'password') && (
+            <Field label={isNew ? 'Password' : 'New password'} required={isNew} hint={isNew ? 'At least 10 characters. Send them the app link, their email and this password; they can sign in right away.' : 'Leave blank to keep their current password.'}>
+              <Input type="text" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
+            </Field>
+          )}
           {(f.roles?.includes('driver') || f.phone) && <Field label={isNew ? '6-digit PIN' : 'New PIN'} hint="Driver signs in with phone + PIN"><Input inputMode="numeric" maxLength={6} value={f.pin} onChange={(e) => setF({ ...f, pin: e.target.value.replace(/\D/g, '') })} /></Field>}
         </div>
         {!isNew && <Field label="Status"><Segmented value={f.status} onChange={(v) => setF({ ...f, status: v })} options={[{ value: 'active', label: 'Active', tone: 'green' }, { value: 'inactive', label: 'Deactivated' }] as any} /></Field>}

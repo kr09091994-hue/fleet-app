@@ -114,6 +114,8 @@ export function registerReports(r: Router) {
         lf.description AS last_fault, lf.occurred_at AS last_fault_at,
         (SELECT count(*)::int FROM samsara_events a WHERE a.equipment_id = e.id AND a.category <> 'fault' AND a.status = 'new') AS open_alerts,
         (SELECT count(*)::int FROM work_orders w WHERE w.equipment_id = e.id AND w.status NOT IN ('completed','cancelled') AND w.deleted_at IS NULL) AS open_work_orders,
+        sv.id AS shop_visit_id, sv.where_name AS shop_name, sv.shop_status, sv.expected_ready, sv.started_at AS shop_since,
+        (sv.expected_ready IS NOT NULL AND sv.expected_ready < current_date) AS shop_eta_passed,
         pm.pm_status, oil.status AS oil_status, oil.next_due_odometer AS oil_next_due,
         CASE WHEN oil.next_due_odometer IS NOT NULL AND e.current_odometer IS NOT NULL THEN oil.next_due_odometer - e.current_odometer END AS oil_miles_left
       FROM equipment e
@@ -122,6 +124,8 @@ export function registerReports(r: Router) {
       LEFT JOIN equipment tr ON tr.id = ot.trailer_id
       LEFT JOIN LATERAL (SELECT c.type, c.occurred_at, c.driver_id, c.odometer FROM check_events c WHERE c.equipment_id = e.id AND c.deleted_at IS NULL ORDER BY c.occurred_at DESC LIMIT 1) lc ON true
       LEFT JOIN drivers lcd ON lcd.id = lc.driver_id
+      LEFT JOIN LATERAL (SELECT dp.id, COALESCE(dp.shop_name, v.name) AS where_name, dp.shop_status, dp.expected_ready, dp.started_at
+          FROM downtime_periods dp LEFT JOIN vendors v ON v.id = dp.vendor_id WHERE dp.equipment_id = e.id AND dp.ended_at IS NULL ORDER BY dp.started_at DESC LIMIT 1) sv ON true
       LEFT JOIN LATERAL (SELECT f.description, f.occurred_at FROM samsara_events f WHERE f.equipment_id = e.id AND f.category = 'fault' ORDER BY f.occurred_at DESC LIMIT 1) lf ON true
       LEFT JOIN LATERAL (SELECT CASE WHEN bool_or(p.status = 'overdue') THEN 'overdue' WHEN bool_or(p.status = 'due_soon') THEN 'due_soon'
             WHEN bool_or(p.status = 'ok') THEN 'ok' ELSE 'unknown' END AS pm_status

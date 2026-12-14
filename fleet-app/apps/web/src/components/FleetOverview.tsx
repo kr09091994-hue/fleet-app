@@ -56,7 +56,7 @@ export function FleetOverview({ rows, filter, onFilter }: { rows: any[]; filter:
 
   const exportCsv = () => {
     const head = ['Unit', 'Status', 'Driver', 'Out since', 'Trailer (blank = bobtail)', 'Location', 'Location updated', 'Odometer', 'Fuel %', 'Oil change', 'Oil miles left', 'PM', 'Open defects', 'Critical defects', 'Fault codes (30d)', 'Last fault', 'Unreviewed alerts', 'Open work orders', 'Last trip', 'Last trip at', 'Last trip driver', 'In Samsara', 'VIN'];
-    const lines = shown.map((r) => [r.unit_number, STATUS_TEXT[r.board_status], r.driver_name, r.out_at, r.trailer_number, r.last_location, r.location_updated_at, r.current_odometer, r.fuel_pct, r.oil_status, r.oil_miles_left, r.pm_status,
+    const lines = shown.map((r) => [r.unit_number, STATUS_TEXT[r.board_status], r.driver_name, r.out_at, r.trailer_number, r.shop_visit_id ? `Shop: ${r.shop_name || 'not entered'}${r.expected_ready ? ` (ready by ${String(r.expected_ready).slice(0, 10)})` : ''}` : r.last_location, r.location_updated_at, r.current_odometer, r.fuel_pct, r.oil_status, r.oil_miles_left, r.pm_status,
       r.open_defects, r.critical_defects, r.open_faults, r.last_fault, r.open_alerts, r.open_work_orders, r.last_check_type === 'out' ? 'Checked out' : r.last_check_type === 'in' ? 'Checked in' : '', r.last_check_at, r.last_check_driver, r.in_samsara ? 'Yes' : 'No', r.vin]
       .map((v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(','));
     const blob = new Blob([[head.join(','), ...lines].join('\n')], { type: 'text/csv' });
@@ -82,7 +82,10 @@ export function FleetOverview({ rows, filter, onFilter }: { rows: any[]; filter:
           { key: 'driver_name', header: <H k="driver_name">Driver</H>, render: (r: any) => r.driver_name
             ? <div><div>{r.driver_name}</div><div className="text-xs text-slate-500">{r.trailer_number ? `Trailer ${r.trailer_number}` : 'Bobtail'}</div></div>
             : <span className="text-slate-400">—</span> },
-          { key: 'location', header: <H k="location_updated_at">Location</H>, render: (r: any) => r.last_location || r.last_lat ? (
+          { key: 'location', header: <H k="location_updated_at">Location</H>, render: (r: any) => r.shop_visit_id ? (
+            <div className="max-w-[220px]"><div className="font-medium">🔧 {r.shop_name || 'Shop not entered'}</div>
+              <div className={cx('text-xs', r.shop_eta_passed ? 'font-semibold text-red-700' : 'text-slate-500')}>{r.expected_ready ? `Ready by ${String(r.expected_ready).slice(5, 10).replace('-', '/')}${r.shop_eta_passed ? ' (late)' : ''}` : 'No ready date'}{r.shop_status ? ` · ${String(r.shop_status).replace(/_/g, ' ')}` : ''}</div></div>
+          ) : r.last_location || r.last_lat ? (
             <div className="max-w-[220px]">
               <a onClick={(e) => e.stopPropagation()} target="_blank" rel="noreferrer" className="inline-flex items-start gap-1 text-blue-700 hover:underline"
                 href={r.last_lat ? `https://www.google.com/maps?q=${r.last_lat},${r.last_lng}` : `https://www.google.com/maps?q=${encodeURIComponent(r.last_location)}`}>

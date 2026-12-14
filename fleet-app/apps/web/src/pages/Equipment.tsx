@@ -1,3 +1,4 @@
+import { SendToShopModal, ShopVisitPanel } from './Shop';
 import React, { useEffect, useState } from 'react';
 import { LuMapPin, LuPencil, LuPlus, LuPrinter, LuTriangleAlert, LuWrench } from 'react-icons/lu';
 import { patch, post } from '../lib/api';
@@ -129,6 +130,7 @@ export function EquipmentDetail({ id }: { id: string }) {
           ]} />
           {tab === 'overview' && (
             <div className="grid gap-4 lg:grid-cols-2">
+              {downtime.find((d: any) => !d.ended_at) && <ShopVisitPanel visitId={downtime.find((d: any) => !d.ended_at).id} unit={e} onChanged={reload} />}
               <Card title="Details" actions={can('equipment.edit') && <div className="flex gap-1">
                 <Select className="h-8 w-36 text-xs" value="" onChange={(ev) => ev.target.value && setStatusModal(ev.target.value)}><option value="">Change status…</option>{['active', 'in_shop', 'oos', 'inactive', 'sold'].filter((s) => s !== e.status).map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select>
               </div>}>
@@ -139,10 +141,11 @@ export function EquipmentDetail({ id }: { id: string }) {
                   ['Last location', e.last_location ? <span className="inline-flex items-center gap-1"><LuMapPin />{e.last_location} <span className="text-xs text-slate-500">({ago(e.location_updated_at)})</span></span> : '—']]} />
                 {e.notes && <p className="mt-3 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm text-slate-700">{e.notes}</p>}
               </Card>
-              <Card title="Downtime" pad={false}>
+              <Card title="Shop & downtime history" pad={false}>
                 <Table rows={downtime} empty="No downtime recorded." cols={[{ key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} />, mobile: 'title' }, { key: 'started_at', header: 'From', render: (r: any) => dateTime(r.started_at) },
                   { key: 'ended_at', header: 'To', render: (r: any) => r.ended_at ? dateTime(r.ended_at) : <Badge tone="red">Ongoing</Badge> },
-                  { key: 'dur', header: 'Duration', render: (r: any) => duration(((r.ended_at ? new Date(r.ended_at).getTime() : Date.now()) - new Date(r.started_at).getTime()) / 3600_000) }, { key: 'reason', header: 'Reason' }]} />
+                  { key: 'dur', header: 'Duration', render: (r: any) => duration(((r.ended_at ? new Date(r.ended_at).getTime() : Date.now()) - new Date(r.started_at).getTime()) / 3600_000) },
+                  { key: 'where_name', header: 'Where', render: (r: any) => r.where_name || '—' }, { key: 'reason', header: 'Reason' }]} />
               </Card>
               <Card title="Recent odometer readings" pad={false}>
                 <Table rows={odometer} empty="No readings." cols={[{ key: 'reading', header: 'Reading', render: (r: any) => miles(r.reading), mobile: 'title' }, { key: 'source', header: 'Source', render: (r: any) => label(r.source) }, { key: 'recorded_at', header: 'When', render: (r: any) => dateTime(r.recorded_at) }]} />
@@ -189,7 +192,8 @@ export function EquipmentDetail({ id }: { id: string }) {
           {tab === 'history' && <History table="equipment" id={e.id} />}
 
           <EquipmentForm open={edit} initial={e} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); toast('Unit saved'); }} />
-          <ReasonModal open={!!statusModal} onClose={() => setStatusModal(null)} title={`Change status to "${label(statusModal)}"`} confirm="Change status" danger={statusModal === 'oos'}
+          <SendToShopModal open={statusModal === 'in_shop' || statusModal === 'oos'} unit={e} status={statusModal === 'oos' ? 'oos' : 'in_shop'} onClose={() => setStatusModal(null)} onDone={() => { reload(); toast('Status changed'); }} />
+          <ReasonModal open={!!statusModal && statusModal !== 'in_shop' && statusModal !== 'oos'} onClose={() => setStatusModal(null)} title={`Change status to "${label(statusModal)}"`} confirm="Change status"
             onSubmit={async (reason) => { await post(`/api/equipment/${e.id}/status`, { status: statusModal, reason }); reload(); toast('Status changed'); }} />
           <OdometerModal open={odoModal} onClose={() => setOdoModal(false)} id={e.id} current={e.current_odometer} onDone={() => { reload(); toast('Odometer corrected'); }} />
           <BaselineModal row={baseline} equipmentId={e.id} onClose={() => setBaseline(null)} onDone={() => { reload(); toast('PM history saved'); }} />

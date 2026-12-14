@@ -7,6 +7,7 @@ import { Link, navigate } from '../lib/router';
 import { FleetFilter, FleetOverview, FLEET_FILTERS } from '../components/FleetOverview';
 import { TrailerFilter, TrailerOverview, trailerState } from '../components/TrailerOverview';
 import { EquipmentForm } from './Equipment';
+import { ShopList } from './Shop';
 import { Badge, Card, Empty, LinkButton, Loadable, PageHeader, Stat, StatusBadge, Table } from '../components/ui';
 
 export function Dashboard() {
@@ -28,6 +29,7 @@ function OfficeDashboard() {
   const trl = (trailers.data ?? []).filter((t) => !['sold', 'inactive'].includes(t.status));
   const [tFilter, setTFilter] = useState<TrailerFilter>('all');
   const [addTrailer, setAddTrailer] = useState(false);
+  const shop = useApi<any[]>(can('board.view') ? '/api/shop-visits' : null, { poll: 60_000 });
   const pickTrailer = (f: TrailerFilter) => {
     setTFilter((cur) => (cur === f ? 'all' : f));
     requestAnimationFrame(() => document.getElementById('trailer-overview')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
@@ -60,7 +62,7 @@ function OfficeDashboard() {
             )}
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               <Stat label="Units out" value={c.units_out} sub={`${c.active_units} active units${c.out_too_long ? ` · ${c.out_too_long} out too long` : ''}`} {...tile('out', '/board')} icon={<LuTruck />} tone={c.out_too_long ? 'yellow' : 'default'} />
-              <Stat label="In shop / OOS" value={<>{c.in_shop}<span className="text-slate-300"> / </span><span className={c.oos ? 'text-red-600' : ''}>{c.oos}</span></>} sub="In shop / out of service" {...tile('shop', '/equipment?status=in_shop,oos')} icon={<LuWrench />} tone={c.oos ? 'red' : 'default'} />
+              <Stat label="In shop / OOS" value={<>{c.in_shop}<span className="text-slate-300"> / </span><span className={c.oos ? 'text-red-600' : ''}>{c.oos}</span></>} sub="In shop / out of service" to="/shop" icon={<LuWrench />} tone={c.oos ? 'red' : 'default'} />
               {can('pm.view') && <Stat label="PM overdue" value={c.pm_overdue} sub={`${c.pm_due_soon} due soon${c.pm_unknown ? ` · ${c.pm_unknown} need baseline` : ''}`} {...tile('pm_due', '/pm')} icon={<LuClipboardCheck />} tone={c.pm_overdue ? 'red' : c.pm_due_soon ? 'yellow' : 'green'} />}
               <Stat label="Open defects" value={c.open_defects} sub={`${c.critical_defects} critical`} {...tile('defects', '/defects')} icon={<LuTriangleAlert />} tone={c.critical_defects ? 'red' : c.open_defects ? 'yellow' : 'green'} />
               {can('alerts.view') && <Stat label="Unreviewed alerts" value={c.unreviewed_alerts} sub={`${c.high_alerts} high severity`} {...tile('alerts', '/alerts')} icon={<LuBell />} tone={c.high_alerts ? 'red' : c.unreviewed_alerts ? 'yellow' : 'green'} />}
@@ -72,6 +74,13 @@ function OfficeDashboard() {
               {can('workorders.view') && <Stat label="Open work orders" value={c.open_work_orders} to="/work-orders" icon={<LuWrench />} />}
               {can('documents.view') && <Stat label="Docs expiring (30d)" value={c.docs_expiring} sub={`${c.docs_expired} expired · ${c.driver_docs_expiring} driver CDL/medical`} to="/documents" icon={<LuFileText />} tone={c.docs_expired ? 'red' : c.docs_expiring ? 'yellow' : 'green'} />}
             </div>
+
+            {!!shop.data?.length && (
+              <Card title={<span>In the shop now <span className="font-normal text-slate-500">· {shop.data.length}{shop.data.some((v) => v.eta_passed) ? ` · ${shop.data.filter((v) => v.eta_passed).length} late` : ''}</span></span>} pad={false}
+                actions={<Link to="/shop" className="text-sm font-semibold text-blue-700">Shop tracking →</Link>}>
+                <ShopList rows={shop.data} compact />
+              </Card>
+            )}
 
             {fleet.data && <FleetOverview rows={fleetRows} filter={filter} onFilter={setFilter} />}
 

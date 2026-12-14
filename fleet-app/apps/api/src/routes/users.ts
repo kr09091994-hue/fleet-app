@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { audit } from '../lib/audit.js';
-import { hasPerm, hashSecret, perm, anyPerm, validatePassword, validatePin } from '../lib/auth.js';
+import { hasPerm, hashSecret, perm, anyPerm, tempPassword, validatePassword, validatePin } from '../lib/auth.js';
 import { insertRow, updateRow, zOptStr } from '../lib/crud.js';
 import { one, q, tx } from '../lib/db.js';
 import { Router, badRequest, forbidden } from '../lib/http.js';
 import { ROLES } from '../lib/permissions.js';
 import { normPhone } from './auth.js';
+import { createInvite } from '../services/invites.js';
 
 const userSchema = z.object({
   name: z.string().trim().min(2),
@@ -17,11 +18,14 @@ const userSchema = z.object({
   password: z.string().optional(),
   pin: z.string().optional(),
   create_driver_profile: z.boolean().optional(),
+  /** How an office user gets access: emailed invitation link, or a temporary password shown to the admin. */
+  access: z.enum(['invite', 'temp']).optional(),
 });
 
 const PUBLIC = `u.id, u.name, u.email, u.phone, u.status, u.last_login_at, u.locked_until, u.terminal_id, u.created_at,
   COALESCE((SELECT array_agg(role ORDER BY role) FROM user_roles r WHERE r.user_id = u.id), '{}') AS roles,
-  (u.password_hash IS NOT NULL) AS has_password, (u.pin_hash IS NOT NULL) AS has_pin`;
+  (u.password_hash IS NOT NULL) AS has_password, (u.pin_hash IS NOT NULL) AS has_pin, u.must_change_password,
+  (SELECT max(i.created_at) FROM user_invites i WHERE i.user_id = u.id AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()) AS invite_pending_since`;
 
 /** Managers may manage only non-admin, non-manager users. */
 function guardRoles(ctx: any, roles: string[]) {
@@ -42,10 +46,14 @@ export function registerUsers(r: Router) {
     if (!b.email && !b.phone) throw badRequest('Enter an email (office staff) or phone (drivers).');
     if (b.password) validatePassword(b.password);
     if (b.pin) validatePin(b.pin);
+    // Office users with no password typed get a temporary one. Either way they must choose their own at first sign-in.
+    const access = b.password ? 'password' : b.email ? (b.access ?? 'invite') : 'none';
+    const temp = access === 'temp' ? tempPassword() : null;
+    const pw = b.password || temp;
     return tx(async (db) => {
       const u = await insertRow(db, ctx, 'users', {
         name: b.name, email: b.email ?? null, phone: b.phone ? normPhone(b.phone) : null, status: b.status ?? 'active', terminal_id: b.terminal_id ?? null,
-        password_hash: b.password ? await hashSecret(b.password) : null, pin_hash: b.pin ? await hashSecret(b.pin) : null,
+        password_hash: pw ? await hashSecret(pw) : null, pin_hash: b.pin ? await hashSecret(b.pin) : null, must_change_password: !!temp,
       });
       for (const role of b.roles) await db.query(`INSERT INTO user_roles (user_id, role) VALUES ($1,$2)`, [u.id, role]);
       await audit(db, ctx, 'users', u.id, 'update', { roles: [] }, { roles: b.roles });
@@ -54,7 +62,9 @@ export function registerUsers(r: Router) {
         if (existing) await updateRow(db, ctx, 'drivers', existing.id, { user_id: u.id });
         else await insertRow(db, ctx, 'drivers', { user_id: u.id, name: b.name, phone: b.phone ? normPhone(b.phone) : null, terminal_id: b.terminal_id ?? null });
       }
-      return one(`SELECT ${PUBLIC} FROM users u WHERE u.id = $1`, [u.id], db);
+      const invite = access === 'invite' ? await createInvite(db, ctx, u.id) : null;
+      const saved = await one(`SELECT ${PUBLIC} FROM users u WHERE u.id = $1`, [u.id], db);
+      return { ...saved, temp_password: temp ?? undefined, invite: invite ?? undefined };
     });
   });
 
@@ -70,7 +80,7 @@ export function registerUsers(r: Router) {
       const patch: any = {};
       for (const k of ['name', 'email', 'status', 'terminal_id'] as const) if (b[k] !== undefined) patch[k] = b[k];
       if (b.phone !== undefined) patch.phone = b.phone ? normPhone(b.phone) : null;
-      if (b.password) patch.password_hash = await hashSecret(b.password);
+      if (b.password) { patch.password_hash = await hashSecret(b.password); patch.must_change_password = false; }
       if (b.pin) patch.pin_hash = await hashSecret(b.pin);
       if (b.password || b.pin) { patch.failed_logins = 0; patch.locked_until = null; }
       await updateRow(db, ctx, 'users', ctx.params.id, patch);
@@ -83,6 +93,33 @@ export function registerUsers(r: Router) {
         await db.query(`UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [ctx.params.id]);
       }
       return one(`SELECT ${PUBLIC} FROM users u WHERE u.id = $1`, [ctx.params.id], db);
+    });
+  });
+
+  // New temporary password (shown once). The user must pick their own at next sign-in.
+  r.post('/api/users/:id/reset-password', perm('users.managePartial'), async (ctx) => {
+    return tx(async (db) => {
+      const current = (await q(`SELECT role FROM user_roles WHERE user_id = $1`, [ctx.params.id], db)).map((x) => x.role);
+      guardRoles(ctx, current);
+      const target = await one(`SELECT email FROM users WHERE id = $1 AND deleted_at IS NULL`, [ctx.params.id], db);
+      if (!target) throw badRequest('User not found.');
+      if (!target.email) throw badRequest('Add an email for this user first (it is their sign-in).');
+      const temp = tempPassword();
+      await updateRow(db, ctx, 'users', ctx.params.id, { password_hash: await hashSecret(temp), must_change_password: true, failed_logins: 0, locked_until: null });
+      await db.query(`UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [ctx.params.id]);
+      return { temp_password: temp };
+    });
+  });
+
+  // (Re)send the email invitation. Older links stop working.
+  r.post('/api/users/:id/invite', perm('users.managePartial'), async (ctx) => {
+    return tx(async (db) => {
+      const current = (await q(`SELECT role FROM user_roles WHERE user_id = $1`, [ctx.params.id], db)).map((x) => x.role);
+      guardRoles(ctx, current);
+      const u = await one(`SELECT email, password_hash FROM users WHERE id = $1 AND deleted_at IS NULL`, [ctx.params.id], db);
+      if (!u) throw badRequest('User not found.');
+      if (!u.email) throw badRequest('Add an email for this user first.');
+      return createInvite(db, ctx, ctx.params.id);
     });
   });
 
