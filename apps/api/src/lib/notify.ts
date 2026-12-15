@@ -41,7 +41,9 @@ export async function usersWithRoles(roles: Role[], db: Db = pool) {
 }
 
 export async function notifyRoles(roles: Role[], n: NotifyInput, db: Db = pool) {
-  return notifyUsers(await usersWithRoles(roles, db), n, db);
+  // Fleet assistants do day-to-day fleet work, so they get the same alerts as managers and mechanics.
+  const all: Role[] = roles.some((r) => r === 'manager' || r === 'mechanic') && !roles.includes('fleet_assistant') ? [...roles, 'fleet_assistant'] : roles;
+  return notifyUsers(await usersWithRoles(all, db), n, db);
 }
 
 export async function sendEmail(to: string, subject: string, html: string) {

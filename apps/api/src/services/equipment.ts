@@ -19,9 +19,13 @@ export async function setEquipmentStatus(db: Db, ctx: C, equipmentId: string, st
     await q(`UPDATE downtime_periods SET ended_at = now() WHERE id = $1`, [open.id], db);
   }
   if (down.includes(status) && (!open || open.status !== status)) {
+    // Moving between In shop and OOS keeps the shop details (same truck, same shop).
+    const keep = open && down.includes(open.status) ? open : null;
     await q(
-      `INSERT INTO downtime_periods (equipment_id, status, reason, work_order_id, defect_id, created_by) VALUES ($1,$2,$3,$4,$5,$6)`,
-      [equipmentId, status, reason, links.workOrderId ?? null, links.defectId ?? null, ctx?.user?.id ?? null], db);
+      `INSERT INTO downtime_periods (equipment_id, status, reason, work_order_id, defect_id, created_by, shop_type, vendor_id, shop_name, shop_address, shop_phone, shop_contact, expected_ready, shop_status, estimate_cents)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,COALESCE($14,'waiting_diagnosis'),$15)`,
+      [equipmentId, status, reason, links.workOrderId ?? null, links.defectId ?? null, ctx?.user?.id ?? null,
+        keep?.shop_type ?? null, keep?.vendor_id ?? null, keep?.shop_name ?? null, keep?.shop_address ?? null, keep?.shop_phone ?? null, keep?.shop_contact ?? null, keep?.expected_ready ?? null, keep?.shop_status ?? null, keep?.estimate_cents ?? null], db);
   }
   return after;
 }

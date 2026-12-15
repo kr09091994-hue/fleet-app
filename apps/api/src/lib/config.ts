@@ -35,10 +35,17 @@ export const config = {
 
   samsara: {
     apiToken: env.SAMSARA_API_TOKEN || '',
+    apiTokenEx: env.SAMSARA_API_TOKEN_EX || '', // optional second Samsara account
     baseUrl: env.SAMSARA_BASE_URL || 'https://api.samsara.com',
     webhookSecret: env.SAMSARA_WEBHOOK_SECRET || '', // base64 secret from Samsara webhook settings
     pollSeconds: Number(env.SAMSARA_POLL_SECONDS || 120),
     demoMode: bool(env.SAMSARA_DEMO_MODE, false), // generate fake alerts/stats when no token (for demos)
+  },
+
+  motive: {
+    apiKey: env.MOTIVE_API_KEY || '',
+    baseUrl: env.MOTIVE_BASE_URL || 'https://api.gomotive.com',
+    pollSeconds: Number(env.MOTIVE_POLL_SECONDS || 300),
   },
 
   telegram: {

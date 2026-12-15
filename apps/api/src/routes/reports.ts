@@ -99,6 +99,96 @@ const money = (c: number) => '$' + (Number(c || 0) / 100).toLocaleString('en-US'
 const fmtDate = (d: any) => (d ? new Date(d).toLocaleString('en-US', { timeZone: config.timezone, dateStyle: 'medium', timeStyle: 'short' }) : '');
 
 export function registerReports(r: Router) {
+  // Master fleet overview: one row per unit with driver, status, location, faults, PM and last trip.
+  r.get('/api/fleet-overview', perm('board.view'), async () => {
+    const s = await getSettings();
+    const rows = await q(`SELECT e.id, e.unit_number, e.type, e.status, e.vin, e.year, e.make, e.model,
+        e.company, e.unit_category, e.prepass_id, e.eld_provider, COALESCE(e.eld_serial, e.samsara_gateway_serial) AS eld_serial,
+        e.current_odometer, e.odometer_updated_at, e.fuel_pct, e.last_location, e.last_lat, e.last_lng, e.location_updated_at,
+        (e.samsara_vehicle_id IS NOT NULL) AS in_samsara, e.motive_vehicle_id,
+        ot.out_at, d.name AS driver_name, d.phone AS driver_phone, d.email AS driver_email, d.driver_type, tr.unit_number AS trailer_number,
+        EXTRACT(EPOCH FROM (now() - ot.out_at))/3600 AS hours_out,
+        lc.type AS last_check_type, lc.occurred_at AS last_check_at, lcd.name AS last_check_driver, lc.odometer AS last_check_odometer,
+        (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS open_defects,
+        (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.severity = 'critical' AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS critical_defects,
+        (SELECT count(*)::int FROM samsara_events f WHERE f.equipment_id = e.id AND f.category = 'fault' AND f.status = 'new' AND f.occurred_at > now() - interval '30 days') AS open_faults,
+        lf.description AS last_fault, lf.occurred_at AS last_fault_at,
+        (SELECT count(*)::int FROM samsara_events a WHERE a.equipment_id = e.id AND a.category <> 'fault' AND a.status = 'new') AS open_alerts,
+        (SELECT count(*)::int FROM work_orders w WHERE w.equipment_id = e.id AND w.status NOT IN ('completed','cancelled') AND w.deleted_at IS NULL) AS open_work_orders,
+        sv.id AS shop_visit_id, sv.where_name AS shop_name, sv.shop_status, sv.expected_ready, sv.started_at AS shop_since,
+        (sv.expected_ready IS NOT NULL AND sv.expected_ready < current_date) AS shop_eta_passed,
+        pm.pm_status, oil.status AS oil_status, oil.next_due_odometer AS oil_next_due,
+        CASE WHEN oil.next_due_odometer IS NOT NULL AND e.current_odometer IS NOT NULL THEN oil.next_due_odometer - e.current_odometer END AS oil_miles_left
+      FROM equipment e
+      LEFT JOIN open_trips ot ON ot.equipment_id = e.id
+      LEFT JOIN drivers d ON d.id = ot.driver_id
+      LEFT JOIN equipment tr ON tr.id = ot.trailer_id
+      LEFT JOIN LATERAL (SELECT c.type, c.occurred_at, c.driver_id, c.odometer FROM check_events c WHERE c.equipment_id = e.id AND c.deleted_at IS NULL ORDER BY c.occurred_at DESC LIMIT 1) lc ON true
+      LEFT JOIN drivers lcd ON lcd.id = lc.driver_id
+      LEFT JOIN LATERAL (SELECT dp.id, COALESCE(dp.shop_name, v.name) AS where_name, dp.shop_status, dp.expected_ready, dp.started_at
+          FROM downtime_periods dp LEFT JOIN vendors v ON v.id = dp.vendor_id WHERE dp.equipment_id = e.id AND dp.ended_at IS NULL ORDER BY dp.started_at DESC LIMIT 1) sv ON true
+      LEFT JOIN LATERAL (SELECT f.description, f.occurred_at FROM samsara_events f WHERE f.equipment_id = e.id AND f.category = 'fault' ORDER BY f.occurred_at DESC LIMIT 1) lf ON true
+      LEFT JOIN LATERAL (SELECT CASE WHEN bool_or(p.status = 'overdue') THEN 'overdue' WHEN bool_or(p.status = 'due_soon') THEN 'due_soon'
+            WHEN bool_or(p.status = 'ok') THEN 'ok' ELSE 'unknown' END AS pm_status
+          FROM equipment_pm_status p JOIN pm_schedules ps ON ps.id = p.pm_schedule_id WHERE p.equipment_id = e.id AND ps.active) pm ON true
+      LEFT JOIN LATERAL (SELECT p.status, p.next_due_odometer FROM equipment_pm_status p JOIN pm_schedules ps ON ps.id = p.pm_schedule_id
+          WHERE p.equipment_id = e.id AND ps.name ILIKE 'oil%' ORDER BY p.updated_at DESC LIMIT 1) oil ON true
+      WHERE e.deleted_at IS NULL AND e.status NOT IN ('sold','inactive') AND e.type NOT IN ('trailer','reefer')
+      ORDER BY e.unit_number`);
+    return rows.map((x: any) => ({ ...x,
+      board_status: x.status === 'oos' ? 'oos' : x.status === 'in_shop' ? 'in_shop' : x.out_at ? 'out' : 'in_yard',
+      too_long: x.out_at ? x.hours_out > s.out_too_long_hours : false }));
+  });
+
+  // Quick search (header box): find a truck or trailer by unit #, ELD / Samsara serial, PrePass, plate, VIN or driver
+  // and return everything about it in one row.
+  r.get('/api/quick-search', perm('equipment.view'), async (ctx) => {
+    const raw = String(ctx.query.q ?? '').trim();
+    const by = String(ctx.query.by ?? 'all');
+    const qn = raw.replace(/[^A-Za-z0-9]/g, '');
+    if (qn.length < 1) return [];
+    const N = (col: string) => `regexp_replace(COALESCE(${col}, ''), '[^A-Za-z0-9]', '', 'g') ILIKE '%' || $1 || '%'`;
+    const TR = `e.type IN ('trailer','reefer')`;
+    const conds: Record<string, string> = {
+      unit: `NOT (${TR}) AND ${N('e.unit_number')}`,
+      eld: `(${N('e.eld_serial')} OR ${N('e.samsara_gateway_serial')} OR e.eld_provider ILIKE '%' || $2 || '%')`,
+      prepass: N('e.prepass_id'),
+      plate: `NOT (${TR}) AND ${N('e.plate')}`,
+      samsara: `(${N('e.samsara_gateway_serial')} OR ${N('e.samsara_vehicle_id')} OR (e.eld_provider ILIKE 'samsara%' AND ${N('e.eld_serial')}))`,
+      trailer: `${TR} AND ${N('e.unit_number')}`,
+      trailer_plate: `${TR} AND ${N('e.plate')}`,
+    };
+    const all = `(${N('e.unit_number')} OR ${N('e.eld_serial')} OR ${N('e.samsara_gateway_serial')} OR ${N('e.prepass_id')} OR ${N('e.plate')} OR ${N('e.vin')}
+      OR ${N('e.samsara_vehicle_id')} OR ${N('e.motive_vehicle_id')} OR d.name ILIKE '%' || $2 || '%' OR hd.name ILIKE '%' || $2 || '%'
+      OR (length($1) >= 4 AND (${N('d.phone')} OR ${N('d.phone2')})) OR d.email ILIKE '%' || $2 || '%')`;
+    const where = conds[by] ?? all;
+    const exactCol = by === 'eld' || by === 'samsara' ? 'COALESCE(e.eld_serial, e.samsara_gateway_serial)' : by === 'prepass' ? 'e.prepass_id' : by.includes('plate') ? 'e.plate' : 'e.unit_number';
+    return q(`SELECT e.id, e.unit_number, e.type, e.trailer_subtype, e.status, e.company, e.unit_category, e.year, e.make, e.model, e.vin, e.plate, e.plate_state,
+        e.prepass_id, e.eld_provider, e.eld_serial, e.samsara_gateway_serial, e.samsara_gateway_model, e.samsara_vehicle_id, e.motive_vehicle_id,
+        e.current_odometer, e.odometer_updated_at, e.last_location, e.last_lat, e.last_lng, e.location_updated_at, e.fuel_pct,
+        ot.out_at, d.name AS driver_name, d.phone AS driver_phone, d.email AS driver_email, d.driver_type, tr.unit_number AS trailer_number, tr.plate AS trailer_plate, tr.id AS trailer_id,
+        hk.unit_number AS hooked_to_unit, hk.id AS hooked_to_id, hd.name AS hooked_driver,
+        sv.where_name AS shop_name, sv.expected_ready, sv.shop_status,
+        oil.status AS oil_status, CASE WHEN oil.next_due_odometer IS NOT NULL AND e.current_odometer IS NOT NULL THEN oil.next_due_odometer - e.current_odometer END AS oil_miles_left,
+        (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS open_defects
+      FROM equipment e
+      LEFT JOIN open_trips ot ON ot.equipment_id = e.id
+      LEFT JOIN drivers d ON d.id = ot.driver_id
+      LEFT JOIN equipment tr ON tr.id = ot.trailer_id
+      LEFT JOIN open_trips hot ON hot.trailer_id = e.id
+      LEFT JOIN equipment hk ON hk.id = hot.equipment_id
+      LEFT JOIN drivers hd ON hd.id = hot.driver_id
+      LEFT JOIN LATERAL (SELECT COALESCE(dp.shop_name, v.name) AS where_name, dp.expected_ready, dp.shop_status FROM downtime_periods dp LEFT JOIN vendors v ON v.id = dp.vendor_id
+          WHERE dp.equipment_id = e.id AND dp.ended_at IS NULL ORDER BY dp.started_at DESC LIMIT 1) sv ON true
+      LEFT JOIN LATERAL (SELECT p.status, p.next_due_odometer FROM equipment_pm_status p JOIN pm_schedules ps ON ps.id = p.pm_schedule_id
+          WHERE p.equipment_id = e.id AND ps.name ILIKE 'oil%' ORDER BY p.updated_at DESC LIMIT 1) oil ON true
+      WHERE e.deleted_at IS NULL AND $2::text IS NOT NULL AND ${where}
+      ORDER BY (upper(regexp_replace(COALESCE(${exactCol}, ''), '[^A-Za-z0-9]', '', 'g')) = upper($1)) DESC,
+               (regexp_replace(COALESCE(${exactCol}, ''), '[^A-Za-z0-9]', '', 'g') ILIKE $1 || '%') DESC,
+               e.status IN ('sold','inactive'), length(e.unit_number), e.unit_number
+      LIMIT 12`, [qn, raw]);
+  });
+
   r.get('/api/dashboard', async (ctx) => {
     const u = requireUser(ctx);
     const s = await getSettings();

@@ -1,3 +1,4 @@
+import { QuickSearch } from './QuickSearch';
 import React, { useEffect, useState } from 'react';
 import {
   LuBell, LuChartColumn, LuClipboardCheck, LuClipboardList, LuContainer, LuEllipsis, LuFileText, LuHouse, LuLayoutDashboard, LuLogOut, LuMapPin,
@@ -31,6 +32,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/equipment', label: 'Equipment', icon: <LuContainer />, perm: 'board.view' },
     { to: '/drivers', label: 'Drivers', icon: <LuUsers />, perm: 'drivers.view' },
     { to: '/defects', label: 'Defects', icon: <LuTriangleAlert />, perm: 'defects.viewAll', badge: c?.critical_defects || c?.open_defects, badgeTone: c?.critical_defects ? 'red' : 'blue' },
+    { to: '/shop', label: 'Shop Tracking', icon: <LuWrench />, perm: 'board.view', badge: c?.in_shop + c?.oos || 0, badgeTone: 'blue' },
     { to: '/work-orders', label: 'Work Orders', icon: <LuWrench />, perm: 'workorders.view', badge: c?.open_work_orders, badgeTone: 'blue' },
     { to: '/pm', label: 'PM & Inspections', icon: <LuClipboardCheck />, perm: 'pm.view', badge: c?.pm_overdue, badgeTone: 'red' },
     { to: '/yard', label: 'Yard Check', icon: <LuClipboardList />, any: ['yard.submit', 'yard.view'], badge: c && !c.yard_done_today ? 1 : 0, badgeTone: 'red' },
@@ -73,8 +75,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top bar */}
         <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-slate-200 bg-white/95 px-4 py-2.5 backdrop-blur pt-[max(0.625rem,env(safe-area-inset-top))]">
-          <Link to="/" className="flex items-center gap-2 md:hidden"><img src="/icon.svg" alt="" className="h-8 w-8" /><span className="font-bold text-slate-900">Fleet</span></Link>
-          <div className="flex-1" />
+          <Link to="/" className="flex shrink-0 items-center gap-2 md:hidden"><img src="/icon.svg" alt="" className="h-8 w-8" /></Link>
+          {can('equipment.view') ? <QuickSearch /> : <div className="flex-1" />}
           {!online && <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-900"><LuWifiOff /> Offline</span>}
           {queued > 0 && <button onClick={() => flushQueue()} className="rounded-full bg-blue-100 px-2.5 py-1 text-xs font-semibold text-blue-800">Pending sync ({queued})</button>}
           <Link to="/notifications" className="relative rounded-lg p-2 text-slate-600 hover:bg-slate-100" aria-label="Notifications">

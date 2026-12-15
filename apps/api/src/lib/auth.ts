@@ -29,6 +29,13 @@ export async function verifySecret(secret: string, stored: string | null) {
 
 const sha256 = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
 
+/** Readable temporary password, e.g. "Truck-4821-Mile" (shown once to the admin, must be changed at first sign-in). */
+export function tempPassword() {
+  const words = ['Truck', 'Trailer', 'Diesel', 'Road', 'Fleet', 'Mile', 'Cargo', 'Route', 'Wheel', 'Brake', 'Union', 'Atlas'];
+  const pick = () => words[crypto.randomInt(words.length)];
+  return `${pick()}-${crypto.randomInt(1000, 9999)}-${pick()}`;
+}
+
 export function validatePassword(pw: string) {
   if (pw.length < 10) throw new HttpError(400, 'Password must be at least 10 characters.');
 }

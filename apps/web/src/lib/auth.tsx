@@ -3,7 +3,7 @@ import { get, post } from './api';
 
 export type User = {
   id: string; name: string; email: string | null; phone: string | null; roles: string[]; driverId: string | null;
-  permissions: string[]; notification_prefs?: any; terminal_id?: string | null;
+  permissions: string[]; notification_prefs?: any; terminal_id?: string | null; mustChangePassword?: boolean;
 };
 
 type Auth = { user: User | null; loading: boolean; can: (p: string) => boolean; refresh: () => Promise<void>; logout: () => Promise<void>; isDriverOnly: boolean };

@@ -55,3 +55,73 @@ export function Login() {
     </div>
   );
 }
+
+/** Shown right after signing in with a temporary password: the user picks their own. */
+export function FirstPassword() {
+  const { user, refresh, logout } = useAuth();
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [again, setAgain] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault(); setErr(null);
+    if (next.length < 10) { setErr(new Error('Your new password must be at least 10 characters.')); return; }
+    if (next !== again) { setErr(new Error('The two new passwords do not match.')); return; }
+    setBusy(true);
+    try { await post('/api/auth/change-password', { current, next }); await refresh(); }
+    catch (e2) { setErr(e2); } finally { setBusy(false); }
+  };
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4">
+      <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-6 shadow">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Welcome, {user?.name.split(' ')[0]}</h1>
+          <p className="mt-1 text-sm text-slate-600">You signed in with a temporary password. Choose your own password to continue. Only you will know it.</p>
+        </div>
+        <Field label="Temporary password"><Input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} /></Field>
+        <Field label="New password" hint="At least 10 characters"><Input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} /></Field>
+        <Field label="New password again"><Input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} /></Field>
+        <ErrorBox error={err} />
+        <Button type="submit" size="lg" className="w-full" loading={busy}>Save my password</Button>
+        <button type="button" onClick={logout} className="w-full text-center text-sm text-slate-500">Sign out</button>
+      </form>
+    </div>
+  );
+}
+
+/** /join?token=…: a new user opens the emailed invitation and sets their own password. */
+export function Join() {
+  const { refresh } = useAuth();
+  const token = new URLSearchParams(location.search).get('token') || '';
+  const [info, setInfo] = useState<{ name: string; email: string } | null>(null);
+  const [bad, setBad] = useState<any>(null);
+  const [pw, setPw] = useState('');
+  const [again, setAgain] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  useEffect(() => { get(`/api/auth/invite/${encodeURIComponent(token)}`).then(setInfo).catch(setBad); }, [token]);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault(); setErr(null);
+    if (pw.length < 10) { setErr(new Error('Your password must be at least 10 characters.')); return; }
+    if (pw !== again) { setErr(new Error('The two passwords do not match.')); return; }
+    setBusy(true);
+    try { await post(`/api/auth/invite/${encodeURIComponent(token)}`, { password: pw }); history.replaceState(null, '', '/'); await refresh(); location.href = '/'; }
+    catch (e2) { setErr(e2); } finally { setBusy(false); }
+  };
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4">
+      <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-6 shadow">
+        <h1 className="text-xl font-bold text-slate-900">Atlantic Union Fleet App</h1>
+        {bad ? <><ErrorBox error={bad} /><a href="/" className="block text-center text-sm font-semibold text-blue-700">Go to sign in</a></>
+          : !info ? <p className="text-sm text-slate-500">Checking your invitation…</p> : <>
+            <p className="text-sm text-slate-600">Welcome, <b>{info.name}</b>. Choose a password for <b>{info.email}</b>. You'll use this email and password to sign in.</p>
+            <Field label="Password" hint="At least 10 characters"><Input type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} /></Field>
+            <Field label="Password again"><Input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} /></Field>
+            <ErrorBox error={err} />
+            <Button type="submit" size="lg" className="w-full" loading={busy}>Join and sign in</Button>
+          </>}
+      </form>
+    </div>
+  );
+}

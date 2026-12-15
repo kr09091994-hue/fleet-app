@@ -1,9 +1,13 @@
-import React from 'react';
-import { LuBell, LuClipboardList, LuFileText, LuReceipt, LuSiren, LuTriangleAlert, LuTruck, LuWrench, LuClipboardCheck, LuContainer } from 'react-icons/lu';
+import React, { useState } from 'react';
+import { LuDroplet, LuCpu, LuBell, LuClipboardList, LuFileText, LuReceipt, LuSiren, LuTriangleAlert, LuTruck, LuWrench, LuClipboardCheck, LuContainer } from 'react-icons/lu';
 import { useAuth } from '../lib/auth';
 import { ago, dateTime, label, miles, money } from '../lib/format';
 import { useApi } from '../lib/hooks';
 import { Link, navigate } from '../lib/router';
+import { FleetFilter, FleetOverview, FLEET_FILTERS } from '../components/FleetOverview';
+import { TrailerFilter, TrailerOverview, trailerState } from '../components/TrailerOverview';
+import { EquipmentForm } from './Equipment';
+import { ShopList } from './Shop';
 import { Badge, Card, Empty, LinkButton, Loadable, PageHeader, Stat, StatusBadge, Table } from '../components/ui';
 
 export function Dashboard() {
@@ -14,6 +18,24 @@ export function Dashboard() {
 function OfficeDashboard() {
   const { can, user } = useAuth();
   const { data, loading, error, reload } = useApi<any>('/api/dashboard', { poll: 60_000 });
+  const fleet = useApi<any[]>(can('board.view') ? '/api/fleet-overview' : null, { poll: 60_000 });
+  const [filter, setFilter] = useState<FleetFilter>('all');
+  const pick = (f: FleetFilter) => {
+    setFilter((cur) => (cur === f ? 'all' : f));
+    requestAnimationFrame(() => document.getElementById('fleet-overview')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  };
+  const fleetRows = fleet.data ?? [];
+  const trailers = useApi<any[]>(can('board.view') ? '/api/equipment?type=trailer,reefer' : null, { poll: 60_000 });
+  const trl = (trailers.data ?? []).filter((t) => !['sold', 'inactive'].includes(t.status));
+  const [tFilter, setTFilter] = useState<TrailerFilter>('all');
+  const [addTrailer, setAddTrailer] = useState(false);
+  const shop = useApi<any[]>(can('board.view') ? '/api/shop-visits' : null, { poll: 60_000 });
+  const pickTrailer = (f: TrailerFilter) => {
+    setTFilter((cur) => (cur === f ? 'all' : f));
+    requestAnimationFrame(() => document.getElementById('trailer-overview')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  };
+  const n = (f: FleetFilter) => fleetRows.filter(FLEET_FILTERS.find((x) => x.value === f)!.test).length;
+  const tile = (f: FleetFilter, to: string) => (fleet.data ? { onClick: () => pick(f), active: filter === f } : { to });
   const hour = new Date().getHours();
   return (
     <>
@@ -39,15 +61,32 @@ function OfficeDashboard() {
               </Link>
             )}
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <Stat label="Units out" value={c.units_out} sub={`${c.active_units} active units${c.out_too_long ? ` · ${c.out_too_long} out too long` : ''}`} to="/board" icon={<LuTruck />} tone={c.out_too_long ? 'yellow' : 'default'} />
-              <Stat label="In shop / OOS" value={<>{c.in_shop}<span className="text-slate-300"> / </span><span className={c.oos ? 'text-red-600' : ''}>{c.oos}</span></>} sub="In shop / out of service" to="/equipment?status=in_shop,oos" icon={<LuWrench />} tone={c.oos ? 'red' : 'default'} />
-              {can('pm.view') && <Stat label="PM overdue" value={c.pm_overdue} sub={`${c.pm_due_soon} due soon${c.pm_unknown ? ` · ${c.pm_unknown} need baseline` : ''}`} to="/pm" icon={<LuClipboardCheck />} tone={c.pm_overdue ? 'red' : c.pm_due_soon ? 'yellow' : 'green'} />}
-              <Stat label="Open defects" value={c.open_defects} sub={`${c.critical_defects} critical`} to="/defects" icon={<LuTriangleAlert />} tone={c.critical_defects ? 'red' : c.open_defects ? 'yellow' : 'green'} />
-              {can('alerts.view') && <Stat label="Unreviewed alerts" value={c.unreviewed_alerts} sub={`${c.high_alerts} high severity`} to="/alerts" icon={<LuBell />} tone={c.high_alerts ? 'red' : c.unreviewed_alerts ? 'yellow' : 'green'} />}
+              <Stat label="Units out" value={c.units_out} sub={`${c.active_units} active units${c.out_too_long ? ` · ${c.out_too_long} out too long` : ''}`} {...tile('out', '/board')} icon={<LuTruck />} tone={c.out_too_long ? 'yellow' : 'default'} />
+              <Stat label="In shop / OOS" value={<>{c.in_shop}<span className="text-slate-300"> / </span><span className={c.oos ? 'text-red-600' : ''}>{c.oos}</span></>} sub="In shop / out of service" to="/shop" icon={<LuWrench />} tone={c.oos ? 'red' : 'default'} />
+              {can('pm.view') && <Stat label="PM overdue" value={c.pm_overdue} sub={`${c.pm_due_soon} due soon${c.pm_unknown ? ` · ${c.pm_unknown} need baseline` : ''}`} {...tile('pm_due', '/pm')} icon={<LuClipboardCheck />} tone={c.pm_overdue ? 'red' : c.pm_due_soon ? 'yellow' : 'green'} />}
+              <Stat label="Open defects" value={c.open_defects} sub={`${c.critical_defects} critical`} {...tile('defects', '/defects')} icon={<LuTriangleAlert />} tone={c.critical_defects ? 'red' : c.open_defects ? 'yellow' : 'green'} />
+              {can('alerts.view') && <Stat label="Unreviewed alerts" value={c.unreviewed_alerts} sub={`${c.high_alerts} high severity`} {...tile('alerts', '/alerts')} icon={<LuBell />} tone={c.high_alerts ? 'red' : c.unreviewed_alerts ? 'yellow' : 'green'} />}
+              {fleet.data && <Stat label="Oil change due" value={n('oil_due')} sub="Within 3,000 mi or over" onClick={() => pick('oil_due')} active={filter === 'oil_due'} icon={<LuDroplet />} tone={n('oil_due') ? 'yellow' : 'green'} />}
+              {fleet.data && <Stat label="No ELD device" value={n('no_eld')} sub="Trucks without Samsara or Motive" onClick={() => pick('no_eld')} active={filter === 'no_eld'} icon={<LuCpu />} tone={n('no_eld') ? 'red' : 'green'} />}
+              {trailers.data && <Stat label="Trailers in yard" value={trl.filter((t) => trailerState(t) === 'yard').length} sub={`Available · ${trl.length} trailers total`} onClick={() => pickTrailer('yard')} active={tFilter === 'yard'} icon={<LuContainer />} tone="green" />}
+              {trailers.data && <Stat label="Trailers in use" value={trl.filter((t) => trailerState(t) === 'in_use').length} sub={`Attached to a truck · ${n('bobtail')} trucks out bobtail`} onClick={() => pickTrailer('in_use')} active={tFilter === 'in_use'} icon={<LuContainer />} tone="blue" />}
+              {fleet.data && <Stat label="Fault codes" value={n('faults')} sub="Units with engine faults (30 days)" onClick={() => pick('faults')} active={filter === 'faults'} icon={<LuCpu />} tone={n('faults') ? 'red' : 'green'} />}
               {can('invoices.view') && <Stat label="Invoices to approve" value={c.invoices_to_approve} sub={c.invoices_to_approve_cents !== undefined ? money(c.invoices_to_approve_cents) : undefined} to="/invoices?status=submitted" icon={<LuReceipt />} tone={c.invoices_to_approve ? 'blue' : 'green'} />}
               {can('workorders.view') && <Stat label="Open work orders" value={c.open_work_orders} to="/work-orders" icon={<LuWrench />} />}
               {can('documents.view') && <Stat label="Docs expiring (30d)" value={c.docs_expiring} sub={`${c.docs_expired} expired · ${c.driver_docs_expiring} driver CDL/medical`} to="/documents" icon={<LuFileText />} tone={c.docs_expired ? 'red' : c.docs_expiring ? 'yellow' : 'green'} />}
             </div>
+
+            {!!shop.data?.length && (
+              <Card title={<span>In the shop now <span className="font-normal text-slate-500">· {shop.data.length}{shop.data.some((v) => v.eta_passed) ? ` · ${shop.data.filter((v) => v.eta_passed).length} late` : ''}</span></span>} pad={false}
+                actions={<Link to="/shop" className="text-sm font-semibold text-blue-700">Shop tracking →</Link>}>
+                <ShopList rows={shop.data} compact />
+              </Card>
+            )}
+
+            {fleet.data && <FleetOverview rows={fleetRows} filter={filter} onFilter={setFilter} />}
+
+            {trailers.data && <TrailerOverview trailers={trl} filter={tFilter} onFilter={setTFilter} canAdd={can('equipment.edit')} onAdd={() => setAddTrailer(true)} />}
+            <EquipmentForm open={addTrailer} initial={addTrailer ? { type: 'trailer' } : null} onClose={() => setAddTrailer(false)} onSaved={() => { setAddTrailer(false); trailers.reload(); }} />
 
             <div className="grid gap-5 lg:grid-cols-2">
               {data.myWorkOrders.length > 0 && (

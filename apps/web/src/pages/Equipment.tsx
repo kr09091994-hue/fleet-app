@@ -1,8 +1,12 @@
+import { SendToShopModal, ShopVisitPanel } from './Shop';
+import { noEld } from '../components/FleetOverview';
+
+export const CAT_TEXT: Record<string, string> = { company: 'Company unit (company driver)', investor: 'Investor unit (company driver)', owner_operator: 'Owner-operator', lease: 'Lease' };
 import React, { useEffect, useState } from 'react';
 import { LuMapPin, LuPencil, LuPlus, LuPrinter, LuTriangleAlert, LuWrench } from 'react-icons/lu';
 import { patch, post } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { ago, date, dateTime, duration, label, miles, money, num } from '../lib/format';
+import { DRIVER_TYPES, ago, date, dateTime, duration, label, miles, money, num, phone } from '../lib/format';
 import { useApi, useDebounced } from '../lib/hooks';
 import { Link, navigate, useSearchParam } from '../lib/router';
 import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, LinkButton, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Select, Stat, StatusBadge, Table, Tabs, Textarea, useToast } from '../components/ui';
@@ -30,12 +34,13 @@ export function EquipmentList() {
           </div>
         </div>
         <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
-          <Table rows={data!} onRow={(r: any) => navigate(`/equipment/${r.id}`)} empty="No units found." cols={[
+          <Table rows={data!} onRow={(r: any) => navigate(`/equipment/${r.id}`)} empty="No units found."
+            rowClass={(r: any) => (noEld(r) ? 'bg-red-50! border-l-4 border-l-red-600' : '')} cols={[
             { key: 'unit_number', header: 'Unit', mobile: 'title', render: (r: any) => <span className="font-semibold text-slate-900">{r.unit_number}</span> },
             { key: 'type', header: 'Type', render: (r: any) => label(r.type) },
             { key: 'mm', header: 'Year / Make / Model', render: (r: any) => [r.year, r.make, r.model].filter(Boolean).join(' ') || '—', mobile: false },
             { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> },
-            { key: 'driver', header: 'Driver', render: (r: any) => r.current_driver ? <span>{r.current_driver} <span className="text-xs text-slate-500">({ago(r.out_at)})</span></span> : <span className="text-slate-400">In yard</span> },
+            { key: 'driver', header: 'Driver', render: (r: any) => r.current_driver ? <span>{r.hooked_to_unit && <b>On truck {r.hooked_to_unit} · </b>}{r.current_driver} <span className="text-xs text-slate-500">({ago(r.out_at)})</span></span> : <span className="text-slate-400">In yard</span> },
             { key: 'odo', header: 'Odometer', render: (r: any) => miles(r.current_odometer) },
             { key: 'pm', header: 'PM', render: (r: any) => <StatusBadge value={r.pm_status} /> },
             { key: 'def', header: 'Defects', render: (r: any) => r.open_defects ? <Badge tone={r.critical_defects ? 'red' : 'orange'}>{r.open_defects} open</Badge> : <span className="text-slate-400">—</span> },
@@ -58,7 +63,8 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
   const save = async () => {
     setBusy(true); setErr(null);
     const body: any = { unit_number: f.unit_number, type: f.type, trailer_subtype: f.trailer_subtype, year: f.year, make: f.make, model: f.model, vin: f.vin, plate: f.plate, plate_state: f.plate_state,
-      ownership: f.ownership, oil_type: f.oil_type || null, terminal_id: f.terminal_id || null, in_service_date: f.in_service_date || null, current_engine_hours: f.current_engine_hours, samsara_vehicle_id: f.samsara_vehicle_id, notes: f.notes };
+      ownership: f.ownership, oil_type: f.oil_type || null, terminal_id: f.terminal_id || null, in_service_date: f.in_service_date || null, current_engine_hours: f.current_engine_hours, samsara_vehicle_id: f.samsara_vehicle_id, notes: f.notes,
+      company: f.company || null, unit_category: f.unit_category || null, prepass_id: f.prepass_id || null, eld_provider: f.eld_provider || null, eld_serial: f.eld_serial || null };
     if (isNew) body.current_odometer = f.current_odometer;
     try { onSaved(isNew ? await post('/api/equipment', body) : await patch(`/api/equipment/${initial.id}`, body)); }
     catch (e) { setErr(e); } finally { setBusy(false); }
@@ -82,6 +88,12 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
         {isNew && <Field label="Current odometer" hint="Samsara will keep it updated if connected."><Input inputMode="numeric" value={f.current_odometer || ''} onChange={set('current_odometer')} /></Field>}
         <Field label="Engine / reefer hours"><Input inputMode="decimal" value={f.current_engine_hours ?? ''} onChange={set('current_engine_hours')} /></Field>
         <Field label="Oil type" hint="Shown in oil change alerts"><Input value={f.oil_type || ''} onChange={set('oil_type')} placeholder="e.g. 10w30 Rotella T5" /></Field>
+        <Field label="Company"><Input list="companies" value={f.company || ''} onChange={set('company')} placeholder="Atlantic Union / Atlantic Union Express" />
+          <datalist id="companies"><option value="Atlantic Union" /><option value="Atlantic Union Express" /></datalist></Field>
+        <Field label="Category"><Select value={f.unit_category || ''} onChange={set('unit_category')}><option value="">—</option>{Object.entries(CAT_TEXT).map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select></Field>
+        <Field label="PrePass / transponder #"><Input value={f.prepass_id || ''} onChange={set('prepass_id')} placeholder="e.g. 777849316 or Own PrePass" /></Field>
+        <Field label="ELD / camera system"><Select value={f.eld_provider || ''} onChange={set('eld_provider')}><option value="">—</option>{['Samsara', 'Samsara EX', 'Motive', 'Other', 'None'].map((o) => <option key={o} value={o}>{o}</option>)}</Select></Field>
+        <Field label="Device serial #"><Input value={f.eld_serial || ''} onChange={set('eld_serial')} className="uppercase font-mono" placeholder="e.g. G9VC-BM5-E8K" /></Field>
         <Field label="Samsara vehicle ID" hint="Filled automatically by Samsara sync."><Input value={f.samsara_vehicle_id || ''} onChange={set('samsara_vehicle_id')} /></Field>
         <Field label="Notes" className="sm:col-span-2"><Textarea value={f.notes || ''} onChange={set('notes')} /></Field>
       </div>
@@ -129,6 +141,7 @@ export function EquipmentDetail({ id }: { id: string }) {
           ]} />
           {tab === 'overview' && (
             <div className="grid gap-4 lg:grid-cols-2">
+              {downtime.find((d: any) => !d.ended_at) && <ShopVisitPanel visitId={downtime.find((d: any) => !d.ended_at).id} unit={e} onChanged={reload} />}
               <Card title="Details" actions={can('equipment.edit') && <div className="flex gap-1">
                 <Select className="h-8 w-36 text-xs" value="" onChange={(ev) => ev.target.value && setStatusModal(ev.target.value)}><option value="">Change status…</option>{['active', 'in_shop', 'oos', 'inactive', 'sold'].filter((s) => s !== e.status).map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select>
               </div>}>
@@ -139,10 +152,21 @@ export function EquipmentDetail({ id }: { id: string }) {
                   ['Last location', e.last_location ? <span className="inline-flex items-center gap-1"><LuMapPin />{e.last_location} <span className="text-xs text-slate-500">({ago(e.location_updated_at)})</span></span> : '—']]} />
                 {e.notes && <p className="mt-3 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm text-slate-700">{e.notes}</p>}
               </Card>
-              <Card title="Downtime" pad={false}>
+              <Card title="Company, PrePass & ELD device">
+                <KV items={[['Company', e.company || '—'], ['Category', e.unit_category ? <Badge tone={e.unit_category === 'company' ? 'blue' : e.unit_category === 'investor' ? 'purple' : 'gray'}>{CAT_TEXT[e.unit_category] ?? e.unit_category}</Badge> : '—'],
+                  ['PrePass / transponder', e.prepass_id ? <span className="font-mono">{e.prepass_id}</span> : '—'],
+                  ['ELD / camera system', !noEld(e) ? <Badge tone={/motive/i.test(e.eld_provider) ? 'blue' : 'gray'}>{e.eld_provider}</Badge> : <Badge tone="red">No ELD device</Badge>],
+                  ['Device serial #', e.eld_serial ? <span className="font-mono">{e.eld_serial}</span> : <span className="font-semibold text-red-700">Missing</span>],
+                  ['Samsara gateway (from Samsara)', e.samsara_gateway_serial ? <span className="font-mono">{e.samsara_gateway_serial}{e.samsara_gateway_model ? ` · ${e.samsara_gateway_model}` : ''}</span> : '—'],
+                  ['Motive', e.motive_vehicle_id ? <Badge tone="green">Linked</Badge> : '—']]} />
+                {e.eld_serial && e.samsara_gateway_serial && e.eld_serial.toUpperCase() !== e.samsara_gateway_serial.toUpperCase() && (
+                  <p className="mt-3 rounded-lg bg-amber-50 p-2 text-sm text-amber-800">⚠️ The serial on file ({e.eld_serial}) is different from the gateway Samsara reports ({e.samsara_gateway_serial}). Check which device is in this truck.</p>)}
+              </Card>
+              <Card title="Shop & downtime history" pad={false}>
                 <Table rows={downtime} empty="No downtime recorded." cols={[{ key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} />, mobile: 'title' }, { key: 'started_at', header: 'From', render: (r: any) => dateTime(r.started_at) },
                   { key: 'ended_at', header: 'To', render: (r: any) => r.ended_at ? dateTime(r.ended_at) : <Badge tone="red">Ongoing</Badge> },
-                  { key: 'dur', header: 'Duration', render: (r: any) => duration(((r.ended_at ? new Date(r.ended_at).getTime() : Date.now()) - new Date(r.started_at).getTime()) / 3600_000) }, { key: 'reason', header: 'Reason' }]} />
+                  { key: 'dur', header: 'Duration', render: (r: any) => duration(((r.ended_at ? new Date(r.ended_at).getTime() : Date.now()) - new Date(r.started_at).getTime()) / 3600_000) },
+                  { key: 'where_name', header: 'Where', render: (r: any) => r.where_name || '—' }, { key: 'reason', header: 'Reason' }]} />
               </Card>
               <Card title="Recent odometer readings" pad={false}>
                 <Table rows={odometer} empty="No readings." cols={[{ key: 'reading', header: 'Reading', render: (r: any) => miles(r.reading), mobile: 'title' }, { key: 'source', header: 'Source', render: (r: any) => label(r.source) }, { key: 'recorded_at', header: 'When', render: (r: any) => dateTime(r.recorded_at) }]} />
@@ -189,7 +213,8 @@ export function EquipmentDetail({ id }: { id: string }) {
           {tab === 'history' && <History table="equipment" id={e.id} />}
 
           <EquipmentForm open={edit} initial={e} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); toast('Unit saved'); }} />
-          <ReasonModal open={!!statusModal} onClose={() => setStatusModal(null)} title={`Change status to "${label(statusModal)}"`} confirm="Change status" danger={statusModal === 'oos'}
+          <SendToShopModal open={statusModal === 'in_shop' || statusModal === 'oos'} unit={e} status={statusModal === 'oos' ? 'oos' : 'in_shop'} onClose={() => setStatusModal(null)} onDone={() => { reload(); toast('Status changed'); }} />
+          <ReasonModal open={!!statusModal && statusModal !== 'in_shop' && statusModal !== 'oos'} onClose={() => setStatusModal(null)} title={`Change status to "${label(statusModal)}"`} confirm="Change status"
             onSubmit={async (reason) => { await post(`/api/equipment/${e.id}/status`, { status: statusModal, reason }); reload(); toast('Status changed'); }} />
           <OdometerModal open={odoModal} onClose={() => setOdoModal(false)} id={e.id} current={e.current_odometer} onDone={() => { reload(); toast('Odometer corrected'); }} />
           <BaselineModal row={baseline} equipmentId={e.id} onClose={() => setBaseline(null)} onDone={() => { reload(); toast('PM history saved'); }} />
@@ -277,10 +302,12 @@ export function Drivers() {
     <>
       <PageHeader title="Drivers" actions={<>{can('drivers.edit') && <Button icon={<LuPlus />} onClick={() => setEdit({})}>Add driver</Button>}</>} />
       <Card pad={false}>
-        <div className="border-b border-slate-100 p-3"><SearchBox value={search} onChange={setSearch} placeholder="Name, phone, employee ID…" /></div>
+        <div className="border-b border-slate-100 p-3"><SearchBox value={search} onChange={setSearch} placeholder="Name, phone, email, unit #…" /></div>
         <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
           <Table rows={data!} onRow={(r: any) => navigate(`/drivers/${r.id}`)} empty="No drivers yet." cols={[
-            { key: 'name', header: 'Name', mobile: 'title', render: (r: any) => <span className="font-semibold">{r.name}</span> }, { key: 'phone', header: 'Phone' },
+            { key: 'name', header: 'Name', mobile: 'title', render: (r: any) => <div><div className="font-semibold">{r.name}</div>{r.driver_type && <div className="text-xs text-slate-500">{DRIVER_TYPES[r.driver_type] ?? r.driver_type}</div>}</div> },
+            { key: 'phone', header: 'Phone', render: (r: any) => r.phone ? <div><a onClick={(e) => e.stopPropagation()} href={`tel:${r.phone}`} className="text-blue-700">{phone(r.phone)}</a>{r.phone2 && <div className="text-xs"><a onClick={(e) => e.stopPropagation()} href={`tel:${r.phone2}`} className="text-blue-700">{phone(r.phone2)}</a></div>}</div> : <span className="text-slate-400">—</span> },
+            { key: 'email', header: 'Email', render: (r: any) => r.email ? <a onClick={(e) => e.stopPropagation()} href={`mailto:${r.email}`} className="break-all text-blue-700">{r.email}</a> : <span className="text-slate-400">—</span> },
             { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }, { key: 'current_unit', header: 'Current unit', render: (r: any) => r.current_unit || '—' },
             { key: 'cdl_expiry', header: 'CDL expires', render: (r: any) => exp(r.cdl_expiry) }, { key: 'medical_expiry', header: 'Medical expires', render: (r: any) => exp(r.medical_expiry) },
             { key: 'alerts_30d', header: 'Alerts (30d)' }, { key: 'login', header: 'App login', render: (r: any) => r.user_id ? <Badge tone="green">Yes</Badge> : <Badge>No</Badge> }]} />
@@ -298,7 +325,7 @@ function DriverForm({ open, initial, onClose, onSaved }: { open: boolean; initia
   useEffect(() => { if (open) { setF({ status: 'active', ...(initial || {}) }); setErr(null); } }, [open]);
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
   const isNew = !initial?.id;
-  const fields = ['name', 'phone', 'employee_id', 'cdl_number', 'cdl_state', 'cdl_class', 'endorsements', 'cdl_expiry', 'medical_expiry', 'hire_date', 'status'];
+  const fields = ['name', 'phone', 'phone2', 'email', 'driver_type', 'notes', 'employee_id', 'cdl_number', 'cdl_state', 'cdl_class', 'endorsements', 'cdl_expiry', 'medical_expiry', 'hire_date', 'status'];
   return (
     <Modal open={open} onClose={onClose} title={isNew ? 'Add driver' : `Edit ${initial?.name}`} wide footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={busy} onClick={async () => {
       setBusy(true); setErr(null);
@@ -308,6 +335,10 @@ function DriverForm({ open, initial, onClose, onSaved }: { open: boolean; initia
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Full name" required error={err?.fields?.name}><Input value={f.name || ''} onChange={set('name')} /></Field>
         <Field label="Phone"><Input type="tel" value={f.phone || ''} onChange={set('phone')} /></Field>
+        <Field label="Second phone"><Input type="tel" value={f.phone2 || ''} onChange={set('phone2')} /></Field>
+        <Field label="Email"><Input type="email" value={f.email || ''} onChange={set('email')} /></Field>
+        <Field label="Driver type"><Select value={f.driver_type || ''} onChange={set('driver_type')}><option value="">—</option>{Object.entries(DRIVER_TYPES).map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select></Field>
+        <Field label="Notes" className="sm:col-span-2"><Input value={f.notes || ''} onChange={set('notes')} placeholder="e.g. team with …, ready 24/7" /></Field>
         <Field label="Employee ID"><Input value={f.employee_id || ''} onChange={set('employee_id')} /></Field>
         <Field label="Status"><Select value={f.status} onChange={set('status')}>{['active', 'inactive', 'terminated'].map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select></Field>
         <Field label="CDL number"><Input value={f.cdl_number || ''} onChange={set('cdl_number')} /></Field>
@@ -335,7 +366,7 @@ export function DriverDetail({ id }: { id: string }) {
         <>
           <PageHeader back="/drivers" title={d.name} subtitle={<StatusBadge value={d.status} />} actions={can('drivers.edit') && <Button variant="secondary" icon={<LuPencil />} onClick={() => setEdit(true)}>Edit</Button>} />
           <div className="grid gap-4 lg:grid-cols-2">
-            <Card title="Details"><KV items={[['Phone', d.phone], ['Email', d.email], ['Employee ID', d.employee_id], ['CDL', [d.cdl_class && `Class ${d.cdl_class}`, d.cdl_number, d.cdl_state].filter(Boolean).join(' · ')],
+            <Card title="Details"><KV items={[['Phone', d.phone ? <a href={`tel:${d.phone}`} className="text-blue-700">{phone(d.phone)}</a> : '—'], ['Second phone', d.phone2 ? <a href={`tel:${d.phone2}`} className="text-blue-700">{phone(d.phone2)}</a> : null], ['Email', d.email ? <a href={`mailto:${d.email}`} className="text-blue-700">{d.email}</a> : '—'], ['Type', d.driver_type ? DRIVER_TYPES[d.driver_type] : null], ['Notes', d.notes], ['Employee ID', d.employee_id], ['CDL', [d.cdl_class && `Class ${d.cdl_class}`, d.cdl_number, d.cdl_state].filter(Boolean).join(' · ')],
               ['Endorsements', d.endorsements], ['CDL expires', date(d.cdl_expiry)], ['Medical card expires', date(d.medical_expiry)], ['Hire date', date(d.hire_date)], ['Samsara', d.samsara_driver_id ? <Badge tone="green">Linked</Badge> : <Badge>Not linked</Badge>]]} /></Card>
             <Card title="Documents" pad={false}><Table rows={documents} empty="No documents." cols={[{ key: 'doc_type', header: 'Document', mobile: 'title' }, { key: 'number', header: 'Number' }, { key: 'expires_at', header: 'Expires', render: (r: any) => date(r.expires_at) }]} /></Card>
             <Card title="Check-ins / check-outs" pad={false} className="lg:col-span-2"><Table rows={checks} empty="None yet." cols={[{ key: 'occurred_at', header: 'When', render: (r: any) => dateTime(r.occurred_at), mobile: 'title' }, { key: 'type', header: '', render: (r: any) => <StatusBadge value={r.type} /> }, { key: 'unit_number', header: 'Unit' }, { key: 'odometer', header: 'Odometer', render: (r: any) => miles(r.odometer) }, { key: 'notes', header: 'Notes' }]} /></Card>

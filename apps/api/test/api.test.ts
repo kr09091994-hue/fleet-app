@@ -71,6 +71,8 @@ before(async () => {
       return new Response(JSON.stringify({ ok: false, description: 'unknown' }));
     }
     if (url.host !== 'samsara.test') return realFetch(input, init);
+    if (url.searchParams.get('after') === 'null' || url.searchParams.get('after') === 'undefined') return new Response(JSON.stringify({ message: 'invalid or expired pagination cursor' }), { status: 400 });
+    if (url.pathname === '/fleet/safety-events' && Number(url.searchParams.get('limit')) > 200) return new Response(JSON.stringify({ message: 'Limit must be <= 200' }), { status: 400 });
     const types = url.searchParams.get('types');
     const key = url.pathname + (types ? ':' + types.split(',')[0] : '');
     const fx = samsaraFixtures[key];

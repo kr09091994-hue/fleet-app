@@ -3,11 +3,12 @@ import { config } from '../lib/config.js';
 import { one, pool, q } from '../lib/db.js';
 import { notifyRoles, sendEmail, usersWithRoles } from '../lib/notify.js';
 import { demoTick, runFullSync, samsaraEnabled } from '../integrations/samsara.js';
+import { motiveEnabled, runMotiveSync } from '../integrations/motive.js';
 import { recalcPm } from '../services/pm.js';
 import { dailyOilSummary, pollUpdates, telegramEnabled } from '../integrations/telegram.js';
 import { getSettings } from '../services/settings.js';
 
-const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106, telegram_poll: 9107, telegram_daily: 9108 };
+const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106, telegram_poll: 9107, telegram_daily: 9108, motive_fast: 9109, motive_full: 9110 };
 
 async function withLock(name: string, fn: () => Promise<void>) {
   const client = await pool.connect();
@@ -67,6 +68,19 @@ export async function runReminders() {
   for (const t of long) {
     await notifyRoles(['dispatcher'], { type: 'out_too_long', title: `Unit ${t.unit_number} out ${t.hours}h`, body: `${t.driver_name} has had unit ${t.unit_number} checked out for ${t.hours} hours. Was it checked in?`, link: '/board', dedupeKey: `long:${t.check_out_id}` });
   }
+  // Trucks past their expected ready date at the shop: remind once per ready date (in the app + Telegram).
+  const late = await q(`SELECT dp.id, dp.expected_ready, e.unit_number, COALESCE(dp.shop_name, v.name, 'the shop') AS where_name
+    FROM downtime_periods dp JOIN equipment e ON e.id = dp.equipment_id LEFT JOIN vendors v ON v.id = dp.vendor_id
+    WHERE dp.ended_at IS NULL AND dp.expected_ready < current_date AND (dp.eta_reminded_for IS NULL OR dp.eta_reminded_for <> dp.expected_ready)`);
+  for (const v of late) {
+    const ready = new Date(v.expected_ready).toISOString().slice(0, 10);
+    await notifyRoles(['manager'], { type: 'shop_eta_passed', title: `Unit ${v.unit_number} not back from ${v.where_name}`, body: `It was expected ready on ${ready}. Call the shop and update the ready date.`, link: '/shop', dedupeKey: `shop_eta:${v.id}:${ready}` });
+    try {
+      const tg = await import('../integrations/telegram.js');
+      await tg.broadcast(`🔧 <b>Unit ${String(v.unit_number).replace(/[<>&]/g, '')}</b> was expected ready on ${ready} at ${String(v.where_name).replace(/[<>&]/g, '')}, still in the shop. Please call the shop.`);
+    } catch (e) { console.error('[shop eta]', (e as Error).message); }
+    await q(`UPDATE downtime_periods SET eta_reminded_for = expected_ready WHERE id = $1`, [v.id]);
+  }
   const ln = localNow();
   if (s.yard_check_required_daily && ln.hour >= s.yard_check_due_hour) {
     const done = await one(`SELECT 1 FROM yard_checks WHERE deleted_at IS NULL AND (submitted_at AT TIME ZONE $1)::date = $2::date`, [config.timezone, ln.date]);
@@ -124,5 +138,10 @@ export function startScheduler() {
       await q(`INSERT INTO job_runs (name, last_finished_at) VALUES ('telegram_daily_sent', now()) ON CONFLICT (name) DO UPDATE SET last_finished_at = now()`);
     }, 40_000);
   }
+  if (motiveEnabled()) {
+    every(config.motive.pollSeconds * 1000, 'motive_fast', async () => { await runMotiveSync('fast'); }, 15_000);
+    every(6 * 3600_000, 'motive_full', async () => { await runMotiveSync('all'); }, 25_000);
+  }
+  console.log(`[jobs] motive: ${motiveEnabled() ? 'live' : 'off'}`);
   console.log(`[jobs] scheduler started (samsara: ${samsaraEnabled() ? 'live' : config.samsara.demoMode ? 'demo' : 'off'})`);
 }

@@ -5,6 +5,7 @@ import { one, pool, q } from '../lib/db.js';
 import { HttpError, Router, badRequest, rateLimit } from '../lib/http.js';
 import { permissionsFor } from '../lib/permissions.js';
 import { getSettings } from '../services/settings.js';
+import { emailEnabled, findInvite } from '../services/invites.js';
 
 const normPhone = (p: string) => p.replace(/[^\d]/g, '').replace(/^1(\d{10})$/, '$1');
 
@@ -39,7 +40,28 @@ export function registerAuth(r: Router) {
   });
 
   // public: tells the sign-in page which sign-in options to show
-  r.get('/api/auth/options', async () => ({ driverLogin: (await getSettings()).driver_login_enabled }));
+  r.get('/api/auth/options', async () => ({ driverLogin: (await getSettings()).driver_login_enabled, emailEnabled: emailEnabled() }));
+
+  // ── Email invitations ──
+  r.get('/api/auth/invite/:token', async (ctx) => {
+    rateLimit(`invite:${ctx.ip}`, 30, 15 * 60_000);
+    const inv = await findInvite(ctx.params.token);
+    if (!inv) throw new HttpError(404, 'This invitation link is not valid any more (used or expired). Ask your manager to resend it.');
+    return { name: inv.name, email: inv.email };
+  });
+  r.post('/api/auth/invite/:token', async (ctx) => {
+    rateLimit(`invite:${ctx.ip}`, 30, 15 * 60_000);
+    const b = z.object({ password: z.string() }).parse(ctx.body);
+    validatePassword(b.password);
+    const inv = await findInvite(ctx.params.token);
+    if (!inv) throw new HttpError(404, 'This invitation link is not valid any more (used or expired). Ask your manager to resend it.');
+    await q(`UPDATE users SET password_hash = $2, must_change_password = false, failed_logins = 0, locked_until = NULL, updated_at = now() WHERE id = $1`, [inv.user_id, await hashSecret(b.password)]);
+    await q(`UPDATE user_invites SET used_at = now() WHERE id = $1`, [inv.id]);
+    const roles = (await q(`SELECT role FROM user_roles WHERE user_id = $1`, [inv.user_id])).map((x) => x.role);
+    await createSession(ctx, inv.user_id, roles.length === 1 && roles[0] === 'driver');
+    await audit(pool, { user: { id: inv.user_id } as any, ip: ctx.ip }, 'users', inv.user_id, 'update', null, { invitation: 'accepted' });
+    return { ok: true };
+  });
 
   r.post('/api/auth/logout', async (ctx) => {
     if (ctx.user) await audit(pool, ctx, 'users', ctx.user.id, 'logout', null, null);
@@ -50,8 +72,8 @@ export function registerAuth(r: Router) {
   r.get('/api/auth/me', async (ctx) => {
     if (!ctx.user) return { user: null };
     const u = ctx.user;
-    const extra = await one(`SELECT notification_prefs, terminal_id FROM users WHERE id = $1`, [u.id]);
-    return { user: { ...u, permissions: permissionsFor(u.roles), notification_prefs: extra?.notification_prefs, terminal_id: extra?.terminal_id } };
+    const extra = await one(`SELECT notification_prefs, terminal_id, must_change_password FROM users WHERE id = $1`, [u.id]);
+    return { user: { ...u, permissions: permissionsFor(u.roles), notification_prefs: extra?.notification_prefs, terminal_id: extra?.terminal_id, mustChangePassword: !!extra?.must_change_password } };
   });
 
   r.post('/api/auth/change-password', async (ctx) => {
@@ -60,7 +82,8 @@ export function registerAuth(r: Router) {
     const row = await one(`SELECT password_hash FROM users WHERE id = $1`, [u.id]);
     if (!(await verifySecret(b.current, row.password_hash))) throw badRequest('Current password is incorrect.');
     validatePassword(b.next);
-    await q(`UPDATE users SET password_hash = $2, updated_at = now(), updated_by = $1 WHERE id = $1`, [u.id, await hashSecret(b.next)]);
+    if (b.next === b.current) throw badRequest('Choose a new password, different from the temporary one.');
+    await q(`UPDATE users SET password_hash = $2, must_change_password = false, updated_at = now(), updated_by = $1 WHERE id = $1`, [u.id, await hashSecret(b.next)]);
     await q(`UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL`, [u.id, u.sessionId]);
     await audit(pool, ctx, 'users', u.id, 'update', null, { password: 'changed' });
     return { ok: true };

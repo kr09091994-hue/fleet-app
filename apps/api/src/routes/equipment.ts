@@ -6,6 +6,7 @@ import { Router, badRequest, notFound } from '../lib/http.js';
 import { recordOdometer, setEquipmentStatus } from '../services/equipment.js';
 import { recalcPm } from '../services/pm.js';
 import { normPhone } from './auth.js';
+import { applyShopFields, shopFields } from './shop.js';
 
 const EQ_TYPES = ['tractor', 'straight_truck', 'trailer', 'reefer', 'other'] as const;
 
@@ -22,6 +23,11 @@ const eqSchema = z.object({
   current_engine_hours: zOptNum,
   samsara_vehicle_id: zOptStr,
   oil_type: zOptStr,
+  company: zOptStr,
+  unit_category: z.enum(['company', 'investor', 'owner_operator', 'lease']).optional().nullable(),
+  prepass_id: zOptStr,
+  eld_provider: zOptStr,
+  eld_serial: zOptStr.transform((v) => (v ? v.toUpperCase() : v)),
   notes: zOptStr,
 });
 
@@ -33,11 +39,16 @@ const driverSchema = z.object({
   status: z.enum(['active', 'inactive', 'terminated']).optional(),
   terminal_id: z.string().uuid().optional().nullable(),
   samsara_driver_id: zOptStr,
+  email: zOptStr.transform((v) => (v ? v.toLowerCase() : v)),
+  phone2: zOptStr,
+  driver_type: z.enum(['company', 'owner_operator', 'lease', 'team', 'solo']).optional().nullable(),
+  notes: zOptStr,
 });
 
 const EQ_LIST = `
   SELECT e.*, t.name AS terminal_name,
     ot.out_at, d.name AS current_driver, d.id AS current_driver_id,
+    hk.unit_number AS hooked_to_unit, hk.id AS hooked_to_id,
     (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS open_defects,
     (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.severity = 'critical' AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS critical_defects,
     (SELECT count(*)::int FROM work_orders w WHERE w.equipment_id = e.id AND w.status IN ('open','in_progress','waiting_parts') AND w.deleted_at IS NULL) AS open_work_orders,
@@ -46,8 +57,9 @@ const EQ_LIST = `
     (SELECT min(expires_at) FROM documents doc WHERE doc.owner_type = 'equipment' AND doc.owner_id = e.id AND doc.deleted_at IS NULL) AS next_doc_expiry
   FROM equipment e
   LEFT JOIN terminals t ON t.id = e.terminal_id
-  LEFT JOIN open_trips ot ON ot.equipment_id = e.id
-  LEFT JOIN drivers d ON d.id = ot.driver_id`;
+  LEFT JOIN open_trips ot ON ot.equipment_id = e.id OR ot.trailer_id = e.id
+  LEFT JOIN drivers d ON d.id = ot.driver_id
+  LEFT JOIN equipment hk ON hk.id = ot.equipment_id AND ot.trailer_id = e.id`;
 
 export function registerEquipment(r: Router) {
   // ── Equipment ──
@@ -58,7 +70,8 @@ export function registerEquipment(r: Router) {
     if (type) { p.push(type.split(',')); where.push(`e.type = ANY($${p.length}::text[])`); }
     if (status) { p.push(status.split(',')); where.push(`e.status = ANY($${p.length}::text[])`); }
     if (terminal_id) { p.push(terminal_id); where.push(`e.terminal_id = $${p.length}`); }
-    if (search) { p.push(`%${search}%`); where.push(`(e.unit_number ILIKE $${p.length} OR e.vin ILIKE $${p.length} OR e.plate ILIKE $${p.length} OR e.make ILIKE $${p.length})`); }
+    if (search) { p.push(`%${search}%`); where.push(`(e.unit_number ILIKE $${p.length} OR e.vin ILIKE $${p.length} OR e.plate ILIKE $${p.length} OR e.make ILIKE $${p.length}
+      OR e.prepass_id ILIKE $${p.length} OR e.eld_serial ILIKE $${p.length} OR e.samsara_gateway_serial ILIKE $${p.length} OR e.company ILIKE $${p.length})`); }
     return q(`${EQ_LIST} WHERE ${where.join(' AND ')} ORDER BY e.unit_number`, p);
   });
 
@@ -76,7 +89,8 @@ export function registerEquipment(r: Router) {
       q(`SELECT e.*, d.name AS driver_name FROM samsara_events e LEFT JOIN drivers d ON d.id = e.driver_id WHERE e.equipment_id = $1 ORDER BY e.occurred_at DESC LIMIT 50`, [id]),
       q(`SELECT i.id, i.performed_at, i.status, i.result, i.odometer, s.name AS pm_name, u.name AS inspector_name FROM inspections i LEFT JOIN pm_schedules s ON s.id = i.pm_schedule_id JOIN users u ON u.id = i.inspector_id WHERE i.equipment_id = $1 AND i.deleted_at IS NULL ORDER BY i.performed_at DESC LIMIT 100`, [id]),
       costs ? q(`SELECT i.id, i.invoice_number, i.invoice_date, i.total_cents, i.status, v.name AS vendor_name FROM invoices i JOIN vendors v ON v.id = i.vendor_id WHERE i.equipment_id = $1 AND i.deleted_at IS NULL ORDER BY i.invoice_date DESC`, [id]) : Promise.resolve([]),
-      q(`SELECT * FROM downtime_periods WHERE equipment_id = $1 ORDER BY started_at DESC LIMIT 50`, [id]),
+      q(`SELECT dp.*, COALESCE(dp.shop_name, v.name) AS where_name, COALESCE(dp.shop_address, v.address) AS where_address, COALESCE(dp.shop_phone, v.phone) AS where_phone
+         FROM downtime_periods dp LEFT JOIN vendors v ON v.id = dp.vendor_id WHERE dp.equipment_id = $1 ORDER BY dp.started_at DESC LIMIT 50`, [id]),
       q(`SELECT reading, source, recorded_at FROM odometer_readings WHERE equipment_id = $1 ORDER BY recorded_at DESC LIMIT 20`, [id]),
     ]);
     let cost = null;
@@ -114,7 +128,7 @@ export function registerEquipment(r: Router) {
   });
 
   r.post('/api/equipment/:id/status', perm('equipment.edit'), async (ctx) => {
-    const b = z.object({ status: z.enum(['active', 'in_shop', 'oos', 'inactive', 'sold']), reason: z.string().trim().min(3, 'Give a reason') }).parse(ctx.body);
+    const b = z.object({ status: z.enum(['active', 'in_shop', 'oos', 'inactive', 'sold']), reason: z.string().trim().min(3, 'Give a reason'), shop: shopFields.optional() }).parse(ctx.body);
     return tx(async (db) => {
       if (b.status === 'active') {
         const crit = await one(`SELECT count(*)::int n FROM defects WHERE equipment_id = $1 AND severity = 'critical' AND status IN ('open','assigned','in_repair') AND deleted_at IS NULL`, [ctx.params.id], db);
@@ -125,6 +139,10 @@ export function registerEquipment(r: Router) {
         if (trip) throw badRequest('This unit is checked out. Check it in first.');
       }
       const row = await setEquipmentStatus(db, ctx, ctx.params.id, b.status, b.reason);
+      if (b.shop && (b.status === 'in_shop' || b.status === 'oos')) {
+        const open = await one(`SELECT id FROM downtime_periods WHERE equipment_id = $1 AND ended_at IS NULL`, [ctx.params.id], db);
+        if (open) await applyShopFields(db, ctx, open.id, b.shop, b.reason);
+      }
       if (b.status === 'sold') await db.query(`UPDATE equipment SET out_of_service_date = current_date WHERE id = $1`, [ctx.params.id]);
       return row;
     });
@@ -147,8 +165,8 @@ export function registerEquipment(r: Router) {
     const p: unknown[] = [];
     let where = 'd.deleted_at IS NULL';
     if (ctx.query.status) { p.push(ctx.query.status); where += ` AND d.status = $${p.length}`; }
-    if (ctx.query.search) { p.push(`%${ctx.query.search}%`); where += ` AND (d.name ILIKE $${p.length} OR d.phone ILIKE $${p.length} OR d.employee_id ILIKE $${p.length})`; }
-    return q(`SELECT d.*, u.email, ot.equipment_id AS current_equipment_id, e.unit_number AS current_unit,
+    if (ctx.query.search) { p.push(`%${ctx.query.search}%`); where += ` AND (d.name ILIKE $${p.length} OR d.phone ILIKE $${p.length} OR d.phone2 ILIKE $${p.length} OR d.email ILIKE $${p.length} OR d.employee_id ILIKE $${p.length} OR e.unit_number ILIKE $${p.length})`; }
+    return q(`SELECT d.*, COALESCE(d.email, u.email) AS email, ot.equipment_id AS current_equipment_id, e.unit_number AS current_unit,
       (SELECT count(*)::int FROM samsara_events s WHERE s.driver_id = d.id AND s.occurred_at > now() - interval '30 days') AS alerts_30d
       FROM drivers d LEFT JOIN users u ON u.id = d.user_id LEFT JOIN open_trips ot ON ot.driver_id = d.id LEFT JOIN equipment e ON e.id = ot.equipment_id
       WHERE ${where} ORDER BY d.name`, p);
@@ -171,11 +189,12 @@ export function registerEquipment(r: Router) {
 
   r.post('/api/drivers', perm('drivers.edit'), async (ctx) => {
     const b = driverSchema.parse(ctx.body);
-    return tx((db) => insertRow(db, ctx, 'drivers', { ...b, phone: b.phone ? normPhone(b.phone) : null }));
+    return tx((db) => insertRow(db, ctx, 'drivers', { ...b, phone: b.phone ? normPhone(b.phone) : null, phone2: b.phone2 ? normPhone(b.phone2) : null }));
   });
   r.patch('/api/drivers/:id', perm('drivers.edit'), async (ctx) => {
     const b = driverSchema.partial().parse(ctx.body);
     if (b.phone) b.phone = normPhone(b.phone);
+    if (b.phone2) b.phone2 = normPhone(b.phone2);
     return tx((db) => updateRow(db, ctx, 'drivers', ctx.params.id, b));
   });
   r.delete('/api/drivers/:id', perm('drivers.edit'), async (ctx) => tx((db) => softDelete(db, ctx, 'drivers', ctx.params.id)));

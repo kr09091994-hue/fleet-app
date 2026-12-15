@@ -96,6 +96,11 @@ export function registerRecords(r: Router) {
     enabled: samsaraEnabled(), demoMode: config.samsara.demoMode && !samsaraEnabled(), webhookConfigured: !!config.samsara.webhookSecret,
     webhookUrl: `${config.appUrl}/api/integrations/samsara/webhook`, state: await q(`SELECT * FROM samsara_sync_state ORDER BY resource`),
   }));
+  r.post('/api/integrations/motive/sync', perm('integrations.manage'), async () => {
+    const { runMotiveSync } = await import('../integrations/motive.js');
+    return { results: await runMotiveSync('all') };
+  });
+
   r.post('/api/integrations/samsara/sync', perm('integrations.manage'), async () => {
     if (!samsaraEnabled()) throw badRequest('Add SAMSARA_API_TOKEN to the server environment first.');
     return runFullSync('all');

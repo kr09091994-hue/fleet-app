@@ -1,10 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { LuArrowDown, LuArrowUp, LuDownload, LuMapPin } from 'react-icons/lu';
-import { ago, dateTime, duration, miles } from '../lib/format';
+import { ago, dateTime, duration, miles, phone } from '../lib/format';
 import { navigate } from '../lib/router';
 import { Badge, Card, Chips, SearchBox, StatusBadge, Table, cx } from './ui';
 
-export type FleetFilter = 'all' | 'out' | 'bobtail' | 'in_yard' | 'shop' | 'too_long' | 'oil_due' | 'pm_due' | 'defects' | 'faults' | 'alerts' | 'no_samsara';
+/** Truck with no Samsara / Motive device on file and none reporting: shown in red until it's entered. */
+export const noEld = (r: any) => !['trailer', 'reefer'].includes(r.type)
+  && (!r.eld_provider || /^(none|other)$/i.test(r.eld_provider))
+  && !r.in_samsara && !r.samsara_vehicle_id && !r.motive_vehicle_id;
+
+export type FleetFilter = 'all' | 'no_eld' | 'cat_company' | 'cat_investor' | 'out' | 'bobtail' | 'in_yard' | 'shop' | 'too_long' | 'oil_due' | 'pm_due' | 'defects' | 'faults' | 'alerts' | 'no_samsara';
 
 export const FLEET_FILTERS: { value: FleetFilter; label: string; test: (r: any) => boolean }[] = [
   { value: 'all', label: 'All units', test: () => true },
@@ -19,6 +24,9 @@ export const FLEET_FILTERS: { value: FleetFilter; label: string; test: (r: any) 
   { value: 'faults', label: 'Fault codes', test: (r) => r.open_faults > 0 },
   { value: 'alerts', label: 'Unreviewed alerts', test: (r) => r.open_alerts > 0 },
   { value: 'no_samsara', label: 'Not in Samsara', test: (r) => !r.in_samsara },
+  { value: 'no_eld', label: '🔴 No ELD device', test: (r) => noEld(r) },
+  { value: 'cat_company', label: 'Company units', test: (r) => r.unit_category === 'company' },
+  { value: 'cat_investor', label: 'Investor units', test: (r) => r.unit_category === 'investor' },
 ];
 
 const STATUS_TEXT: Record<string, string> = { out: 'Out', in_yard: 'In yard', in_shop: 'In shop', oos: 'Out of service' };
@@ -36,7 +44,7 @@ export function FleetOverview({ rows, filter, onFilter }: { rows: any[]; filter:
   const shown = useMemo(() => {
     const test = FLEET_FILTERS.find((f) => f.value === filter)?.test ?? (() => true);
     const s = search.trim().toLowerCase();
-    const list = rows.filter((r) => test(r) && (!s || [r.unit_number, r.driver_name, r.last_location, r.vin, r.trailer_number, r.last_fault]
+    const list = rows.filter((r) => test(r) && (!s || [r.unit_number, r.driver_name, r.driver_phone, r.driver_email, r.last_location, r.vin, r.trailer_number, r.last_fault, r.prepass_id, r.eld_serial, r.company, r.eld_provider]
       .some((v) => v && String(v).toLowerCase().includes(s))));
     const { key, dir } = sort;
     return [...list].sort((a, b) => {
@@ -55,9 +63,9 @@ export function FleetOverview({ rows, filter, onFilter }: { rows: any[]; filter:
   );
 
   const exportCsv = () => {
-    const head = ['Unit', 'Status', 'Driver', 'Out since', 'Trailer (blank = bobtail)', 'Location', 'Location updated', 'Odometer', 'Fuel %', 'Oil change', 'Oil miles left', 'PM', 'Open defects', 'Critical defects', 'Fault codes (30d)', 'Last fault', 'Unreviewed alerts', 'Open work orders', 'Last trip', 'Last trip at', 'Last trip driver', 'In Samsara', 'VIN'];
-    const lines = shown.map((r) => [r.unit_number, STATUS_TEXT[r.board_status], r.driver_name, r.out_at, r.trailer_number, r.last_location, r.location_updated_at, r.current_odometer, r.fuel_pct, r.oil_status, r.oil_miles_left, r.pm_status,
-      r.open_defects, r.critical_defects, r.open_faults, r.last_fault, r.open_alerts, r.open_work_orders, r.last_check_type === 'out' ? 'Checked out' : r.last_check_type === 'in' ? 'Checked in' : '', r.last_check_at, r.last_check_driver, r.in_samsara ? 'Yes' : 'No', r.vin]
+    const head = ['Unit', 'Status', 'Driver', 'Driver phone', 'Driver email', 'Out since', 'Trailer (blank = bobtail)', 'Location', 'Location updated', 'Odometer', 'Fuel %', 'Oil change', 'Oil miles left', 'PM', 'Open defects', 'Critical defects', 'Fault codes (30d)', 'Last fault', 'Unreviewed alerts', 'Open work orders', 'Last trip', 'Last trip at', 'Last trip driver', 'In Samsara', 'VIN', 'Company', 'Category', 'PrePass / transponder', 'ELD system', 'Device serial'];
+    const lines = shown.map((r) => [r.unit_number, STATUS_TEXT[r.board_status], r.driver_name, phone(r.driver_phone), r.driver_email, r.out_at, r.trailer_number, r.shop_visit_id ? `Shop: ${r.shop_name || 'not entered'}${r.expected_ready ? ` (ready by ${String(r.expected_ready).slice(0, 10)})` : ''}` : r.last_location, r.location_updated_at, r.current_odometer, r.fuel_pct, r.oil_status, r.oil_miles_left, r.pm_status,
+      r.open_defects, r.critical_defects, r.open_faults, r.last_fault, r.open_alerts, r.open_work_orders, r.last_check_type === 'out' ? 'Checked out' : r.last_check_type === 'in' ? 'Checked in' : '', r.last_check_at, r.last_check_driver, r.in_samsara ? 'Yes' : 'No', r.vin, r.company, r.unit_category, r.prepass_id, r.eld_provider, r.eld_serial]
       .map((v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(','));
     const blob = new Blob([[head.join(','), ...lines].join('\n')], { type: 'text/csv' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `fleet-overview-${new Date().toISOString().slice(0, 10)}.csv`; a.click(); URL.revokeObjectURL(a.href);
@@ -68,21 +76,28 @@ export function FleetOverview({ rows, filter, onFilter }: { rows: any[]; filter:
       actions={<button type="button" onClick={exportCsv} className="inline-flex items-center gap-1 text-sm font-semibold text-blue-700"><LuDownload /> Export</button>}>
       <div id="fleet-overview" className="space-y-3 border-b border-slate-100 px-4 py-3">
         <Chips value={filter} onChange={onFilter} options={FLEET_FILTERS.map((f) => ({ value: f.value, label: f.label, count: counts[f.value] }))} />
-        <div className="max-w-md"><SearchBox value={search} onChange={setSearch} placeholder="Search unit, driver, location, VIN…" /></div>
+        <div className="max-w-md"><SearchBox value={search} onChange={setSearch} placeholder="Search unit, driver, location, VIN, PrePass, serial…" /></div>
       </div>
       <Table rows={shown} empty="No units match this filter." onRow={(r: any) => navigate(`/equipment/${r.id}`)}
-        rowClass={(r: any) => cx(r.critical_defects > 0 || r.board_status === 'oos' ? 'border-l-4 border-l-red-500' : r.too_long || r.oil_status === 'overdue' ? 'border-l-4 border-l-amber-400' : '')}
+        rowClass={(r: any) => cx(noEld(r) ? 'bg-red-50! border-l-4 border-l-red-600' : r.critical_defects > 0 || r.board_status === 'oos' ? 'border-l-4 border-l-red-500' : r.too_long || r.oil_status === 'overdue' ? 'border-l-4 border-l-amber-400' : '')}
         cols={[
           { key: 'unit_number', header: <H k="unit_number">Unit</H>, mobile: 'title', render: (r: any) => (
             <div><div className="font-semibold text-slate-900">{r.unit_number}</div>
-              {!r.in_samsara && <div className="text-xs text-slate-400">Not in Samsara</div>}</div>) },
+              {noEld(r) && <div className="text-xs font-semibold text-red-700">No ELD device</div>}
+              <div className="text-xs text-slate-500">{[r.company === 'Atlantic Union Express' ? 'AU Express' : r.company === 'Atlantic Union' ? 'AU' : r.company, r.unit_category === 'company' ? 'Company' : r.unit_category === 'investor' ? 'Investor' : null, r.eld_provider].filter(Boolean).join(' · ') || (!r.in_samsara ? 'Not in Samsara' : '')}</div>
+              {r.prepass_id && <div className="font-mono text-[11px] text-slate-400">PP {r.prepass_id}</div>}</div>) },
           { key: 'board_status', header: <H k="board_status">Status</H>, render: (r: any) => (
             <div><StatusBadge value={r.board_status} text={STATUS_TEXT[r.board_status]} />
               {r.out_at && <div className={cx('mt-0.5 text-xs', r.too_long ? 'font-semibold text-amber-700' : 'text-slate-500')}>{duration(r.hours_out)}</div>}</div>) },
           { key: 'driver_name', header: <H k="driver_name">Driver</H>, render: (r: any) => r.driver_name
-            ? <div><div>{r.driver_name}</div><div className="text-xs text-slate-500">{r.trailer_number ? `Trailer ${r.trailer_number}` : 'Bobtail'}</div></div>
+            ? <div><div>{r.driver_name}</div>
+                {r.driver_phone && <a onClick={(e) => e.stopPropagation()} href={`tel:${r.driver_phone}`} className="text-xs text-blue-700">{phone(r.driver_phone)}</a>}
+                <div className="text-xs text-slate-500">{r.trailer_number ? `Trailer ${r.trailer_number}` : 'Bobtail'}</div></div>
             : <span className="text-slate-400">—</span> },
-          { key: 'location', header: <H k="location_updated_at">Location</H>, render: (r: any) => r.last_location || r.last_lat ? (
+          { key: 'location', header: <H k="location_updated_at">Location</H>, render: (r: any) => r.shop_visit_id ? (
+            <div className="max-w-[220px]"><div className="font-medium">🔧 {r.shop_name || 'Shop not entered'}</div>
+              <div className={cx('text-xs', r.shop_eta_passed ? 'font-semibold text-red-700' : 'text-slate-500')}>{r.expected_ready ? `Ready by ${String(r.expected_ready).slice(5, 10).replace('-', '/')}${r.shop_eta_passed ? ' (late)' : ''}` : 'No ready date'}{r.shop_status ? ` · ${String(r.shop_status).replace(/_/g, ' ')}` : ''}</div></div>
+          ) : r.last_location || r.last_lat ? (
             <div className="max-w-[220px]">
               <a onClick={(e) => e.stopPropagation()} target="_blank" rel="noreferrer" className="inline-flex items-start gap-1 text-blue-700 hover:underline"
                 href={r.last_lat ? `https://www.google.com/maps?q=${r.last_lat},${r.last_lng}` : `https://www.google.com/maps?q=${encodeURIComponent(r.last_location)}`}>
