@@ -131,6 +131,19 @@ export function registerReports(r: Router) {
     return { ok: true };
   });
 
+  // Inactive / sold trucks, kept apart from the working fleet: when, why, and who drove it last.
+  r.get('/api/inactive-units', perm('board.view'), async () => q(`
+    SELECT e.id, e.unit_number, e.type, e.status, e.company, e.unit_category, e.year, e.make, e.model, e.vin, e.plate, e.plate_state, e.current_odometer,
+      st.changed_at AS status_since, st.reason AS status_reason,
+      lc.driver_name AS last_driver, lc.occurred_at AS last_trip_at
+    FROM equipment e
+    LEFT JOIN LATERAL (SELECT a.changed_at, a.reason FROM audit_log a WHERE a.table_name = 'equipment' AND a.record_id = e.id AND a.action = 'status_change'
+                       ORDER BY a.changed_at DESC LIMIT 1) st ON true
+    LEFT JOIN LATERAL (SELECT d.name AS driver_name, c.occurred_at FROM check_events c JOIN drivers d ON d.id = c.driver_id
+                       WHERE c.equipment_id = e.id ORDER BY c.occurred_at DESC LIMIT 1) lc ON true
+    WHERE e.deleted_at IS NULL AND e.status IN ('inactive','sold') AND e.type NOT IN ('trailer','reefer')
+    ORDER BY st.changed_at DESC NULLS LAST, e.unit_number`));
+
   // Master fleet overview: one row per unit with driver, status, location, faults, PM and last trip.
   r.get('/api/fleet-overview', perm('board.view'), async () => {
     const s = await getSettings();
