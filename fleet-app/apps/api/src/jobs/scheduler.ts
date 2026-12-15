@@ -34,13 +34,28 @@ const localNow = () => {
   return { hour: Number(get('hour')), date: `${get('year')}-${get('month')}-${get('day')}` };
 };
 
+/** Telegram message for a driver's DOT medical card: once per stage (60 / 30 / 14 / 7 days, expired), then weekly while expired. */
+async function medicalTelegram(d: any, days: number, date: any, bucket: string) {
+  const day = new Date(date).toISOString().slice(0, 10);
+  const week = bucket === 'expired' ? ':' + Math.floor(Date.now() / (7 * 864e5)) : '';
+  const got = await q(`INSERT INTO reminder_log (key) VALUES ($1) ON CONFLICT DO NOTHING RETURNING key`, [`med:${d.id}:${day}:${bucket}${week}`]);
+  if (!got.length) return;
+  const name = String(d.name).replace(/[<>&]/g, '');
+  const text = days < 0
+    ? `🔴 <b>Medical card EXPIRED</b>\n${name} — expired ${day} (${-days} day${days === -1 ? '' : 's'} ago).\nThe driver cannot be checked out until the card is renewed.`
+    : `🩺 <b>Medical card expires in ${days} day${days === 1 ? '' : 's'}</b>\n${name} — expires ${day}.\nPlease get the new card and update it in the Fleet App (Medical cards).`;
+  try { const tg = await import('../integrations/telegram.js'); await tg.broadcast(text); } catch (e: any) { console.error('[medical telegram]', e.message); }
+}
+
 /** Document expirations, driver CDL/medical, units out too long, missed yard check. */
 export async function runReminders() {
   const s = await getSettings();
   const docs = await q(`SELECT doc.*, doc.expires_at - current_date AS days_left,
       CASE doc.owner_type WHEN 'equipment' THEN 'Unit ' || e.unit_number WHEN 'driver' THEN d.name ELSE 'Company' END AS owner_name
     FROM documents doc LEFT JOIN equipment e ON doc.owner_type = 'equipment' AND e.id = doc.owner_id LEFT JOIN drivers d ON doc.owner_type = 'driver' AND d.id = doc.owner_id
-    WHERE doc.deleted_at IS NULL AND doc.expires_at IS NOT NULL AND doc.expires_at <= current_date + (SELECT COALESCE(max(x), 60) FROM unnest(doc.reminder_days) x)`);
+    WHERE doc.deleted_at IS NULL AND doc.expires_at IS NOT NULL
+      AND NOT (doc.owner_type = 'driver' AND doc.doc_type ILIKE '%medical%') -- medical cards have their own reminders below
+      AND doc.expires_at <= current_date + (SELECT COALESCE(max(x), 60) FROM unnest(doc.reminder_days) x)`);
   for (const d of docs) {
     const threshold = d.days_left < 0 ? -1 : [...d.reminder_days].sort((a: number, b: number) => a - b).find((x: number) => d.days_left <= x);
     if (threshold === undefined || d.last_reminder_sent_for === threshold) continue;
@@ -53,14 +68,16 @@ export async function runReminders() {
     await q(`UPDATE documents SET last_reminder_sent_for = $2 WHERE id = $1`, [d.id, threshold]);
   }
   const drivers = await q(`SELECT id, name, cdl_expiry, medical_expiry, cdl_expiry - current_date AS cdl_days, medical_expiry - current_date AS med_days FROM drivers
-    WHERE deleted_at IS NULL AND status = 'active' AND (cdl_expiry <= current_date + 30 OR medical_expiry <= current_date + 30)`);
+    WHERE deleted_at IS NULL AND status = 'active' AND (cdl_expiry <= current_date + 30 OR medical_expiry <= current_date + 60)`);
   for (const d of drivers) {
     for (const [label, days, date] of [['CDL', d.cdl_days, d.cdl_expiry], ['DOT medical card', d.med_days, d.medical_expiry]] as const) {
-      if (days === null || days > 30) continue;
-      const bucket = days < 0 ? 'expired' : days <= 7 ? '7' : '30';
+      const isMed = label !== 'CDL';
+      if (days === null || days > (isMed ? 60 : 30)) continue;
+      const bucket = days < 0 ? 'expired' : days <= 7 ? '7' : isMed && days <= 14 ? '14' : days <= 30 ? '30' : '60';
+      if (isMed) await medicalTelegram(d, days, date, bucket);
       await notifyRoles(['manager', 'dispatcher'], { type: 'driver_doc', title: days < 0 ? `🔴 ${d.name}: ${label} EXPIRED` : `${d.name}: ${label} expires in ${days} days`,
-        body: `${label} ${days < 0 ? 'expired' : 'expires'} ${date}.${s.block_checkout_expired_driver_docs && days < 0 ? ' The driver cannot check out a unit until it is renewed.' : ''}`,
-        link: `/drivers/${d.id}`, dedupeKey: `driverdoc:${d.id}:${label}:${bucket}:${date}`, email: days < 0 || days <= 7 });
+        body: `${label} ${days < 0 ? 'expired' : 'expires'} ${new Date(date).toISOString().slice(0, 10)}.${s.block_checkout_expired_driver_docs && days < 0 ? ' The driver cannot check out a unit until it is renewed.' : ''}`,
+        link: isMed ? '/medical-cards' : `/drivers/${d.id}`, dedupeKey: `driverdoc:${d.id}:${label}:${bucket}:${date}`, email: days < 0 || days <= 7 });
     }
   }
   const long = await q(`SELECT t.*, e.unit_number, d.name AS driver_name, round(EXTRACT(EPOCH FROM (now() - t.out_at))/3600) AS hours FROM open_trips t JOIN equipment e ON e.id = t.equipment_id JOIN drivers d ON d.id = t.driver_id
