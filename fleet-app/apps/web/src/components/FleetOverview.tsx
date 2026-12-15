@@ -91,7 +91,9 @@ export function FleetOverview({ rows, filter, onFilter }: { rows: any[]; filter:
               {r.out_at && <div className={cx('mt-0.5 text-xs', r.too_long ? 'font-semibold text-amber-700' : 'text-slate-500')}>{duration(r.hours_out)}</div>}</div>) },
           { key: 'driver_name', header: <H k="driver_name">Driver</H>, render: (r: any) => r.driver_name
             ? <div><div>{r.driver_name}</div>
-                {r.driver_phone && <a onClick={(e) => e.stopPropagation()} href={`tel:${r.driver_phone}`} className="text-xs text-blue-700">{phone(r.driver_phone)}</a>}
+                {r.driver_phone && <a onClick={(e) => e.stopPropagation()} href={`tel:${r.driver_phone}`} className="block text-xs text-blue-700">{phone(r.driver_phone)}</a>}
+                {r.driver_phone2 && <a onClick={(e) => e.stopPropagation()} href={`tel:${r.driver_phone2}`} className="block text-xs text-blue-700">{phone(r.driver_phone2)}</a>}
+                {r.driver_email && <a onClick={(e) => e.stopPropagation()} href={`mailto:${r.driver_email}`} className="block max-w-[200px] truncate text-xs text-blue-700" title={r.driver_email}>{r.driver_email}</a>}
                 <div className="text-xs text-slate-500">{r.trailer_number ? `Trailer ${r.trailer_number}` : 'Bobtail'}</div></div>
             : <span className="text-slate-400">—</span> },
           { key: 'location', header: <H k="location_updated_at">Location</H>, render: (r: any) => r.shop_visit_id ? (
