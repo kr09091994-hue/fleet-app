@@ -2,7 +2,7 @@ import { QuickSearch } from './QuickSearch';
 import React, { useEffect, useState } from 'react';
 import {
   LuBell, LuChartColumn, LuClipboardCheck, LuClipboardList, LuContainer, LuEllipsis, LuFileText, LuHouse, LuLayoutDashboard, LuLogOut, LuMapPin,
-  LuReceipt, LuSettings, LuTriangleAlert, LuTruck, LuUser, LuUsers, LuWifiOff, LuWrench, LuSiren, LuX,
+  LuReceipt, LuSettings, LuTriangleAlert, LuTruck, LuUser, LuUsers, LuWifiOff, LuWrench, LuSiren, LuX, LuHeartPulse,
 } from 'react-icons/lu';
 import { useAuth } from '../lib/auth';
 import { useApi, useOnline } from '../lib/hooks';
@@ -31,6 +31,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/board', label: 'Status Board', icon: <LuMapPin />, perm: 'board.view' },
     { to: '/equipment', label: 'Equipment', icon: <LuContainer />, perm: 'board.view' },
     { to: '/drivers', label: 'Drivers', icon: <LuUsers />, perm: 'drivers.view' },
+    { to: '/medical-cards', label: 'Medical Cards', icon: <LuHeartPulse />, perm: 'drivers.view', badge: (c?.med_expired || 0) + (c?.med_expiring || 0), badgeTone: c?.med_expired ? 'red' : 'blue' },
     { to: '/defects', label: 'Defects', icon: <LuTriangleAlert />, perm: 'defects.viewAll', badge: c?.critical_defects || c?.open_defects, badgeTone: c?.critical_defects ? 'red' : 'blue' },
     { to: '/shop', label: 'Shop Tracking', icon: <LuWrench />, perm: 'board.view', badge: c?.in_shop + c?.oos || 0, badgeTone: 'blue' },
     { to: '/work-orders', label: 'Work Orders', icon: <LuWrench />, perm: 'workorders.view', badge: c?.open_work_orders, badgeTone: 'blue' },
