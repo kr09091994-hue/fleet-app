@@ -13,6 +13,7 @@ import { DefectDetail, DefectsList, WorkOrderDetail, WorkOrderNew, WorkOrdersLis
 import { InspectionForm, PmBoard, YardCheckNew, YardDetail, YardHistory } from './pages/Inspections';
 import { Alerts, Documents, InvoiceDetail, InvoiceForm, InvoicesList, Reports } from './pages/Office';
 import { Account, Settings } from './pages/Settings';
+import { MedicalCardsPage } from './pages/MedicalCards';
 
 type R = [string, (p: Record<string, string>) => React.ReactNode, string?];
 const ROUTES: R[] = [
@@ -24,6 +25,7 @@ const ROUTES: R[] = [
   ['/equipment/:id', (p) => <EquipmentDetail key={p.id} id={p.id} />, 'equipment.view'],
   ['/drivers', () => <Drivers />, 'drivers.view'],
   ['/drivers/:id', (p) => <DriverDetail key={p.id} id={p.id} />],
+  ['/medical-cards', () => <MedicalCardsPage />, 'drivers.view'],
   ['/defects', () => <DefectsList />, 'defects.viewAll'],
   ['/defects/:id', (p) => <DefectDetail key={p.id} id={p.id} />],
   ['/shop', () => <ShopPage />, 'board.view'],
