@@ -135,7 +135,7 @@ export function registerReports(r: Router) {
   r.get('/api/fleet-overview', perm('board.view'), async () => {
     const s = await getSettings();
     const rows = await q(`SELECT e.id, e.unit_number, e.type, e.status, e.vin, e.year, e.make, e.model,
-        e.company, e.unit_category, e.prepass_id, e.eld_provider, COALESCE(e.eld_serial, e.samsara_gateway_serial) AS eld_serial,
+        e.company, e.unit_category, e.prepass_id, e.eld_provider, COALESCE(e.eld_serial, e.samsara_gateway_serial) AS eld_serial, e.pt30_serial,
         e.current_odometer, e.odometer_updated_at, e.fuel_pct, e.last_location, e.last_lat, e.last_lng, e.location_updated_at,
         (e.samsara_vehicle_id IS NOT NULL) AS in_samsara, e.motive_vehicle_id,
         ot.out_at, d.name AS driver_name, d.phone AS driver_phone, d.phone2 AS driver_phone2, d.email AS driver_email, d.driver_type, tr.unit_number AS trailer_number,
@@ -183,20 +183,20 @@ export function registerReports(r: Router) {
     const TR = `e.type IN ('trailer','reefer')`;
     const conds: Record<string, string> = {
       unit: `NOT (${TR}) AND ${N('e.unit_number')}`,
-      eld: `(${N('e.eld_serial')} OR ${N('e.samsara_gateway_serial')} OR e.eld_provider ILIKE '%' || $2 || '%')`,
+      eld: `(${N('e.eld_serial')} OR ${N('e.samsara_gateway_serial')} OR ${N('e.pt30_serial')} OR e.eld_provider ILIKE '%' || $2 || '%')`,
       prepass: N('e.prepass_id'),
       plate: `NOT (${TR}) AND ${N('e.plate')}`,
       samsara: `(${N('e.samsara_gateway_serial')} OR ${N('e.samsara_vehicle_id')} OR (e.eld_provider ILIKE 'samsara%' AND ${N('e.eld_serial')}))`,
       trailer: `${TR} AND ${N('e.unit_number')}`,
       trailer_plate: `${TR} AND ${N('e.plate')}`,
     };
-    const all = `(${N('e.unit_number')} OR ${N('e.eld_serial')} OR ${N('e.samsara_gateway_serial')} OR ${N('e.prepass_id')} OR ${N('e.plate')} OR ${N('e.vin')}
+    const all = `(${N('e.unit_number')} OR ${N('e.eld_serial')} OR ${N('e.pt30_serial')} OR ${N('e.samsara_gateway_serial')} OR ${N('e.prepass_id')} OR ${N('e.plate')} OR ${N('e.vin')}
       OR ${N('e.samsara_vehicle_id')} OR ${N('e.motive_vehicle_id')} OR d.name ILIKE '%' || $2 || '%' OR hd.name ILIKE '%' || $2 || '%'
       OR (length($1) >= 4 AND (${N('d.phone')} OR ${N('d.phone2')})) OR d.email ILIKE '%' || $2 || '%')`;
     const where = conds[by] ?? all;
     const exactCol = by === 'eld' || by === 'samsara' ? 'COALESCE(e.eld_serial, e.samsara_gateway_serial)' : by === 'prepass' ? 'e.prepass_id' : by.includes('plate') ? 'e.plate' : 'e.unit_number';
     return q(`SELECT e.id, e.unit_number, e.type, e.trailer_subtype, e.status, e.company, e.unit_category, e.year, e.make, e.model, e.vin, e.plate, e.plate_state, e.yard_spot, e.load_status, e.notes,
-        e.prepass_id, e.eld_provider, e.eld_serial, e.samsara_gateway_serial, e.samsara_gateway_model, e.samsara_vehicle_id, e.motive_vehicle_id,
+        e.prepass_id, e.eld_provider, e.eld_serial, e.pt30_serial, e.samsara_gateway_serial, e.samsara_gateway_model, e.samsara_vehicle_id, e.motive_vehicle_id,
         e.current_odometer, e.odometer_updated_at, e.last_location, e.last_lat, e.last_lng, e.location_updated_at, e.fuel_pct,
         ot.out_at, d.name AS driver_name, d.phone AS driver_phone, d.phone2 AS driver_phone2, d.email AS driver_email, d.driver_type, tr.unit_number AS trailer_number, tr.plate AS trailer_plate, tr.id AS trailer_id,
         hk.unit_number AS hooked_to_unit, hk.id AS hooked_to_id, hd.name AS hooked_driver,

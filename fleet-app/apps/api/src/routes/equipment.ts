@@ -28,6 +28,7 @@ const eqSchema = z.object({
   prepass_id: zOptStr,
   eld_provider: zOptStr,
   eld_serial: zOptStr.transform((v) => (v ? v.toUpperCase() : v)),
+  pt30_serial: zOptStr.transform((v) => (v ? v.toUpperCase().replace(/\s+/g, '') : v)),
   yard_spot: zOptStr,
   load_status: z.enum(['loaded', 'empty']).optional().nullable(),
   notes: zOptStr,
