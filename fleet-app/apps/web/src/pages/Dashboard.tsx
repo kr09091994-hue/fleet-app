@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { LuDroplet, LuCpu, LuBell, LuClipboardList, LuFileText, LuReceipt, LuSiren, LuTriangleAlert, LuTruck, LuWrench, LuClipboardCheck, LuContainer } from 'react-icons/lu';
+import { LuDroplet, LuCpu, LuBell, LuClipboardList, LuFileText, LuReceipt, LuSiren, LuTriangleAlert, LuTruck, LuWrench, LuClipboardCheck, LuContainer, LuRadioTower } from 'react-icons/lu';
 import { useAuth } from '../lib/auth';
 import { ago, dateTime, label, miles, money } from '../lib/format';
 import { useApi } from '../lib/hooks';
 import { Link, navigate } from '../lib/router';
 import { FleetFilter, FleetOverview, FLEET_FILTERS } from '../components/FleetOverview';
 import { TrailerFilter, TrailerOverview, trailerState } from '../components/TrailerOverview';
+import { PrePassFilter, PrePassOverview } from '../components/PrePassOverview';
 import { EquipmentForm } from './Equipment';
 import { ShopList } from './Shop';
 import { Badge, Card, Empty, LinkButton, Loadable, PageHeader, Stat, StatusBadge, Table } from '../components/ui';
@@ -30,6 +31,15 @@ function OfficeDashboard() {
   const [tFilter, setTFilter] = useState<TrailerFilter>('all');
   const [addTrailer, setAddTrailer] = useState(false);
   const shop = useApi<any[]>(can('board.view') ? '/api/shop-visits' : null, { poll: 60_000 });
+  const prepass = useApi<any>(can('board.view') ? '/api/prepass' : null, { poll: 60_000 });
+  const [ppOpen, setPpOpen] = useState(false);
+  const [ppFilter, setPpFilter] = useState<PrePassFilter>('all');
+  const ppUsed = (prepass.data?.devices ?? []).filter((d: any) => d.unit_number).length;
+  const ppTotal = prepass.data?.devices?.length ?? 0;
+  const pickPrePass = () => {
+    setPpOpen((v) => !v); setPpFilter('all');
+    requestAnimationFrame(() => document.getElementById('prepass-overview')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  };
   const pickTrailer = (f: TrailerFilter) => {
     setTFilter((cur) => (cur === f ? 'all' : f));
     requestAnimationFrame(() => document.getElementById('trailer-overview')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
@@ -70,6 +80,7 @@ function OfficeDashboard() {
               {fleet.data && <Stat label="No ELD device" value={n('no_eld')} sub="Trucks without Samsara or Motive" onClick={() => pick('no_eld')} active={filter === 'no_eld'} icon={<LuCpu />} tone={n('no_eld') ? 'red' : 'green'} />}
               {trailers.data && <Stat label="Trailers in yard" value={trl.filter((t) => trailerState(t) === 'yard').length} sub={`Available · ${trl.length} trailers total`} onClick={() => pickTrailer('yard')} active={tFilter === 'yard'} icon={<LuContainer />} tone="green" />}
               {trailers.data && <Stat label="Trailers in use" value={trl.filter((t) => trailerState(t) === 'in_use').length} sub={`Attached to a truck · ${n('bobtail')} trucks out bobtail`} onClick={() => pickTrailer('in_use')} active={tFilter === 'in_use'} icon={<LuContainer />} tone="blue" />}
+              {prepass.data && <Stat label="PrePass" value={<>{ppUsed}<span className="text-slate-300"> / </span>{ppTotal}</>} sub={`${ppUsed} in use · ${ppTotal - ppUsed} available — tap to see`} onClick={pickPrePass} active={ppOpen} icon={<LuRadioTower />} tone="blue" />}
               {fleet.data && <Stat label="Fault codes" value={n('faults')} sub="Units with engine faults (30 days)" onClick={() => pick('faults')} active={filter === 'faults'} icon={<LuCpu />} tone={n('faults') ? 'red' : 'green'} />}
               {can('invoices.view') && <Stat label="Invoices to approve" value={c.invoices_to_approve} sub={c.invoices_to_approve_cents !== undefined ? money(c.invoices_to_approve_cents) : undefined} to="/invoices?status=submitted" icon={<LuReceipt />} tone={c.invoices_to_approve ? 'blue' : 'green'} />}
               {can('workorders.view') && <Stat label="Open work orders" value={c.open_work_orders} to="/work-orders" icon={<LuWrench />} />}
@@ -82,6 +93,8 @@ function OfficeDashboard() {
                 <ShopList rows={shop.data} compact />
               </Card>
             )}
+
+            {ppOpen && prepass.data && <PrePassOverview data={prepass.data} filter={ppFilter} onFilter={setPpFilter} onClose={() => setPpOpen(false)} canEdit={can('equipment.edit')} onChanged={prepass.reload} />}
 
             {fleet.data && <FleetOverview rows={fleetRows} filter={filter} onFilter={setFilter} />}
 

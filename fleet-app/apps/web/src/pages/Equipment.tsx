@@ -57,6 +57,7 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
   const [err, setErr] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const { data: terminals } = useApi<any[]>(open ? '/api/terminals' : null);
+  const { data: pp } = useApi<any>(open ? '/api/prepass' : null);
   useEffect(() => { if (open) { setF({ type: 'tractor', ownership: 'owned', ...(initial || {}) }); setErr(null); } }, [open]);
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
   const isNew = !initial?.id;
@@ -91,7 +92,8 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
         <Field label="Company"><Input list="companies" value={f.company || ''} onChange={set('company')} placeholder="Atlantic Union / Atlantic Union Express" />
           <datalist id="companies"><option value="Atlantic Union" /><option value="Atlantic Union Express" /></datalist></Field>
         <Field label="Category"><Select value={f.unit_category || ''} onChange={set('unit_category')}><option value="">—</option>{Object.entries(CAT_TEXT).map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select></Field>
-        <Field label="PrePass / transponder #"><Input value={f.prepass_id || ''} onChange={set('prepass_id')} placeholder="e.g. 777849316 or Own PrePass" /></Field>
+        <Field label="PrePass / transponder #" hint={pp ? `${pp.devices.filter((d: any) => !d.unit_number).length} available on your list — tap the box to pick one` : undefined}><Input list="prepass-available" value={f.prepass_id || ''} onChange={set('prepass_id')} placeholder="e.g. 777849316 or Own PrePass" />
+          <datalist id="prepass-available">{(pp?.devices ?? []).filter((d: any) => !d.unit_number).map((d: any) => <option key={d.id} value={d.serial}>Available</option>)}</datalist></Field>
         <Field label="ELD / camera system"><Select value={f.eld_provider || ''} onChange={set('eld_provider')}><option value="">—</option>{['Samsara', 'Samsara EX', 'Motive', 'Other', 'None'].map((o) => <option key={o} value={o}>{o}</option>)}</Select></Field>
         <Field label="Device serial #"><Input value={f.eld_serial || ''} onChange={set('eld_serial')} className="uppercase font-mono" placeholder="e.g. G9VC-BM5-E8K" /></Field>
         <Field label="Samsara vehicle ID" hint="Filled automatically by Samsara sync."><Input value={f.samsara_vehicle_id || ''} onChange={set('samsara_vehicle_id')} /></Field>
