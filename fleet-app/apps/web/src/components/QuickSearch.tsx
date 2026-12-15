@@ -3,13 +3,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { LuMapPin, LuPhone, LuSearch, LuX } from 'react-icons/lu';
 import { get } from '../lib/api';
-import { ago, label, miles } from '../lib/format';
+import { DRIVER_TYPES, ago, label, miles, phone } from '../lib/format';
 import { useDebounced } from '../lib/hooks';
 import { navigate } from '../lib/router';
 import { Badge, StatusBadge, cx } from './ui';
 
 const MODES = [
-  { value: 'all', label: 'Everything', ph: 'Unit, ELD serial, PrePass, plate, VIN, driver…' },
+  { value: 'all', label: 'Everything', ph: 'Unit, ELD serial, PrePass, plate, VIN, driver, phone, email…' },
   { value: 'unit', label: 'Unit #', ph: 'Truck unit number, e.g. 124' },
   { value: 'eld', label: 'ELD', ph: 'ELD / device serial, e.g. G9VC-BM5-E8K or AABL36…' },
   { value: 'prepass', label: 'PrePass', ph: 'PrePass / transponder #, e.g. 777849316' },
@@ -41,7 +41,8 @@ function ResultCard({ r, onOpen }: { r: any; onOpen: () => void }) {
       </div>
       <div className="grid gap-x-6 sm:grid-cols-2">
         <div>
-          {!tr && <Row k="Driver" v={r.driver_name ? <span>{r.driver_name}{r.driver_phone && <a onClick={(e) => e.stopPropagation()} href={`tel:${r.driver_phone}`} className="ml-1 inline-flex items-center gap-0.5 text-blue-700"><LuPhone className="h-3 w-3" />{r.driver_phone}</a>}</span> : r.status === 'active' ? 'In yard' : null} />}
+          {!tr && <Row k="Driver" v={r.driver_name ? <span>{r.driver_name}{r.driver_phone && <a onClick={(e) => e.stopPropagation()} href={`tel:${r.driver_phone}`} className="ml-1 inline-flex items-center gap-0.5 text-blue-700"><LuPhone className="h-3 w-3" />{phone(r.driver_phone)}</a>}{r.driver_type && <span className="ml-1 text-slate-500">· {DRIVER_TYPES[r.driver_type] ?? r.driver_type}</span>}</span> : r.status === 'active' ? 'In yard' : null} />}
+          {!tr && <Row k="Driver email" v={r.driver_email && <a onClick={(e) => e.stopPropagation()} href={`mailto:${r.driver_email}`} className="break-all text-blue-700">{r.driver_email}</a>} />}
           {!tr && <Row k="Trailer" v={r.out_at ? (r.trailer_number ? `${r.trailer_number}${r.trailer_plate ? ` · plate ${r.trailer_plate}` : ''}` : 'Bobtail') : null} />}
           {tr && <Row k="Attached to" v={r.hooked_to_unit ? `Truck ${r.hooked_to_unit}${r.hooked_driver ? ` · ${r.hooked_driver}` : ''}` : 'In yard (available)'} />}
           <Row k="ELD / camera" v={r.eld_provider || (r.samsara_vehicle_id ? 'Samsara' : r.motive_vehicle_id ? 'Motive' : null)} />
