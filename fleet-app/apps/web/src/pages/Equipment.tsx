@@ -129,7 +129,7 @@ export function EquipmentDetail({ id }: { id: string }) {
           {e.status === 'oos' && <div className="mb-4 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900"><b>OUT OF SERVICE.</b> This unit cannot be checked out until all critical defects are repaired.</div>}
           <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
             <Stat label="Odometer" value={<span className="text-2xl">{num(e.current_odometer)}</span>} sub={e.odometer_updated_at ? `updated ${ago(e.odometer_updated_at)}` : undefined} />
-            <Stat label="Driver" value={<span className="text-lg">{e.current_driver || 'In yard'}</span>} sub={e.out_at ? `out since ${dateTime(e.out_at)}` : undefined} />
+            <Stat label="Driver" value={<span className="text-lg">{e.current_driver || 'In yard'}</span>} sub={e.current_driver_phone ? <a href={`tel:${e.current_driver_phone}`} className="text-blue-700">{phone(e.current_driver_phone)}</a> : e.out_at ? `out since ${dateTime(e.out_at)}` : undefined} />
             <Stat label="Open defects" value={openDefects.length} tone={e.critical_defects ? 'red' : openDefects.length ? 'yellow' : 'green'} />
             <Stat label="PM" value={<StatusBadge value={e.pm_status} />} />
             {cost ? <Stat label="Maintenance cost" value={<span className="text-2xl">{money(cost.total)}</span>} sub={cost.cents_per_mile ? `${money(Math.round(cost.cents_per_mile))} / mile` : undefined} /> : <Stat label="Fuel" value={e.fuel_pct != null ? `${e.fuel_pct}%` : '—'} />}
@@ -152,6 +152,13 @@ export function EquipmentDetail({ id }: { id: string }) {
                   ['Last location', e.last_location ? <span className="inline-flex items-center gap-1"><LuMapPin />{e.last_location} <span className="text-xs text-slate-500">({ago(e.location_updated_at)})</span></span> : '—']]} />
                 {e.notes && <p className="mt-3 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm text-slate-700">{e.notes}</p>}
               </Card>
+              {e.current_driver && <Card title="Driver & contact" actions={e.current_driver_id && <Link to={`/drivers/${e.current_driver_id}`} className="text-xs font-semibold text-blue-700">Open driver</Link>}>
+                <KV items={[['Driver', <b>{e.current_driver}</b>], ['Type', e.current_driver_type ? DRIVER_TYPES[e.current_driver_type] ?? e.current_driver_type : null],
+                  ['Phone', e.current_driver_phone ? <a href={`tel:${e.current_driver_phone}`} className="text-blue-700">{phone(e.current_driver_phone)}</a> : <span className="text-slate-400">Not entered</span>],
+                  ['Second phone', e.current_driver_phone2 ? <a href={`tel:${e.current_driver_phone2}`} className="text-blue-700">{phone(e.current_driver_phone2)}</a> : null],
+                  ['Email', e.current_driver_email ? <a href={`mailto:${e.current_driver_email}`} className="break-all text-blue-700">{e.current_driver_email}</a> : <span className="text-slate-400">Not entered</span>],
+                  ['Out since', e.out_at ? dateTime(e.out_at) : null]]} />
+              </Card>}
               <Card title="Company, PrePass & ELD device">
                 <KV items={[['Company', e.company || '—'], ['Category', e.unit_category ? <Badge tone={e.unit_category === 'company' ? 'blue' : e.unit_category === 'investor' ? 'purple' : 'gray'}>{CAT_TEXT[e.unit_category] ?? e.unit_category}</Badge> : '—'],
                   ['PrePass / transponder', e.prepass_id ? <span className="font-mono">{e.prepass_id}</span> : '—'],
@@ -273,7 +280,7 @@ export function Board() {
           {rows.map((r) => (
             <Link key={r.id} to={`/equipment/${r.id}`} className={`rounded-xl border p-4 shadow-sm transition hover:shadow ${tone[r.board_status]}`}>
               <div className="flex items-start justify-between"><div><div className="text-xl font-bold text-slate-900">{r.unit_number}</div><div className="text-xs text-slate-500">{label(r.type)}</div></div><StatusBadge value={r.board_status} text={r.board_status === 'out' ? 'Out' : undefined} /></div>
-              {r.board_status === 'out' && <div className="mt-2 text-sm"><b>{r.driver_name}</b>{r.trailer_number && <> · {r.trailer_number}</>}<div className={r.too_long ? 'font-semibold text-red-700' : 'text-slate-600'}>Out {duration(r.hours_out)}{r.too_long && ' — check!'}</div></div>}
+              {r.board_status === 'out' && <div className="mt-2 text-sm"><b>{r.driver_name}</b>{r.trailer_number && <> · {r.trailer_number}</>}{r.driver_phone && <div><span onClick={(ev) => { ev.preventDefault(); ev.stopPropagation(); window.location.href = `tel:${r.driver_phone}`; }} className="cursor-pointer text-blue-700">📞 {phone(r.driver_phone)}</span></div>}<div className={r.too_long ? 'font-semibold text-red-700' : 'text-slate-600'}>Out {duration(r.hours_out)}{r.too_long && ' — check!'}</div></div>}
               <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600">
                 {r.current_odometer && <span>{num(r.current_odometer)} mi</span>}{r.fuel_pct != null && <span>Fuel {r.fuel_pct}%</span>}
                 {r.open_defects > 0 && <span className="font-semibold text-orange-700">{r.open_defects} defect{r.open_defects > 1 ? 's' : ''}</span>}
