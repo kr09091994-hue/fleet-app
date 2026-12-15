@@ -77,7 +77,8 @@ async function releaseFromShop(db: Db, ctx: C, equipmentId: string, exceptWoId: 
 
 export async function addPart(db: Db, ctx: C, woId: string, part: any) {
   await assertEditable(db, woId);
-  const row = await insertRow(db, ctx, 'work_order_parts', { work_order_id: woId, part_number: part.part_number ?? null, description: part.description, qty: part.qty ?? 1, unit_cost_cents: part.unit_cost_cents ?? 0 });
+  const row = await insertRow(db, ctx, 'work_order_parts', { work_order_id: woId, part_number: part.part_number ?? null, description: part.description, qty: part.qty ?? 1, unit_cost_cents: part.unit_cost_cents ?? 0,
+    serial_number: part.serial_number ?? null, supplier: part.supplier ?? null, warranty_months: part.warranty_months ?? null, warranty_miles: part.warranty_miles ?? null });
   await recalcTotals(db, woId);
   return row;
 }
