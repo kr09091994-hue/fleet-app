@@ -39,6 +39,10 @@ const driverSchema = z.object({
   status: z.enum(['active', 'inactive', 'terminated']).optional(),
   terminal_id: z.string().uuid().optional().nullable(),
   samsara_driver_id: zOptStr,
+  email: zOptStr.transform((v) => (v ? v.toLowerCase() : v)),
+  phone2: zOptStr,
+  driver_type: z.enum(['company', 'owner_operator', 'lease', 'team', 'solo']).optional().nullable(),
+  notes: zOptStr,
 });
 
 const EQ_LIST = `
@@ -161,8 +165,8 @@ export function registerEquipment(r: Router) {
     const p: unknown[] = [];
     let where = 'd.deleted_at IS NULL';
     if (ctx.query.status) { p.push(ctx.query.status); where += ` AND d.status = $${p.length}`; }
-    if (ctx.query.search) { p.push(`%${ctx.query.search}%`); where += ` AND (d.name ILIKE $${p.length} OR d.phone ILIKE $${p.length} OR d.employee_id ILIKE $${p.length})`; }
-    return q(`SELECT d.*, u.email, ot.equipment_id AS current_equipment_id, e.unit_number AS current_unit,
+    if (ctx.query.search) { p.push(`%${ctx.query.search}%`); where += ` AND (d.name ILIKE $${p.length} OR d.phone ILIKE $${p.length} OR d.phone2 ILIKE $${p.length} OR d.email ILIKE $${p.length} OR d.employee_id ILIKE $${p.length} OR e.unit_number ILIKE $${p.length})`; }
+    return q(`SELECT d.*, COALESCE(d.email, u.email) AS email, ot.equipment_id AS current_equipment_id, e.unit_number AS current_unit,
       (SELECT count(*)::int FROM samsara_events s WHERE s.driver_id = d.id AND s.occurred_at > now() - interval '30 days') AS alerts_30d
       FROM drivers d LEFT JOIN users u ON u.id = d.user_id LEFT JOIN open_trips ot ON ot.driver_id = d.id LEFT JOIN equipment e ON e.id = ot.equipment_id
       WHERE ${where} ORDER BY d.name`, p);
@@ -185,11 +189,12 @@ export function registerEquipment(r: Router) {
 
   r.post('/api/drivers', perm('drivers.edit'), async (ctx) => {
     const b = driverSchema.parse(ctx.body);
-    return tx((db) => insertRow(db, ctx, 'drivers', { ...b, phone: b.phone ? normPhone(b.phone) : null }));
+    return tx((db) => insertRow(db, ctx, 'drivers', { ...b, phone: b.phone ? normPhone(b.phone) : null, phone2: b.phone2 ? normPhone(b.phone2) : null }));
   });
   r.patch('/api/drivers/:id', perm('drivers.edit'), async (ctx) => {
     const b = driverSchema.partial().parse(ctx.body);
     if (b.phone) b.phone = normPhone(b.phone);
+    if (b.phone2) b.phone2 = normPhone(b.phone2);
     return tx((db) => updateRow(db, ctx, 'drivers', ctx.params.id, b));
   });
   r.delete('/api/drivers/:id', perm('drivers.edit'), async (ctx) => tx((db) => softDelete(db, ctx, 'drivers', ctx.params.id)));
