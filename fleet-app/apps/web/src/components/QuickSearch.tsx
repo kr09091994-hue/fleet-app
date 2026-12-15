@@ -28,7 +28,7 @@ function Row({ k, v }: { k: string; v: React.ReactNode }) {
 
 function ResultCard({ r, onOpen }: { r: any; onOpen: () => void }) {
   const tr = isTrailer(r);
-  const noDevice = !tr && !r.eld_provider && !r.samsara_vehicle_id && !r.motive_vehicle_id;
+  const noDevice = !tr && !r.eld_provider && !r.samsara_vehicle_id && !r.motive_vehicle_id && !r.pt30_serial;
   return (
     <button type="button" onClick={onOpen} className={cx('block w-full border-b border-slate-100 px-4 py-3 text-left hover:bg-blue-50', noDevice && 'bg-red-50')}>
       <div className="mb-1.5 flex flex-wrap items-center gap-2">
@@ -50,6 +50,7 @@ function ResultCard({ r, onOpen }: { r: any; onOpen: () => void }) {
           {tr && <Row k="Note" v={r.notes} />}
           <Row k="ELD / camera" v={r.eld_provider || (r.samsara_vehicle_id ? 'Samsara' : r.motive_vehicle_id ? 'Motive' : null)} />
           <Row k="Device serial" v={r.eld_serial && <span className="font-mono">{r.eld_serial}</span>} />
+          <Row k="PT30 ELD" v={r.pt30_serial && <span className="font-mono">{r.pt30_serial}</span>} />
           <Row k="Samsara gateway" v={r.samsara_gateway_serial && r.samsara_gateway_serial !== r.eld_serial && <span className="font-mono">{r.samsara_gateway_serial}{r.samsara_gateway_model ? ` (${r.samsara_gateway_model})` : ''}</span>} />
           <Row k="PrePass" v={r.prepass_id && <span className="font-mono">{r.prepass_id}</span>} />
         </div>

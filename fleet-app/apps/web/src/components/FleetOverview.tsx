@@ -7,7 +7,7 @@ import { Badge, Card, Chips, SearchBox, StatusBadge, Table, cx } from './ui';
 /** Truck with no Samsara / Motive device on file and none reporting: shown in red until it's entered. */
 export const noEld = (r: any) => !['trailer', 'reefer'].includes(r.type)
   && (!r.eld_provider || /^(none|other)$/i.test(r.eld_provider))
-  && !r.in_samsara && !r.samsara_vehicle_id && !r.motive_vehicle_id;
+  && !r.in_samsara && !r.samsara_vehicle_id && !r.motive_vehicle_id && !r.pt30_serial;
 
 export type FleetFilter = 'all' | 'no_eld' | 'cat_company' | 'cat_investor' | 'out' | 'bobtail' | 'in_yard' | 'shop' | 'too_long' | 'oil_due' | 'pm_due' | 'defects' | 'faults' | 'alerts' | 'no_samsara';
 
@@ -44,7 +44,7 @@ export function FleetOverview({ rows, filter, onFilter }: { rows: any[]; filter:
   const shown = useMemo(() => {
     const test = FLEET_FILTERS.find((f) => f.value === filter)?.test ?? (() => true);
     const s = search.trim().toLowerCase();
-    const list = rows.filter((r) => test(r) && (!s || [r.unit_number, r.driver_name, r.driver_phone, r.driver_email, r.last_location, r.vin, r.trailer_number, r.last_fault, r.prepass_id, r.eld_serial, r.company, r.eld_provider]
+    const list = rows.filter((r) => test(r) && (!s || [r.unit_number, r.driver_name, r.driver_phone, r.driver_email, r.last_location, r.vin, r.trailer_number, r.last_fault, r.prepass_id, r.eld_serial, r.pt30_serial, r.company, r.eld_provider]
       .some((v) => v && String(v).toLowerCase().includes(s))));
     const { key, dir } = sort;
     return [...list].sort((a, b) => {
@@ -63,9 +63,9 @@ export function FleetOverview({ rows, filter, onFilter }: { rows: any[]; filter:
   );
 
   const exportCsv = () => {
-    const head = ['Unit', 'Status', 'Driver', 'Driver phone', 'Driver email', 'Out since', 'Trailer (blank = bobtail)', 'Location', 'Location updated', 'Odometer', 'Fuel %', 'Oil change', 'Oil miles left', 'PM', 'Open defects', 'Critical defects', 'Fault codes (30d)', 'Last fault', 'Unreviewed alerts', 'Open work orders', 'Last trip', 'Last trip at', 'Last trip driver', 'In Samsara', 'VIN', 'Company', 'Category', 'PrePass / transponder', 'ELD system', 'Device serial'];
+    const head = ['Unit', 'Status', 'Driver', 'Driver phone', 'Driver email', 'Out since', 'Trailer (blank = bobtail)', 'Location', 'Location updated', 'Odometer', 'Fuel %', 'Oil change', 'Oil miles left', 'PM', 'Open defects', 'Critical defects', 'Fault codes (30d)', 'Last fault', 'Unreviewed alerts', 'Open work orders', 'Last trip', 'Last trip at', 'Last trip driver', 'In Samsara', 'VIN', 'Company', 'Category', 'PrePass / transponder', 'ELD system', 'Device serial', 'PT30 serial'];
     const lines = shown.map((r) => [r.unit_number, STATUS_TEXT[r.board_status], r.driver_name, phone(r.driver_phone), r.driver_email, r.out_at, r.trailer_number, r.shop_visit_id ? `Shop: ${r.shop_name || 'not entered'}${r.expected_ready ? ` (ready by ${String(r.expected_ready).slice(0, 10)})` : ''}` : r.last_location, r.location_updated_at, r.current_odometer, r.fuel_pct, r.oil_status, r.oil_miles_left, r.pm_status,
-      r.open_defects, r.critical_defects, r.open_faults, r.last_fault, r.open_alerts, r.open_work_orders, r.last_check_type === 'out' ? 'Checked out' : r.last_check_type === 'in' ? 'Checked in' : '', r.last_check_at, r.last_check_driver, r.in_samsara ? 'Yes' : 'No', r.vin, r.company, r.unit_category, r.prepass_id, r.eld_provider, r.eld_serial]
+      r.open_defects, r.critical_defects, r.open_faults, r.last_fault, r.open_alerts, r.open_work_orders, r.last_check_type === 'out' ? 'Checked out' : r.last_check_type === 'in' ? 'Checked in' : '', r.last_check_at, r.last_check_driver, r.in_samsara ? 'Yes' : 'No', r.vin, r.company, r.unit_category, r.prepass_id, r.eld_provider, r.eld_serial, r.pt30_serial]
       .map((v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(','));
     const blob = new Blob([[head.join(','), ...lines].join('\n')], { type: 'text/csv' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `fleet-overview-${new Date().toISOString().slice(0, 10)}.csv`; a.click(); URL.revokeObjectURL(a.href);
@@ -85,7 +85,8 @@ export function FleetOverview({ rows, filter, onFilter }: { rows: any[]; filter:
             <div><div className="font-semibold text-slate-900">{r.unit_number}</div>
               {noEld(r) && <div className="text-xs font-semibold text-red-700">No ELD device</div>}
               <div className="text-xs text-slate-500">{[r.company === 'Atlantic Union Express' ? 'AU Express' : r.company === 'Atlantic Union' ? 'AU' : r.company, r.unit_category === 'company' ? 'Company' : r.unit_category === 'investor' ? 'Investor' : null, r.eld_provider].filter(Boolean).join(' · ') || (!r.in_samsara ? 'Not in Samsara' : '')}</div>
-              {r.prepass_id && <div className="font-mono text-[11px] text-slate-400">PP {r.prepass_id}</div>}</div>) },
+              {r.prepass_id && <div className="font-mono text-[11px] text-slate-400">PP {r.prepass_id}</div>}
+              {r.pt30_serial && <div className="font-mono text-[11px] text-slate-400">PT30 {r.pt30_serial}</div>}</div>) },
           { key: 'board_status', header: <H k="board_status">Status</H>, render: (r: any) => (
             <div><StatusBadge value={r.board_status} text={STATUS_TEXT[r.board_status]} />
               {r.out_at && <div className={cx('mt-0.5 text-xs', r.too_long ? 'font-semibold text-amber-700' : 'text-slate-500')}>{duration(r.hours_out)}</div>}</div>) },
