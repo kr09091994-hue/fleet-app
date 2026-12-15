@@ -1,7 +1,7 @@
 // Check in/out, status board, defects, work orders.
 import { z } from 'zod';
 import { hasPerm, perm, requireUser } from '../lib/auth.js';
-import { pageParams, softDelete, updateRow, zOptInt, zOptNum, zOptStr } from '../lib/crud.js';
+import { pageParams, softDelete, updateRow, zOptDate, zOptInt, zOptNum, zOptStr } from '../lib/crud.js';
 import { one, pool, q, tx } from '../lib/db.js';
 import { Router, badRequest, forbidden, notFound } from '../lib/http.js';
 import { checkoutBlockers, submitCheck } from '../services/checkin.js';
@@ -41,12 +41,27 @@ const DEFECT_SELECT = `SELECT d.*, e.unit_number, e.type AS equipment_type, e.st
   LEFT JOIN work_orders w ON w.id = d.work_order_id`;
 
 const WO_SELECT = (costs: boolean) => `SELECT w.id, w.wo_number, w.equipment_id, w.source, w.category, w.description, w.status, w.priority, w.assigned_to,
-  w.opened_at, w.started_at, w.completed_at, w.odometer, w.engine_hours, w.labor_hours, w.warranty, w.resolution, w.signed_by, w.signed_at, w.locked_at,
+  w.opened_at, w.started_at, w.completed_at, w.odometer, w.engine_hours, w.labor_hours, w.warranty, w.warranty_type, w.warranty_provider, w.warranty_claim_number, w.warranty_status, w.warranty_filed_at,
+  w.warranty_claimed_cents, w.warranty_recovered_cents, w.warranty_contact, w.warranty_notes, w.resolution, w.signed_by, w.signed_at, w.locked_at,
   w.invoice_id, w.created_at, w.created_by, w.updated_at,
   ${costs ? 'w.labor_rate_cents, w.parts_cost_cents, w.total_cost_cents,' : ''}
   e.unit_number, e.type AS equipment_type, u.name AS assigned_to_name, s.name AS signed_by_name, c.name AS created_by_name
   FROM work_orders w JOIN equipment e ON e.id = w.equipment_id LEFT JOIN users u ON u.id = w.assigned_to
   LEFT JOIN users s ON s.id = w.signed_by LEFT JOIN users c ON c.id = w.created_by`;
+
+async function partWarranties(equipmentId: string, excludeWoId: string | null) {
+  return q(`SELECT p.id, p.part_number, p.description, p.serial_number, p.supplier, p.warranty_months, p.warranty_miles,
+      w.id AS work_order_id, w.wo_number, COALESCE(w.completed_at, w.opened_at)::date AS installed_on, w.odometer AS installed_odometer,
+      (COALESCE(w.completed_at, w.opened_at) + make_interval(months => p.warranty_months))::date AS warranty_until,
+      CASE WHEN p.warranty_miles IS NOT NULL AND w.odometer IS NOT NULL THEN w.odometer + p.warranty_miles END AS warranty_until_odometer,
+      e.current_odometer
+    FROM work_order_parts p JOIN work_orders w ON w.id = p.work_order_id JOIN equipment e ON e.id = w.equipment_id
+    WHERE w.equipment_id = $1 AND p.deleted_at IS NULL AND w.deleted_at IS NULL AND w.status <> 'cancelled' AND ($2::uuid IS NULL OR w.id <> $2)
+      AND (p.warranty_months IS NOT NULL OR p.warranty_miles IS NOT NULL)
+      AND (p.warranty_months IS NULL OR COALESCE(w.completed_at, w.opened_at) + make_interval(months => p.warranty_months) >= now())
+      AND (p.warranty_miles IS NULL OR w.odometer IS NULL OR e.current_odometer IS NULL OR e.current_odometer <= w.odometer + p.warranty_miles)
+    ORDER BY warranty_until NULLS LAST`, [equipmentId, excludeWoId]);
+}
 
 export function registerOperations(r: Router) {
   // ── Check in / out ──
@@ -180,6 +195,8 @@ export function registerOperations(r: Router) {
     if (st === 'active') where.push(`w.status IN ('open','in_progress','waiting_parts')`);
     else if (st !== 'all') { p.push(st.split(',')); where.push(`w.status = ANY($${p.length}::text[])`); }
     if (ctx.query.equipment_id) { p.push(ctx.query.equipment_id); where.push(`w.equipment_id = $${p.length}`); }
+    if (ctx.query.warranty === '1') where.push(`w.warranty`);
+    if (ctx.query.warranty === 'open') where.push(`w.warranty AND COALESCE(w.warranty_status, 'not_filed') NOT IN ('paid','denied')`);
     if (ctx.query.assigned_to === 'me') { p.push(ctx.user!.id); where.push(`w.assigned_to = $${p.length}`); }
     if (ctx.query.category) { p.push(ctx.query.category); where.push(`w.category = $${p.length}`); }
     if (ctx.query.from) { p.push(ctx.query.from); where.push(`w.opened_at >= $${p.length}::date`); }
@@ -197,7 +214,8 @@ export function registerOperations(r: Router) {
       q(`SELECT id, description, severity, status FROM defects WHERE work_order_id = $1 AND deleted_at IS NULL`, [wo.id]),
       wo.invoice_id && costs ? one(`SELECT i.id, i.invoice_number, i.total_cents, i.status, v.name AS vendor_name FROM invoices i JOIN vendors v ON v.id = i.vendor_id WHERE i.id = $1`, [wo.invoice_id]) : null,
     ]);
-    return { ...wo, parts, defects, invoice };
+    const unitWarranties = await partWarranties(wo.equipment_id, wo.id);
+    return { ...wo, parts, defects, invoice, unit_warranties: unitWarranties };
   });
 
   r.post('/api/work-orders', perm('workorders.edit'), async (ctx) => {
@@ -213,9 +231,34 @@ export function registerOperations(r: Router) {
   });
 
   r.post('/api/work-orders/:id/parts', perm('workorders.edit'), async (ctx) => {
-    const b = z.object({ part_number: zOptStr, description: z.string().trim().min(1), qty: z.number().positive().default(1), unit_cost_cents: z.number().int().min(0).default(0) }).parse(ctx.body);
+    const b = z.object({ part_number: zOptStr, description: z.string().trim().min(1), qty: z.number().positive().default(1), unit_cost_cents: z.number().int().min(0).default(0),
+      serial_number: zOptStr, supplier: zOptStr, warranty_months: zOptInt, warranty_miles: zOptInt }).parse(ctx.body);
     return tx((db) => addPart(db, ctx, ctx.params.id, b));
   });
+  // Warranty claim: can be updated even after the work order is completed and locked (claims are paid later).
+  r.patch('/api/work-orders/:id/warranty', perm('workorders.edit'), async (ctx) => {
+    const b = z.object({
+      warranty: z.boolean().optional(),
+      warranty_type: z.enum(['oem', 'extended', 'parts', 'shop_workmanship', 'other']).optional().nullable(),
+      warranty_provider: zOptStr, warranty_claim_number: zOptStr, warranty_contact: zOptStr, warranty_notes: zOptStr,
+      warranty_status: z.enum(['not_filed', 'filed', 'in_review', 'approved', 'denied', 'paid']).optional().nullable(),
+      warranty_filed_at: zOptDate,
+      warranty_claimed_cents: z.number().int().min(0).optional().nullable(),
+      warranty_recovered_cents: z.number().int().min(0).optional().nullable(),
+    }).parse(ctx.body);
+    return tx((db) => updateRow(db, ctx, 'work_orders', ctx.params.id, b, { reason: 'Warranty claim updated' }));
+  });
+  r.patch('/api/work-orders/:id/parts/:partId/warranty', perm('workorders.edit'), async (ctx) => {
+    const b = z.object({ serial_number: zOptStr, supplier: zOptStr, warranty_months: zOptInt, warranty_miles: zOptInt }).parse(ctx.body);
+    return tx(async (db) => {
+      const p = await one(`SELECT id FROM work_order_parts WHERE id = $1 AND work_order_id = $2 AND deleted_at IS NULL`, [ctx.params.partId, ctx.params.id], db);
+      if (!p) throw badRequest('Part not found');
+      return updateRow(db, ctx, 'work_order_parts', p.id, b);
+    });
+  });
+  // Parts on a unit that are still under warranty (by time and/or miles).
+  r.get('/api/equipment/:id/part-warranties', perm('workorders.view'), async (ctx) => partWarranties(ctx.params.id, null));
+
   r.delete('/api/work-orders/:id/parts/:partId', perm('workorders.edit'), async (ctx) => tx((db) => removePart(db, ctx, ctx.params.id, ctx.params.partId).then(() => ({ ok: true }))));
 
   r.post('/api/work-orders/:id/complete', perm('workorders.edit'), async (ctx) => {

@@ -131,6 +131,18 @@ export function registerReports(r: Router) {
     return { ok: true };
   });
 
+  // DOT medical cards: every active driver, soonest expiry first, with the card copy on file (if any).
+  r.get('/api/medical-cards', perm('drivers.view'), async () => q(`
+    SELECT d.id, d.name, d.phone, d.email, d.driver_type, d.medical_expiry, d.medical_expiry - current_date AS days_left,
+      e.unit_number AS current_unit, e.id AS current_equipment_id,
+      doc.id AS doc_id, doc.number AS card_number, doc.issued_at, doc.file_id, doc.notes AS doc_notes
+    FROM drivers d
+    LEFT JOIN open_trips ot ON ot.driver_id = d.id LEFT JOIN equipment e ON e.id = ot.equipment_id
+    LEFT JOIN LATERAL (SELECT x.* FROM documents x WHERE x.owner_type = 'driver' AND x.owner_id = d.id AND x.deleted_at IS NULL AND x.doc_type ILIKE '%medical%'
+                       ORDER BY x.expires_at DESC NULLS LAST, x.created_at DESC LIMIT 1) doc ON true
+    WHERE d.deleted_at IS NULL AND d.status = 'active'
+    ORDER BY d.medical_expiry NULLS FIRST, d.name`));
+
   // Inactive / sold trucks, kept apart from the working fleet: when, why, and who drove it last.
   r.get('/api/inactive-units', perm('board.view'), async () => q(`
     SELECT e.id, e.unit_number, e.type, e.status, e.company, e.unit_category, e.year, e.make, e.model, e.vin, e.plate, e.plate_state, e.current_odometer,
@@ -256,6 +268,8 @@ export function registerReports(r: Router) {
       (SELECT count(*)::int FROM documents WHERE deleted_at IS NULL AND expires_at <= current_date + 30) AS docs_expiring,
       (SELECT count(*)::int FROM documents WHERE deleted_at IS NULL AND expires_at < current_date) AS docs_expired,
       (SELECT count(*)::int FROM drivers WHERE deleted_at IS NULL AND status = 'active' AND (cdl_expiry <= current_date + 30 OR medical_expiry <= current_date + 30)) AS driver_docs_expiring,
+      (SELECT count(*)::int FROM drivers WHERE deleted_at IS NULL AND status = 'active' AND medical_expiry < current_date) AS med_expired,
+      (SELECT count(*)::int FROM drivers WHERE deleted_at IS NULL AND status = 'active' AND medical_expiry BETWEEN current_date AND current_date + 30) AS med_expiring,
       (SELECT count(*)::int FROM open_trips WHERE out_at < now() - ($1 || ' hours')::interval) AS out_too_long,
       (SELECT max(submitted_at) FROM yard_checks WHERE deleted_at IS NULL) AS last_yard_check,
       (SELECT EXISTS (SELECT 1 FROM yard_checks WHERE deleted_at IS NULL AND (submitted_at AT TIME ZONE $2)::date = (now() AT TIME ZONE $2)::date)) AS yard_done_today`, [String(s.out_too_long_hours), config.timezone])]);
