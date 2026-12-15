@@ -308,7 +308,7 @@ function TrailerPicker({ type, mode, setMode, trailerId, setTrailerId, newTraile
         <Field label="Trailer" hint={type === 'in' && currentTrailerNumber ? `Left with trailer ${currentTrailerNumber}. Pick a different one if it was swapped.` : 'Not in the list? Choose "Type a trailer number" and it will be added.'}>
           <Select value={trailerId} onChange={(e) => { setTrailerId(e.target.value); if (e.target.value !== '__new') setNewTrailer(''); }}>
             <option value="">Select trailer…</option>
-            {free.map((t) => <option key={t.id} value={t.id}>{t.unit_number}{t.trailer_subtype ? ` — ${label(t.trailer_subtype)}` : t.type === 'reefer' ? ' — Reefer' : ''}{t.id === currentTrailerId ? ' (on this truck)' : ''}</option>)}
+            {free.map((t) => <option key={t.id} value={t.id}>{t.unit_number}{t.trailer_subtype ? ` — ${label(t.trailer_subtype)}` : t.type === 'reefer' ? ' — Reefer' : ''}{t.id === currentTrailerId ? ' (on this truck)' : ''}{t.id !== currentTrailerId && t.yard_spot ? ` · spot ${t.yard_spot}` : ''}{t.load_status === 'loaded' ? ' · LOADED' : t.load_status === 'empty' ? ' · empty' : ''}</option>)}
             <option value="__new">+ Type a trailer number…</option>
           </Select>
           {typing && <Input className="mt-2" autoFocus placeholder="Trailer number, e.g. 5301" value={newTrailer} onChange={(e) => setNewTrailer(e.target.value.toUpperCase())} />}

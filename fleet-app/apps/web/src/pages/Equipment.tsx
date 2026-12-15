@@ -66,6 +66,7 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
     const body: any = { unit_number: f.unit_number, type: f.type, trailer_subtype: f.trailer_subtype, year: f.year, make: f.make, model: f.model, vin: f.vin, plate: f.plate, plate_state: f.plate_state,
       ownership: f.ownership, oil_type: f.oil_type || null, terminal_id: f.terminal_id || null, in_service_date: f.in_service_date || null, current_engine_hours: f.current_engine_hours, samsara_vehicle_id: f.samsara_vehicle_id, notes: f.notes,
       company: f.company || null, unit_category: f.unit_category || null, prepass_id: f.prepass_id || null, eld_provider: f.eld_provider || null, eld_serial: f.eld_serial || null };
+    if (['trailer', 'reefer'].includes(f.type)) { body.yard_spot = f.yard_spot || null; body.load_status = f.load_status || null; }
     if (isNew) body.current_odometer = f.current_odometer;
     try { onSaved(isNew ? await post('/api/equipment', body) : await patch(`/api/equipment/${initial.id}`, body)); }
     catch (e) { setErr(e); } finally { setBusy(false); }
@@ -77,6 +78,8 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
         <Field label="Unit #" required error={fe.unit_number}><Input value={f.unit_number || ''} onChange={set('unit_number')} /></Field>
         <Field label="Type" required><Select value={f.type} onChange={set('type')}>{TYPES.map((t) => <option key={t} value={t}>{label(t)}</option>)}</Select></Field>
         {['trailer', 'reefer'].includes(f.type) && <Field label="Trailer type"><Select value={f.trailer_subtype || ''} onChange={set('trailer_subtype')}><option value="">—</option>{['dry_van', 'reefer', 'flatbed', 'step_deck', 'tanker', 'container_chassis', 'other'].map((t) => <option key={t} value={t}>{label(t)}</option>)}</Select></Field>}
+        {['trailer', 'reefer'].includes(f.type) && <Field label="Yard spot #"><Input value={f.yard_spot || ''} onChange={set('yard_spot')} placeholder="e.g. 121" /></Field>}
+        {['trailer', 'reefer'].includes(f.type) && <Field label="Loaded / empty" hint="Loaded trailers show as not usable"><Select value={f.load_status || ''} onChange={set('load_status')}><option value="">—</option><option value="empty">Empty — ready to use</option><option value="loaded">Loaded — not usable</option></Select></Field>}
         <Field label="Year" error={fe.year}><Input inputMode="numeric" value={f.year || ''} onChange={set('year')} /></Field>
         <Field label="Make"><Input value={f.make || ''} onChange={set('make')} /></Field>
         <Field label="Model"><Input value={f.model || ''} onChange={set('model')} /></Field>
@@ -147,7 +150,9 @@ export function EquipmentDetail({ id }: { id: string }) {
               <Card title="Details" actions={can('equipment.edit') && <div className="flex gap-1">
                 <Select className="h-8 w-36 text-xs" value="" onChange={(ev) => ev.target.value && setStatusModal(ev.target.value)}><option value="">Change status…</option>{['active', 'in_shop', 'oos', 'inactive', 'sold'].filter((s) => s !== e.status).map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select>
               </div>}>
-                <KV items={[['Unit #', e.unit_number], ['Type', label(e.type)], ['Status', <StatusBadge value={e.status} />], ['VIN', e.vin], ['Plate', [e.plate, e.plate_state].filter(Boolean).join(' ')], ['Ownership', label(e.ownership)], ['Oil type', e.oil_type],
+                <KV items={[['Unit #', e.unit_number], ['Type', label(e.type)], ['Status', <StatusBadge value={e.status} />], ['VIN', e.vin], ['Plate', [e.plate, e.plate_state].filter(Boolean).join(' ')],
+                  ...(['trailer', 'reefer'].includes(e.type) ? [['Yard spot', e.yard_spot ? <b>Spot {e.yard_spot}</b> : null], ['Load', e.load_status ? (e.load_status === 'loaded' ? <span className="font-semibold text-amber-700">Loaded — not usable</span> : <span className="font-semibold text-emerald-700">Empty — ready to use</span>) : null]] as [string, React.ReactNode][] : []),
+                  ['Ownership', label(e.ownership)], ['Oil type', e.oil_type],
                   ['Terminal', e.terminal_name], ['In service', date(e.in_service_date)], ['Engine hours', num(e.current_engine_hours)],
                   ['Odometer', <span>{miles(e.current_odometer)} {can('equipment.edit') && <button className="ml-1 text-xs font-semibold text-blue-700" onClick={() => setOdoModal(true)}>Correct</button>}</span>],
                   ['Samsara', e.samsara_vehicle_id || e.samsara_asset_id ? <Badge tone="green">Linked</Badge> : <Badge>Not linked</Badge>],

@@ -5,7 +5,7 @@ import { ago, dateTime, label, miles, money } from '../lib/format';
 import { useApi } from '../lib/hooks';
 import { Link, navigate } from '../lib/router';
 import { FleetFilter, FleetOverview, FLEET_FILTERS } from '../components/FleetOverview';
-import { TrailerFilter, TrailerOverview, trailerState } from '../components/TrailerOverview';
+import { TrailerFilter, TrailerOverview, trailerReady, trailerState } from '../components/TrailerOverview';
 import { PrePassFilter, PrePassOverview } from '../components/PrePassOverview';
 import { EquipmentForm } from './Equipment';
 import { ShopList } from './Shop';
@@ -78,7 +78,7 @@ function OfficeDashboard() {
               {can('alerts.view') && <Stat label="Unreviewed alerts" value={c.unreviewed_alerts} sub={`${c.high_alerts} high severity`} {...tile('alerts', '/alerts')} icon={<LuBell />} tone={c.high_alerts ? 'red' : c.unreviewed_alerts ? 'yellow' : 'green'} />}
               {fleet.data && <Stat label="Oil change due" value={n('oil_due')} sub="Within 3,000 mi or over" onClick={() => pick('oil_due')} active={filter === 'oil_due'} icon={<LuDroplet />} tone={n('oil_due') ? 'yellow' : 'green'} />}
               {fleet.data && <Stat label="No ELD device" value={n('no_eld')} sub="Trucks without Samsara or Motive" onClick={() => pick('no_eld')} active={filter === 'no_eld'} icon={<LuCpu />} tone={n('no_eld') ? 'red' : 'green'} />}
-              {trailers.data && <Stat label="Trailers in yard" value={trl.filter((t) => trailerState(t) === 'yard').length} sub={`Available · ${trl.length} trailers total`} onClick={() => pickTrailer('yard')} active={tFilter === 'yard'} icon={<LuContainer />} tone="green" />}
+              {trailers.data && <Stat label="Trailers ready in yard" value={trl.filter(trailerReady).length} sub={`Empty, usable · ${trl.filter((t) => trailerState(t) === 'yard' && t.load_status === 'loaded').length} loaded in yard · ${trl.length} total`} onClick={() => pickTrailer('ready')} active={tFilter === 'ready'} icon={<LuContainer />} tone="green" />}
               {trailers.data && <Stat label="Trailers in use" value={trl.filter((t) => trailerState(t) === 'in_use').length} sub={`Attached to a truck · ${n('bobtail')} trucks out bobtail`} onClick={() => pickTrailer('in_use')} active={tFilter === 'in_use'} icon={<LuContainer />} tone="blue" />}
               {prepass.data && <Stat label="PrePass" value={<>{ppUsed}<span className="text-slate-300"> / </span>{ppTotal}</>} sub={`${ppUsed} in use · ${ppTotal - ppUsed} available — tap to see`} onClick={pickPrePass} active={ppOpen} icon={<LuRadioTower />} tone="blue" />}
               {fleet.data && <Stat label="Fault codes" value={n('faults')} sub="Units with engine faults (30 days)" onClick={() => pick('faults')} active={filter === 'faults'} icon={<LuCpu />} tone={n('faults') ? 'red' : 'green'} />}
