@@ -136,6 +136,8 @@ export async function submitCheck(db: Db, ctx: C, d: CheckInput) {
   if (d.type === 'out' && !criticalOnPretrip) {
     await q(`INSERT INTO open_trips (equipment_id, check_out_id, driver_id, trailer_id, out_at) VALUES ($1,$2,$3,$4,$5)`,
       [d.equipment_id, event.id, d.driver_id, d.trailer_id ?? null, event.occurred_at], db);
+    // A trailer leaving the yard gives up its parking spot.
+    if (d.trailer_id) await q(`UPDATE equipment SET yard_spot = NULL WHERE id = $1`, [d.trailer_id], db);
   } else if (d.type === 'in') {
     await q(`DELETE FROM open_trips WHERE equipment_id = $1`, [d.equipment_id], db);
   }
