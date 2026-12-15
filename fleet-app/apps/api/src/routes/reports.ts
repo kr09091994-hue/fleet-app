@@ -113,7 +113,7 @@ export function registerReports(r: Router) {
     // Numbers typed on a unit that are not on the PrePass list.
     const unlisted = await q(`
       SELECT e.id AS equipment_id, e.unit_number, e.prepass_id AS serial, e.status AS unit_status
-      FROM equipment e WHERE e.deleted_at IS NULL AND coalesce(e.prepass_id,'') <> ''
+      FROM equipment e WHERE e.deleted_at IS NULL AND coalesce(e.prepass_id,'') ~ '[0-9]'
         AND NOT EXISTS (SELECT 1 FROM prepass_devices p WHERE ${PP_NORM.replace('%s', 'p.serial')} = ${PP_NORM.replace('%s', 'e.prepass_id')})
       ORDER BY e.unit_number`);
     return { devices, unlisted };
