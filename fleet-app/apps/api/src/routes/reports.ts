@@ -99,6 +99,38 @@ const money = (c: number) => '$' + (Number(c || 0) / 100).toLocaleString('en-US'
 const fmtDate = (d: any) => (d ? new Date(d).toLocaleString('en-US', { timeZone: config.timezone, dateStyle: 'medium', timeStyle: 'short' }) : '');
 
 export function registerReports(r: Router) {
+  // PrePass / transponder inventory: every number on the list, and which unit (if any) carries it.
+  const PP_NORM = `regexp_replace(upper(coalesce(%s,'')),'[^A-Z0-9]','','g')`;
+  r.get('/api/prepass', perm('board.view'), async () => {
+    const devices = await q(`
+      SELECT p.id, p.serial, p.notes, e.id AS equipment_id, e.unit_number, e.status AS unit_status, e.company, d.name AS driver_name
+      FROM prepass_devices p
+      LEFT JOIN LATERAL (SELECT * FROM equipment x WHERE x.deleted_at IS NULL AND ${PP_NORM.replace('%s', 'x.prepass_id')} = ${PP_NORM.replace('%s', 'p.serial')}
+                         ORDER BY (x.status = 'active') DESC LIMIT 1) e ON true
+      LEFT JOIN open_trips ot ON ot.equipment_id = e.id
+      LEFT JOIN drivers d ON d.id = ot.driver_id
+      ORDER BY p.serial`);
+    // Numbers typed on a unit that are not on the PrePass list.
+    const unlisted = await q(`
+      SELECT e.id AS equipment_id, e.unit_number, e.prepass_id AS serial, e.status AS unit_status
+      FROM equipment e WHERE e.deleted_at IS NULL AND coalesce(e.prepass_id,'') <> ''
+        AND NOT EXISTS (SELECT 1 FROM prepass_devices p WHERE ${PP_NORM.replace('%s', 'p.serial')} = ${PP_NORM.replace('%s', 'e.prepass_id')})
+      ORDER BY e.unit_number`);
+    return { devices, unlisted };
+  });
+  r.post('/api/prepass', perm('equipment.edit'), async (ctx) => {
+    const b = (ctx.body ?? {}) as { serials?: unknown };
+    const list = (Array.isArray(b.serials) ? b.serials : String(b.serials ?? '').split(/[\s,;]+/))
+      .map((x) => String(x).toUpperCase().replace(/[^A-Z0-9]/g, '')).filter((x) => x.length >= 4 && x.length <= 30);
+    if (!list.length) throw badRequest('Type at least one PrePass number.');
+    const added = await q(`INSERT INTO prepass_devices (serial) SELECT unnest($1::text[]) ON CONFLICT (serial) DO NOTHING RETURNING serial`, [list]);
+    return { added: added.length, skipped: list.length - added.length };
+  });
+  r.delete('/api/prepass/:id', perm('equipment.edit'), async (ctx) => {
+    await q(`DELETE FROM prepass_devices WHERE id = $1`, [ctx.params.id]);
+    return { ok: true };
+  });
+
   // Master fleet overview: one row per unit with driver, status, location, faults, PM and last trip.
   r.get('/api/fleet-overview', perm('board.view'), async () => {
     const s = await getSettings();
