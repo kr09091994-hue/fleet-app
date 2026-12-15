@@ -6,7 +6,7 @@ import React, { useEffect, useState } from 'react';
 import { LuMapPin, LuPencil, LuPlus, LuPrinter, LuTriangleAlert, LuWrench } from 'react-icons/lu';
 import { patch, post } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { ago, date, dateTime, duration, label, miles, money, num } from '../lib/format';
+import { DRIVER_TYPES, ago, date, dateTime, duration, label, miles, money, num, phone } from '../lib/format';
 import { useApi, useDebounced } from '../lib/hooks';
 import { Link, navigate, useSearchParam } from '../lib/router';
 import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, LinkButton, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Select, Stat, StatusBadge, Table, Tabs, Textarea, useToast } from '../components/ui';
@@ -302,10 +302,12 @@ export function Drivers() {
     <>
       <PageHeader title="Drivers" actions={<>{can('drivers.edit') && <Button icon={<LuPlus />} onClick={() => setEdit({})}>Add driver</Button>}</>} />
       <Card pad={false}>
-        <div className="border-b border-slate-100 p-3"><SearchBox value={search} onChange={setSearch} placeholder="Name, phone, employee ID…" /></div>
+        <div className="border-b border-slate-100 p-3"><SearchBox value={search} onChange={setSearch} placeholder="Name, phone, email, unit #…" /></div>
         <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
           <Table rows={data!} onRow={(r: any) => navigate(`/drivers/${r.id}`)} empty="No drivers yet." cols={[
-            { key: 'name', header: 'Name', mobile: 'title', render: (r: any) => <span className="font-semibold">{r.name}</span> }, { key: 'phone', header: 'Phone' },
+            { key: 'name', header: 'Name', mobile: 'title', render: (r: any) => <div><div className="font-semibold">{r.name}</div>{r.driver_type && <div className="text-xs text-slate-500">{DRIVER_TYPES[r.driver_type] ?? r.driver_type}</div>}</div> },
+            { key: 'phone', header: 'Phone', render: (r: any) => r.phone ? <div><a onClick={(e) => e.stopPropagation()} href={`tel:${r.phone}`} className="text-blue-700">{phone(r.phone)}</a>{r.phone2 && <div className="text-xs"><a onClick={(e) => e.stopPropagation()} href={`tel:${r.phone2}`} className="text-blue-700">{phone(r.phone2)}</a></div>}</div> : <span className="text-slate-400">—</span> },
+            { key: 'email', header: 'Email', render: (r: any) => r.email ? <a onClick={(e) => e.stopPropagation()} href={`mailto:${r.email}`} className="break-all text-blue-700">{r.email}</a> : <span className="text-slate-400">—</span> },
             { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }, { key: 'current_unit', header: 'Current unit', render: (r: any) => r.current_unit || '—' },
             { key: 'cdl_expiry', header: 'CDL expires', render: (r: any) => exp(r.cdl_expiry) }, { key: 'medical_expiry', header: 'Medical expires', render: (r: any) => exp(r.medical_expiry) },
             { key: 'alerts_30d', header: 'Alerts (30d)' }, { key: 'login', header: 'App login', render: (r: any) => r.user_id ? <Badge tone="green">Yes</Badge> : <Badge>No</Badge> }]} />
@@ -323,7 +325,7 @@ function DriverForm({ open, initial, onClose, onSaved }: { open: boolean; initia
   useEffect(() => { if (open) { setF({ status: 'active', ...(initial || {}) }); setErr(null); } }, [open]);
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
   const isNew = !initial?.id;
-  const fields = ['name', 'phone', 'employee_id', 'cdl_number', 'cdl_state', 'cdl_class', 'endorsements', 'cdl_expiry', 'medical_expiry', 'hire_date', 'status'];
+  const fields = ['name', 'phone', 'phone2', 'email', 'driver_type', 'notes', 'employee_id', 'cdl_number', 'cdl_state', 'cdl_class', 'endorsements', 'cdl_expiry', 'medical_expiry', 'hire_date', 'status'];
   return (
     <Modal open={open} onClose={onClose} title={isNew ? 'Add driver' : `Edit ${initial?.name}`} wide footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={busy} onClick={async () => {
       setBusy(true); setErr(null);
@@ -333,6 +335,10 @@ function DriverForm({ open, initial, onClose, onSaved }: { open: boolean; initia
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Full name" required error={err?.fields?.name}><Input value={f.name || ''} onChange={set('name')} /></Field>
         <Field label="Phone"><Input type="tel" value={f.phone || ''} onChange={set('phone')} /></Field>
+        <Field label="Second phone"><Input type="tel" value={f.phone2 || ''} onChange={set('phone2')} /></Field>
+        <Field label="Email"><Input type="email" value={f.email || ''} onChange={set('email')} /></Field>
+        <Field label="Driver type"><Select value={f.driver_type || ''} onChange={set('driver_type')}><option value="">—</option>{Object.entries(DRIVER_TYPES).map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select></Field>
+        <Field label="Notes" className="sm:col-span-2"><Input value={f.notes || ''} onChange={set('notes')} placeholder="e.g. team with …, ready 24/7" /></Field>
         <Field label="Employee ID"><Input value={f.employee_id || ''} onChange={set('employee_id')} /></Field>
         <Field label="Status"><Select value={f.status} onChange={set('status')}>{['active', 'inactive', 'terminated'].map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select></Field>
         <Field label="CDL number"><Input value={f.cdl_number || ''} onChange={set('cdl_number')} /></Field>
@@ -360,7 +366,7 @@ export function DriverDetail({ id }: { id: string }) {
         <>
           <PageHeader back="/drivers" title={d.name} subtitle={<StatusBadge value={d.status} />} actions={can('drivers.edit') && <Button variant="secondary" icon={<LuPencil />} onClick={() => setEdit(true)}>Edit</Button>} />
           <div className="grid gap-4 lg:grid-cols-2">
-            <Card title="Details"><KV items={[['Phone', d.phone], ['Email', d.email], ['Employee ID', d.employee_id], ['CDL', [d.cdl_class && `Class ${d.cdl_class}`, d.cdl_number, d.cdl_state].filter(Boolean).join(' · ')],
+            <Card title="Details"><KV items={[['Phone', d.phone ? <a href={`tel:${d.phone}`} className="text-blue-700">{phone(d.phone)}</a> : '—'], ['Second phone', d.phone2 ? <a href={`tel:${d.phone2}`} className="text-blue-700">{phone(d.phone2)}</a> : null], ['Email', d.email ? <a href={`mailto:${d.email}`} className="text-blue-700">{d.email}</a> : '—'], ['Type', d.driver_type ? DRIVER_TYPES[d.driver_type] : null], ['Notes', d.notes], ['Employee ID', d.employee_id], ['CDL', [d.cdl_class && `Class ${d.cdl_class}`, d.cdl_number, d.cdl_state].filter(Boolean).join(' · ')],
               ['Endorsements', d.endorsements], ['CDL expires', date(d.cdl_expiry)], ['Medical card expires', date(d.medical_expiry)], ['Hire date', date(d.hire_date)], ['Samsara', d.samsara_driver_id ? <Badge tone="green">Linked</Badge> : <Badge>Not linked</Badge>]]} /></Card>
             <Card title="Documents" pad={false}><Table rows={documents} empty="No documents." cols={[{ key: 'doc_type', header: 'Document', mobile: 'title' }, { key: 'number', header: 'Number' }, { key: 'expires_at', header: 'Expires', render: (r: any) => date(r.expires_at) }]} /></Card>
             <Card title="Check-ins / check-outs" pad={false} className="lg:col-span-2"><Table rows={checks} empty="None yet." cols={[{ key: 'occurred_at', header: 'When', render: (r: any) => dateTime(r.occurred_at), mobile: 'title' }, { key: 'type', header: '', render: (r: any) => <StatusBadge value={r.type} /> }, { key: 'unit_number', header: 'Unit' }, { key: 'odometer', header: 'Odometer', render: (r: any) => miles(r.odometer) }, { key: 'notes', header: 'Notes' }]} /></Card>
