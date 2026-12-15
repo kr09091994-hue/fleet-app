@@ -44,7 +44,10 @@ function ResultCard({ r, onOpen }: { r: any; onOpen: () => void }) {
           {!tr && <Row k="Driver" v={r.driver_name ? <span>{r.driver_name}{r.driver_phone && <a onClick={(e) => e.stopPropagation()} href={`tel:${r.driver_phone}`} className="ml-1 inline-flex items-center gap-0.5 text-blue-700"><LuPhone className="h-3 w-3" />{phone(r.driver_phone)}</a>}{r.driver_type && <span className="ml-1 text-slate-500">· {DRIVER_TYPES[r.driver_type] ?? r.driver_type}</span>}</span> : r.status === 'active' ? 'In yard' : null} />}
           {!tr && <Row k="Driver email" v={r.driver_email && <a onClick={(e) => e.stopPropagation()} href={`mailto:${r.driver_email}`} className="break-all text-blue-700">{r.driver_email}</a>} />}
           {!tr && <Row k="Trailer" v={r.out_at ? (r.trailer_number ? `${r.trailer_number}${r.trailer_plate ? ` · plate ${r.trailer_plate}` : ''}` : 'Bobtail') : null} />}
-          {tr && <Row k="Attached to" v={r.hooked_to_unit ? `Truck ${r.hooked_to_unit}${r.hooked_driver ? ` · ${r.hooked_driver}` : ''}` : 'In yard (available)'} />}
+          {tr && <Row k="Attached to" v={r.hooked_to_unit ? `Truck ${r.hooked_to_unit}${r.hooked_driver ? ` · ${r.hooked_driver}` : ''}` : r.load_status === 'loaded' ? 'In yard — loaded, not usable' : 'In yard (available)'} />}
+          {tr && !r.hooked_to_unit && <Row k="Yard spot" v={r.yard_spot && <b>Spot {r.yard_spot}</b>} />}
+          {tr && <Row k="Load" v={r.load_status && (r.load_status === 'loaded' ? 'Loaded' : 'Empty')} />}
+          {tr && <Row k="Note" v={r.notes} />}
           <Row k="ELD / camera" v={r.eld_provider || (r.samsara_vehicle_id ? 'Samsara' : r.motive_vehicle_id ? 'Motive' : null)} />
           <Row k="Device serial" v={r.eld_serial && <span className="font-mono">{r.eld_serial}</span>} />
           <Row k="Samsara gateway" v={r.samsara_gateway_serial && r.samsara_gateway_serial !== r.eld_serial && <span className="font-mono">{r.samsara_gateway_serial}{r.samsara_gateway_model ? ` (${r.samsara_gateway_model})` : ''}</span>} />
