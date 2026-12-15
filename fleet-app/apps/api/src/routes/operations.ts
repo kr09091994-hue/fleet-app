@@ -44,6 +44,8 @@ const WO_SELECT = (costs: boolean) => `SELECT w.id, w.wo_number, w.equipment_id,
   w.opened_at, w.started_at, w.completed_at, w.odometer, w.engine_hours, w.labor_hours, w.warranty, w.warranty_type, w.warranty_provider, w.warranty_claim_number, w.warranty_status, w.warranty_filed_at,
   w.warranty_claimed_cents, w.warranty_recovered_cents, w.warranty_contact, w.warranty_notes, w.resolution, w.signed_by, w.signed_at, w.locked_at,
   w.invoice_id, w.created_at, w.created_by, w.updated_at,
+  (SELECT string_agg(COALESCE(NULLIF(p.part_number, ''), p.description), ', ' ORDER BY p.created_at) FROM work_order_parts p WHERE p.work_order_id = w.id AND p.deleted_at IS NULL) AS part_numbers,
+  (SELECT count(*)::int FROM work_order_parts p WHERE p.work_order_id = w.id AND p.deleted_at IS NULL AND (p.warranty_months IS NOT NULL OR p.warranty_miles IS NOT NULL)) AS parts_with_warranty,
   ${costs ? 'w.labor_rate_cents, w.parts_cost_cents, w.total_cost_cents,' : ''}
   e.unit_number, e.type AS equipment_type, u.name AS assigned_to_name, s.name AS signed_by_name, c.name AS created_by_name
   FROM work_orders w JOIN equipment e ON e.id = w.equipment_id LEFT JOIN users u ON u.id = w.assigned_to
@@ -201,7 +203,8 @@ export function registerOperations(r: Router) {
     if (ctx.query.category) { p.push(ctx.query.category); where.push(`w.category = $${p.length}`); }
     if (ctx.query.from) { p.push(ctx.query.from); where.push(`w.opened_at >= $${p.length}::date`); }
     if (ctx.query.to) { p.push(ctx.query.to); where.push(`w.opened_at < $${p.length}::date + 1`); }
-    if (ctx.query.search) { p.push(`%${ctx.query.search}%`, ctx.query.search.replace(/^#/, '')); where.push(`(w.description ILIKE $${p.length - 1} OR e.unit_number ILIKE $${p.length - 1} OR w.wo_number::text = $${p.length})`); }
+    if (ctx.query.search) { p.push(`%${ctx.query.search}%`, ctx.query.search.replace(/^#/, '')); where.push(`(w.description ILIKE $${p.length - 1} OR e.unit_number ILIKE $${p.length - 1} OR w.wo_number::text = $${p.length} OR w.warranty_claim_number ILIKE $${p.length - 1}
+      OR EXISTS (SELECT 1 FROM work_order_parts sp WHERE sp.work_order_id = w.id AND sp.deleted_at IS NULL AND (sp.part_number ILIKE $${p.length - 1} OR sp.serial_number ILIKE $${p.length - 1} OR sp.description ILIKE $${p.length - 1})))`); }
     return q(`${WO_SELECT(costs)} WHERE ${where.join(' AND ')} ORDER BY CASE w.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, w.opened_at DESC LIMIT 500`, p);
   });
 
@@ -249,7 +252,7 @@ export function registerOperations(r: Router) {
     return tx((db) => updateRow(db, ctx, 'work_orders', ctx.params.id, b, { reason: 'Warranty claim updated' }));
   });
   r.patch('/api/work-orders/:id/parts/:partId/warranty', perm('workorders.edit'), async (ctx) => {
-    const b = z.object({ serial_number: zOptStr, supplier: zOptStr, warranty_months: zOptInt, warranty_miles: zOptInt }).parse(ctx.body);
+    const b = z.object({ part_number: zOptStr, serial_number: zOptStr, supplier: zOptStr, warranty_months: zOptInt, warranty_miles: zOptInt }).parse(ctx.body);
     return tx(async (db) => {
       const p = await one(`SELECT id FROM work_order_parts WHERE id = $1 AND work_order_id = $2 AND deleted_at IS NULL`, [ctx.params.partId, ctx.params.id], db);
       if (!p) throw badRequest('Part not found');
