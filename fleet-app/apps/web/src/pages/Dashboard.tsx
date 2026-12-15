@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { LuDroplet, LuCpu, LuBell, LuClipboardList, LuFileText, LuReceipt, LuSiren, LuTriangleAlert, LuTruck, LuWrench, LuClipboardCheck, LuContainer, LuRadioTower, LuCircleOff, LuWarehouse } from 'react-icons/lu';
+import { LuDroplet, LuCpu, LuBell, LuClipboardList, LuFileText, LuReceipt, LuSiren, LuTriangleAlert, LuTruck, LuWrench, LuClipboardCheck, LuContainer, LuRadioTower, LuCircleOff, LuWarehouse, LuHeartPulse } from 'react-icons/lu';
 import { useAuth } from '../lib/auth';
 import { ago, dateTime, label, miles, money } from '../lib/format';
 import { useApi } from '../lib/hooks';
@@ -103,6 +103,7 @@ function OfficeDashboard() {
               {fleet.data && <Stat label="Fault codes" value={n('faults')} sub="Units with engine faults (30 days)" onClick={() => pick('faults')} active={filter === 'faults'} icon={<LuCpu />} tone={n('faults') ? 'red' : 'green'} />}
               {can('invoices.view') && <Stat label="Invoices to approve" value={c.invoices_to_approve} sub={c.invoices_to_approve_cents !== undefined ? money(c.invoices_to_approve_cents) : undefined} to="/invoices?status=submitted" icon={<LuReceipt />} tone={c.invoices_to_approve ? 'blue' : 'green'} />}
               {can('workorders.view') && <Stat label="Open work orders" value={c.open_work_orders} to="/work-orders" icon={<LuWrench />} />}
+              {can('drivers.view') && <Stat label="Medical cards" value={(c.med_expired ?? 0) + (c.med_expiring ?? 0)} sub={`${c.med_expired ?? 0} expired · ${c.med_expiring ?? 0} expire within 30 days`} to={c.med_expired ? '/medical-cards?show=expired' : '/medical-cards?show=d30'} icon={<LuHeartPulse />} tone={c.med_expired ? 'red' : c.med_expiring ? 'yellow' : 'green'} />}
               {can('documents.view') && <Stat label="Docs expiring (30d)" value={c.docs_expiring} sub={`${c.docs_expired} expired · ${c.driver_docs_expiring} driver CDL/medical`} to="/documents" icon={<LuFileText />} tone={c.docs_expired ? 'red' : c.docs_expiring ? 'yellow' : 'green'} />}
             </div>
 

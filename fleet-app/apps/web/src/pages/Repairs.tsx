@@ -1,6 +1,6 @@
 // Defects + work orders.
 import React, { useEffect, useState } from 'react';
-import { LuCheck, LuLock, LuPlus, LuTrash2, LuWrench } from 'react-icons/lu';
+import { LuCheck, LuLock, LuPlus, LuShieldCheck, LuTrash2, LuWrench } from 'react-icons/lu';
 import { del, patch, post } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { ago, date, dateTime, duration, fromCents, label, miles, money, toCents } from '../lib/format';
@@ -105,7 +105,8 @@ export function WorkOrdersList() {
   const [mine, setMine] = useSearchParam('mine', '');
   const [search, setSearch] = useState('');
   const s = useDebounced(search);
-  const { data, loading, error, reload } = useApi<any[]>(`/api/work-orders?${new URLSearchParams({ status, ...(mine ? { assigned_to: 'me' } : {}), ...(s ? { search: s } : {}) })}`);
+  const [wty, setWty] = useSearchParam('warranty', '');
+  const { data, loading, error, reload } = useApi<any[]>(`/api/work-orders?${new URLSearchParams({ status: wty ? 'all' : status, ...(wty ? { warranty: wty } : {}), ...(mine ? { assigned_to: 'me' } : {}), ...(s ? { search: s } : {}) })}`);
   const costs = can('costs.view');
   return (
     <>
@@ -115,6 +116,7 @@ export function WorkOrdersList() {
           <div className="flex flex-wrap gap-3">
             <Chips value={status} onChange={setStatus} options={[{ value: 'active', label: 'Active' }, { value: 'open', label: 'Open' }, { value: 'in_progress', label: 'In progress' }, { value: 'waiting_parts', label: 'Waiting parts' }, { value: 'completed', label: 'Completed' }, { value: 'all', label: 'All' }]} />
             {can('workorders.edit') && <Chips value={mine} onChange={setMine} options={[{ value: '', label: 'Everyone' }, { value: '1', label: 'Assigned to me' }]} />}
+            <Chips value={wty} onChange={setWty} options={[{ value: '', label: 'Any' }, { value: '1', label: '🛡 Warranty' }, { value: 'open', label: 'Open warranty claims' }]} />
           </div>
           <SearchBox value={search} onChange={setSearch} placeholder="WO #, unit, work…" />
         </div>
@@ -122,7 +124,7 @@ export function WorkOrdersList() {
           <Table rows={data!} onRow={(r: any) => navigate(`/work-orders/${r.id}`)} empty="No work orders." cols={[
             { key: 'wo', header: 'WO #', mobile: 'title', render: (r: any) => <span className="font-semibold">#{r.wo_number} · Unit {r.unit_number}</span> },
             { key: 'description', header: 'Work' }, { key: 'priority', header: 'Priority', render: (r: any) => <StatusBadge value={r.priority} /> },
-            { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }, { key: 'category', header: 'Category', render: (r: any) => label(r.category) },
+            { key: 'status', header: 'Status', render: (r: any) => <div className="flex flex-wrap gap-1"><StatusBadge value={r.status} />{r.warranty && <Badge tone="purple">🛡 Warranty{r.warranty_status ? ` · ${WTY_STATUS[r.warranty_status] ?? r.warranty_status}` : ''}</Badge>}</div> }, { key: 'category', header: 'Category', render: (r: any) => label(r.category) },
             { key: 'assigned_to_name', header: 'Mechanic', render: (r: any) => r.assigned_to_name || <span className="text-slate-400">Unassigned</span> },
             { key: 'opened_at', header: 'Opened', render: (r: any) => ago(r.opened_at) }, ...(costs ? [{ key: 'cost', header: 'Cost', render: (r: any) => money(r.total_cost_cents) }] : [])]} />
         )}</Loadable>
@@ -203,27 +205,44 @@ export function WorkOrderDetail({ id }: { id: string }) {
             actions={<>{w.locked_at && can('workorders.reopen') && <Button variant="secondary" onClick={() => setReopen(true)}>Reopen</Button>}
               {editable && !['completed', 'cancelled'].includes(w.status) && <Button variant="success" icon={<LuCheck />} onClick={() => setComplete(true)}>Complete & sign</Button>}</>} />
           <ErrorBox error={err} />
+          {w.unit_warranties?.length > 0 && (
+            <div className="mt-2 rounded-xl border border-purple-300 bg-purple-50 px-4 py-3 text-sm text-purple-900">
+              <div className="flex items-center gap-2 font-semibold"><LuShieldCheck className="text-lg" /> Parts on unit {w.unit_number} still under warranty — check before paying for this repair:</div>
+              <ul className="mt-1 list-disc pl-6">{w.unit_warranties.map((p: any) => (
+                <li key={p.id}><b>{p.description}</b>{p.part_number && <> · #{p.part_number}</>}{p.serial_number && <> · SN {p.serial_number}</>} — {warrantyLeft(p)}
+                  {' '}(<Link className="underline" to={`/work-orders/${p.work_order_id}`}>WO #{p.wo_number}</Link>{p.supplier && `, ${p.supplier}`})</li>))}</ul>
+            </div>
+          )}
           <div className="mt-2 grid gap-4 lg:grid-cols-3">
             <div className="space-y-4 lg:col-span-2">
               <Card title="Work"><p className="whitespace-pre-wrap text-slate-800">{w.description}</p>{w.resolution && <p className="mt-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900"><b>Work performed:</b> {w.resolution}<br /><span className="text-xs">Signed by {w.signed_by_name} · {dateTime(w.signed_at)}</span></p>}</Card>
               {w.defects.length > 0 && <Card title="Defects on this work order" pad={false}><Table rows={w.defects} onRow={(r: any) => navigate(`/defects/${r.id}`)} cols={[{ key: 'description', header: 'Defect', mobile: 'title' }, { key: 'severity', header: 'Severity', render: (r: any) => <StatusBadge value={r.severity} /> }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }]} /></Card>}
               <Card title="Parts" pad={false}>
-                <Table rows={w.parts} empty="No parts added." cols={[{ key: 'description', header: 'Part', mobile: 'title' }, { key: 'part_number', header: 'Part #' }, { key: 'qty', header: 'Qty' },
+                <Table rows={w.parts} empty="No parts added." cols={[{ key: 'description', header: 'Part', mobile: 'title', render: (r: any) => <div>{r.description}{r.supplier && <div className="text-xs text-slate-500">from {r.supplier}</div>}</div> },
+                  { key: 'part_number', header: 'Part #', render: (r: any) => <div>{r.part_number || '—'}{r.serial_number && <div className="font-mono text-xs text-slate-500">SN {r.serial_number}</div>}</div> }, { key: 'qty', header: 'Qty' },
+                  { key: 'wty', header: 'Part warranty', render: (r: any) => r.warranty_months || r.warranty_miles ? <Badge tone="purple">🛡 {[r.warranty_months && `${r.warranty_months} mo`, r.warranty_miles && `${miles(r.warranty_miles)}`].filter(Boolean).join(' / ')}</Badge> : <span className="text-slate-400">—</span> },
                   ...(costs ? [{ key: 'unit', header: 'Unit cost', render: (r: any) => money(r.unit_cost_cents) }, { key: 'line', header: 'Line', render: (r: any) => money(Math.round(r.qty * r.unit_cost_cents)) }] : []),
                   ...(editable ? [{ key: 'x', header: '', render: (r: any) => <button className="text-slate-400 hover:text-red-600" onClick={async (e) => { e.stopPropagation(); await del(`/api/work-orders/${id}/parts/${r.id}`); reload(); }}><LuTrash2 /></button> }] : [])]} />
-                {editable && (
-                  <div className="grid grid-cols-2 gap-2 border-t border-slate-100 p-3 sm:grid-cols-[1fr_120px_80px_120px_auto]">
+                {editable && (<>
+                  <div className="grid grid-cols-2 gap-2 border-t border-slate-100 px-3 pt-3 sm:grid-cols-4">
+                    <Input placeholder="Serial # (optional)" value={part.serial_number || ''} onChange={(e) => setPart({ ...part, serial_number: e.target.value })} />
+                    <Input placeholder="Supplier / bought from" value={part.supplier || ''} onChange={(e) => setPart({ ...part, supplier: e.target.value })} />
+                    <Input placeholder="Warranty months" inputMode="numeric" value={part.warranty_months || ''} onChange={(e) => setPart({ ...part, warranty_months: e.target.value })} />
+                    <Input placeholder="Warranty miles" inputMode="numeric" value={part.warranty_miles || ''} onChange={(e) => setPart({ ...part, warranty_miles: e.target.value })} />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 p-3 sm:grid-cols-[1fr_120px_80px_120px_auto]">
                     <Input placeholder="Part description" value={part.description || ''} onChange={(e) => setPart({ ...part, description: e.target.value })} className="col-span-2 sm:col-span-1" />
                     <Input placeholder="Part #" value={part.part_number || ''} onChange={(e) => setPart({ ...part, part_number: e.target.value })} />
                     <Input placeholder="Qty" inputMode="decimal" value={part.qty} onChange={(e) => setPart({ ...part, qty: e.target.value })} />
                     {costs ? <Input placeholder="$ each" inputMode="decimal" value={part.cost || ''} onChange={(e) => setPart({ ...part, cost: e.target.value })} /> : <span />}
                     <Button variant="secondary" icon={<LuPlus />} disabled={!part.description} onClick={async () => {
                       setErr(null);
-                      try { await post(`/api/work-orders/${id}/parts`, { description: part.description, part_number: part.part_number || null, qty: Number(part.qty) || 1, unit_cost_cents: toCents(part.cost) || 0 }); setPart({ qty: '1' }); reload(); }
+                      try { await post(`/api/work-orders/${id}/parts`, { description: part.description, part_number: part.part_number || null, qty: Number(part.qty) || 1, unit_cost_cents: toCents(part.cost) || 0,
+                        serial_number: part.serial_number || null, supplier: part.supplier || null, warranty_months: part.warranty_months ? Number(part.warranty_months) : null, warranty_miles: part.warranty_miles ? Number(String(part.warranty_miles).replace(/\D/g, '')) : null }); setPart({ qty: '1' }); reload(); }
                       catch (e) { setErr(e); }
                     }}>Add</Button>
                   </div>
-                )}
+                </>)}
               </Card>
               <History table="work_orders" id={w.id} />
             </div>
@@ -244,6 +263,7 @@ export function WorkOrderDetail({ id }: { id: string }) {
                   )}
                 </div>
               </Card>
+              <WarrantyCard w={w} canEdit={can('workorders.edit')} costs={costs} onSaved={() => { reload(); toast('Warranty saved'); }} />
               {costs && <Card title="Cost"><KV items={[['Parts', money(w.parts_cost_cents)], ['Labor', `${w.labor_hours} h × ${money(w.labor_rate_cents)}`], ['Total', <b>{money(w.total_cost_cents)}</b>], ['Outside invoice', w.invoice ? <Link className="text-blue-700" to={`/invoices/${w.invoice.id}`}>{w.invoice.vendor_name} #{w.invoice.invoice_number} ({money(w.invoice.total_cents)})</Link> : '—'], ['Warranty', w.warranty ? 'Yes' : 'No']]} /></Card>}
             </div>
           </div>
@@ -252,6 +272,69 @@ export function WorkOrderDetail({ id }: { id: string }) {
         </>
       );
     }}</Loadable>
+  );
+}
+
+const WTY_TYPES: Record<string, string> = { oem: 'Manufacturer (OEM)', extended: 'Extended warranty', parts: 'Parts warranty', shop_workmanship: 'Shop workmanship', other: 'Other' };
+const WTY_STATUS: Record<string, string> = { not_filed: 'Not filed yet', filed: 'Claim filed', in_review: 'In review', approved: 'Approved', denied: 'Denied', paid: 'Paid' };
+const WTY_TONE: Record<string, any> = { not_filed: 'yellow', filed: 'blue', in_review: 'blue', approved: 'green', denied: 'red', paid: 'green' };
+
+function warrantyLeft(p: any) {
+  const bits: string[] = [];
+  if (p.warranty_until) bits.push(`until ${date(p.warranty_until)}`);
+  if (p.warranty_until_odometer) bits.push(p.current_odometer ? `${miles(Math.max(0, p.warranty_until_odometer - p.current_odometer))} left` : `until ${miles(p.warranty_until_odometer)}`);
+  return bits.join(' or ') || 'covered';
+}
+
+/** Warranty claim on a work order. Stays editable after the work order is completed (claims are paid later). */
+function WarrantyCard({ w, canEdit, costs, onSaved }: { w: any; canEdit: boolean; costs: boolean; onSaved: () => void }) {
+  const [f, setF] = useState<any>(null);
+  const [err, setErr] = useState<any>(null);
+  const start = () => setF({ warranty: true, warranty_type: w.warranty_type || '', warranty_provider: w.warranty_provider || '', warranty_claim_number: w.warranty_claim_number || '',
+    warranty_contact: w.warranty_contact || '', warranty_status: w.warranty_status || 'not_filed', warranty_filed_at: w.warranty_filed_at ? String(w.warranty_filed_at).slice(0, 10) : '',
+    claimed: fromCents(w.warranty_claimed_cents), recovered: fromCents(w.warranty_recovered_cents), warranty_notes: w.warranty_notes || '' });
+  const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
+  const save = async (body: any) => { setErr(null); try { await patch(`/api/work-orders/${w.id}/warranty`, body); setF(null); onSaved(); } catch (e) { setErr(e); } };
+  if (f) return (
+    <Card title={<span className="flex items-center gap-2"><LuShieldCheck /> Warranty</span>}>
+      <div className="space-y-3">
+        <Field label="Warranty type"><Select value={f.warranty_type} onChange={set('warranty_type')}><option value="">—</option>{Object.entries(WTY_TYPES).map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select></Field>
+        <Field label="Warranty company / dealer"><Input value={f.warranty_provider} onChange={set('warranty_provider')} placeholder="e.g. Freightliner, Cummins, FleetPride" /></Field>
+        <div className="grid grid-cols-2 gap-2">
+          <Field label="Claim #"><Input value={f.warranty_claim_number} onChange={set('warranty_claim_number')} /></Field>
+          <Field label="Date filed"><Input type="date" value={f.warranty_filed_at} onChange={set('warranty_filed_at')} /></Field>
+        </div>
+        <Field label="Claim status"><Select value={f.warranty_status} onChange={set('warranty_status')}>{Object.entries(WTY_STATUS).map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select></Field>
+        {costs && <div className="grid grid-cols-2 gap-2">
+          <Field label="Amount claimed $"><Input inputMode="decimal" value={f.claimed} onChange={set('claimed')} /></Field>
+          <Field label="Amount recovered $"><Input inputMode="decimal" value={f.recovered} onChange={set('recovered')} /></Field>
+        </div>}
+        <Field label="Contact (name / phone)"><Input value={f.warranty_contact} onChange={set('warranty_contact')} /></Field>
+        <Field label="Notes"><Textarea value={f.warranty_notes} onChange={set('warranty_notes')} placeholder="What is covered, what they need (photos, old part, invoice)…" /></Field>
+        <ErrorBox error={err} />
+        <div className="flex gap-2">
+          <Button onClick={() => save({ warranty: true, warranty_type: f.warranty_type || null, warranty_provider: f.warranty_provider || null, warranty_claim_number: f.warranty_claim_number || null,
+            warranty_contact: f.warranty_contact || null, warranty_status: f.warranty_status || null, warranty_filed_at: f.warranty_filed_at || null, warranty_notes: f.warranty_notes || null,
+            ...(costs ? { warranty_claimed_cents: f.claimed ? toCents(f.claimed) : null, warranty_recovered_cents: f.recovered ? toCents(f.recovered) : null } : {}) })}>Save warranty</Button>
+          <Button variant="secondary" onClick={() => setF(null)}>Cancel</Button>
+        </div>
+      </div>
+    </Card>
+  );
+  if (!w.warranty) return (
+    <Card title={<span className="flex items-center gap-2"><LuShieldCheck /> Warranty</span>}>
+      <p className="text-sm text-slate-500">Not marked as a warranty repair.</p>
+      {canEdit && <Button className="mt-3" variant="secondary" icon={<LuShieldCheck />} onClick={start}>This is a warranty repair</Button>}
+    </Card>
+  );
+  return (
+    <Card title={<span className="flex items-center gap-2"><LuShieldCheck /> Warranty</span>} actions={canEdit && <button className="text-sm font-semibold text-blue-700" onClick={start}>Edit</button>}>
+      <KV items={[['Status', <Badge tone={WTY_TONE[w.warranty_status] ?? 'gray'}>{WTY_STATUS[w.warranty_status] ?? 'Not filed yet'}</Badge>], ['Type', WTY_TYPES[w.warranty_type]], ['Company / dealer', w.warranty_provider],
+        ['Claim #', w.warranty_claim_number], ['Filed', w.warranty_filed_at ? date(w.warranty_filed_at) : null], ['Contact', w.warranty_contact],
+        ...(costs ? [['Claimed', w.warranty_claimed_cents != null ? money(w.warranty_claimed_cents) : null], ['Recovered', w.warranty_recovered_cents != null ? <b className="text-emerald-700">{money(w.warranty_recovered_cents)}</b> : null]] as [string, React.ReactNode][] : [])]} />
+      {w.warranty_notes && <p className="mt-3 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm text-slate-700">{w.warranty_notes}</p>}
+      {canEdit && <button className="mt-3 text-xs text-slate-500 hover:text-red-600" onClick={() => confirm('Remove the warranty mark from this work order?') && save({ warranty: false })}>Not a warranty repair</button>}
+    </Card>
   );
 }
 
