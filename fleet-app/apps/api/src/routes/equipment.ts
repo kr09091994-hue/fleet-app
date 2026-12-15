@@ -5,6 +5,7 @@ import { one, q, tx } from '../lib/db.js';
 import { Router, badRequest, notFound } from '../lib/http.js';
 import { recordOdometer, setEquipmentStatus } from '../services/equipment.js';
 import { recalcPm } from '../services/pm.js';
+import { submitCheck } from '../services/checkin.js';
 import { normPhone } from './auth.js';
 import { applyShopFields, shopFields } from './shop.js';
 
@@ -139,8 +140,10 @@ export function registerEquipment(r: Router) {
         if (crit.n) throw badRequest('This unit still has unresolved critical defects. Resolve them before returning it to service.');
       }
       if (b.status === 'sold' || b.status === 'inactive') {
-        const trip = await one(`SELECT 1 FROM open_trips WHERE equipment_id = $1`, [ctx.params.id], db);
-        if (trip) throw badRequest('This unit is checked out. Check it in first.');
+        // Still checked out: check it in automatically (driver and trailer come off the truck), then change the status.
+        const trip = await one(`SELECT driver_id, trailer_id FROM open_trips WHERE equipment_id = $1`, [ctx.params.id], db);
+        if (trip) await submitCheck(db, ctx, { type: 'in', equipment_id: ctx.params.id, driver_id: trip.driver_id, trailer_mode: 'bobtail',
+          notes: `Checked in automatically — unit set to ${b.status}: ${b.reason}` });
       }
       const row = await setEquipmentStatus(db, ctx, ctx.params.id, b.status, b.reason);
       if (b.shop && (b.status === 'in_shop' || b.status === 'oos')) {
