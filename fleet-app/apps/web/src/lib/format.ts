@@ -63,3 +63,11 @@ export const LABELS: Record<string, string> = {
 export const label = (v: string | null | undefined) => (v ? LABELS[v] ?? v.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()) : '—');
 
 export const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = (Math.random() * 16) | 0; return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16); }));
+
+/** "5155286658" -> "(515) 528-6658"; anything else is shown as typed. */
+export const phone = (p?: string | null) => {
+  if (!p) return '';
+  const d = String(p).replace(/\D/g, '').replace(/^1(\d{10})$/, '$1');
+  return d.length === 10 ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : String(p);
+};
+export const DRIVER_TYPES: Record<string, string> = { company: 'Company driver', owner_operator: 'Owner-operator', lease: 'Lease', team: 'Team drivers', solo: 'Solo driver' };
