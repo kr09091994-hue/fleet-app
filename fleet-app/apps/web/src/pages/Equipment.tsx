@@ -65,7 +65,7 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
     setBusy(true); setErr(null);
     const body: any = { unit_number: f.unit_number, type: f.type, trailer_subtype: f.trailer_subtype, year: f.year, make: f.make, model: f.model, vin: f.vin, plate: f.plate, plate_state: f.plate_state,
       ownership: f.ownership, oil_type: f.oil_type || null, terminal_id: f.terminal_id || null, in_service_date: f.in_service_date || null, current_engine_hours: f.current_engine_hours, samsara_vehicle_id: f.samsara_vehicle_id, notes: f.notes,
-      company: f.company || null, unit_category: f.unit_category || null, prepass_id: f.prepass_id || null, eld_provider: f.eld_provider || null, eld_serial: f.eld_serial || null };
+      company: f.company || null, unit_category: f.unit_category || null, prepass_id: f.prepass_id || null, eld_provider: f.eld_provider || null, eld_serial: f.eld_serial || null, pt30_serial: f.pt30_serial || null };
     if (['trailer', 'reefer'].includes(f.type)) { body.yard_spot = f.yard_spot || null; body.load_status = f.load_status || null; }
     if (isNew) body.current_odometer = f.current_odometer;
     try { onSaved(isNew ? await post('/api/equipment', body) : await patch(`/api/equipment/${initial.id}`, body)); }
@@ -99,6 +99,7 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
           <datalist id="prepass-available">{(pp?.devices ?? []).filter((d: any) => !d.unit_number).map((d: any) => <option key={d.id} value={d.serial}>Available</option>)}</datalist></Field>
         <Field label="ELD / camera system"><Select value={f.eld_provider || ''} onChange={set('eld_provider')}><option value="">—</option>{['Samsara', 'Samsara EX', 'Motive', 'Other', 'None'].map((o) => <option key={o} value={o}>{o}</option>)}</Select></Field>
         <Field label="Device serial #"><Input value={f.eld_serial || ''} onChange={set('eld_serial')} className="uppercase font-mono" placeholder="e.g. G9VC-BM5-E8K" /></Field>
+        <Field label="PT30 ELD serial #"><Input value={f.pt30_serial || ''} onChange={set('pt30_serial')} className="uppercase font-mono" placeholder="e.g. 3B5000423703" /></Field>
         <Field label="Samsara vehicle ID" hint="Filled automatically by Samsara sync."><Input value={f.samsara_vehicle_id || ''} onChange={set('samsara_vehicle_id')} /></Field>
         <Field label="Notes" className="sm:col-span-2"><Textarea value={f.notes || ''} onChange={set('notes')} /></Field>
       </div>
@@ -169,8 +170,9 @@ export function EquipmentDetail({ id }: { id: string }) {
               <Card title="Company, PrePass & ELD device">
                 <KV items={[['Company', e.company || '—'], ['Category', e.unit_category ? <Badge tone={e.unit_category === 'company' ? 'blue' : e.unit_category === 'investor' ? 'purple' : 'gray'}>{CAT_TEXT[e.unit_category] ?? e.unit_category}</Badge> : '—'],
                   ['PrePass / transponder', e.prepass_id ? <span className="font-mono">{e.prepass_id}</span> : '—'],
-                  ['ELD / camera system', !noEld(e) ? <Badge tone={/motive/i.test(e.eld_provider) ? 'blue' : 'gray'}>{e.eld_provider}</Badge> : <Badge tone="red">No ELD device</Badge>],
+                  ['ELD / camera system', !noEld(e) ? <Badge tone={/motive/i.test(e.eld_provider) ? 'blue' : 'gray'}>{[e.eld_provider, e.pt30_serial && 'PT30'].filter(Boolean).join(' + ') || 'Samsara'}</Badge> : <Badge tone="red">No ELD device</Badge>],
                   ['Device serial #', e.eld_serial ? <span className="font-mono">{e.eld_serial}</span> : <span className="font-semibold text-red-700">Missing</span>],
+                  ['PT30 ELD serial #', e.pt30_serial ? <span className="font-mono">{e.pt30_serial}</span> : '—'],
                   ['Samsara gateway (from Samsara)', e.samsara_gateway_serial ? <span className="font-mono">{e.samsara_gateway_serial}{e.samsara_gateway_model ? ` · ${e.samsara_gateway_model}` : ''}</span> : '—'],
                   ['Motive', e.motive_vehicle_id ? <Badge tone="green">Linked</Badge> : '—']]} />
                 {e.eld_serial && e.samsara_gateway_serial && e.eld_serial.toUpperCase() !== e.samsara_gateway_serial.toUpperCase() && (
