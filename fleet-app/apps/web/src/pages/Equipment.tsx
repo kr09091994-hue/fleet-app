@@ -18,18 +18,27 @@ export function EquipmentList() {
   const { can } = useAuth();
   const [type, setType] = useSearchParam('type', 'all');
   const [status, setStatus] = useSearchParam('status', '');
+  // Active and inactive units are kept apart: the list opens on the working fleet.
+  const [group, setGroup] = useSearchParam('group', 'active');
+  const groupStatus = group === 'inactive' ? 'inactive,sold' : group === 'active' ? 'active,in_shop,oos' : '';
+  const counts = useApi<any[]>(`/api/equipment?${new URLSearchParams(type !== 'all' ? { type: type === 'trucks' ? 'tractor,straight_truck' : 'trailer,reefer' } : {})}`);
+  const nActive = (counts.data ?? []).filter((r) => !['inactive', 'sold'].includes(r.status)).length;
+  const nInactive = (counts.data ?? []).filter((r) => ['inactive', 'sold'].includes(r.status)).length;
   const [search, setSearch] = useState('');
   const s = useDebounced(search);
-  const { data, loading, error, reload } = useApi<any[]>(`/api/equipment?${new URLSearchParams({ ...(type !== 'all' ? { type: type === 'trucks' ? 'tractor,straight_truck' : 'trailer,reefer' } : {}), ...(status ? { status } : {}), ...(s ? { search: s } : {}) })}`);
+  const { data, loading, error, reload } = useApi<any[]>(`/api/equipment?${new URLSearchParams({ ...(type !== 'all' ? { type: type === 'trucks' ? 'tractor,straight_truck' : 'trailer,reefer' } : {}), ...((status || groupStatus) ? { status: status || groupStatus } : {}), ...(s ? { search: s } : {}) })}`);
   const [edit, setEdit] = useState<any>(null);
   return (
     <>
       <PageHeader title="Equipment" subtitle="Trucks, trailers and reefers" actions={can('equipment.edit') && <Button icon={<LuPlus />} onClick={() => setEdit({})}>Add unit</Button>} />
       <Card pad={false}>
         <div className="flex flex-col gap-3 border-b border-slate-100 p-3 sm:flex-row sm:items-center sm:justify-between">
-          <Chips value={type} onChange={setType} options={[{ value: 'all', label: 'All' }, { value: 'trucks', label: 'Trucks' }, { value: 'trailers', label: 'Trailers' }]} />
+          <div className="flex flex-col gap-2">
+            <Chips value={group} onChange={(v) => { setGroup(v); setStatus(''); }} options={[{ value: 'active', label: 'Active', count: counts.data ? nActive : undefined }, { value: 'inactive', label: 'Inactive / sold', count: counts.data ? nInactive : undefined }, { value: 'all', label: 'Everything' }]} />
+            <Chips value={type} onChange={setType} options={[{ value: 'all', label: 'All' }, { value: 'trucks', label: 'Trucks' }, { value: 'trailers', label: 'Trailers' }]} />
+          </div>
           <div className="flex gap-2">
-            <Select value={status} onChange={(e) => setStatus(e.target.value)} className="w-40"><option value="">Any status</option>{['active', 'in_shop', 'oos', 'in_shop,oos', 'inactive', 'sold'].map((x) => <option key={x} value={x}>{x === 'in_shop,oos' ? 'In shop or OOS' : label(x)}</option>)}</Select>
+            <Select value={status} onChange={(e) => setStatus(e.target.value)} className="w-40"><option value="">{group === 'inactive' ? 'Inactive or sold' : group === 'active' ? 'Any active status' : 'Any status'}</option>{(group === 'inactive' ? ['inactive', 'sold'] : group === 'active' ? ['active', 'in_shop', 'oos', 'in_shop,oos'] : ['active', 'in_shop', 'oos', 'in_shop,oos', 'inactive', 'sold']).map((x) => <option key={x} value={x}>{x === 'in_shop,oos' ? 'In shop or OOS' : label(x)}</option>)}</Select>
             <SearchBox value={search} onChange={setSearch} placeholder="Unit, VIN, plate…" />
           </div>
         </div>

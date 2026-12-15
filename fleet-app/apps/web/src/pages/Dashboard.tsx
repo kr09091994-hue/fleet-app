@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { LuDroplet, LuCpu, LuBell, LuClipboardList, LuFileText, LuReceipt, LuSiren, LuTriangleAlert, LuTruck, LuWrench, LuClipboardCheck, LuContainer, LuRadioTower } from 'react-icons/lu';
+import { LuDroplet, LuCpu, LuBell, LuClipboardList, LuFileText, LuReceipt, LuSiren, LuTriangleAlert, LuTruck, LuWrench, LuClipboardCheck, LuContainer, LuRadioTower, LuCircleOff, LuWarehouse } from 'react-icons/lu';
 import { useAuth } from '../lib/auth';
 import { ago, dateTime, label, miles, money } from '../lib/format';
 import { useApi } from '../lib/hooks';
@@ -7,6 +7,7 @@ import { Link, navigate } from '../lib/router';
 import { FleetFilter, FleetOverview, FLEET_FILTERS } from '../components/FleetOverview';
 import { TrailerFilter, TrailerOverview, trailerReady, trailerState } from '../components/TrailerOverview';
 import { PrePassFilter, PrePassOverview } from '../components/PrePassOverview';
+import { InactiveTrucks } from '../components/InactiveTrucks';
 import { EquipmentForm } from './Equipment';
 import { ShopList } from './Shop';
 import { Badge, Card, Empty, LinkButton, Loadable, PageHeader, Stat, StatusBadge, Table } from '../components/ui';
@@ -44,6 +45,16 @@ function OfficeDashboard() {
     setTFilter((cur) => (cur === f ? 'all' : f));
     requestAnimationFrame(() => document.getElementById('trailer-overview')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   };
+  const inactive = useApi<any[]>(can('board.view') ? '/api/inactive-units' : null, { poll: 120_000 });
+  const [inactiveOpen, setInactiveOpen] = useState(false);
+  const showActive = (f: FleetFilter) => {
+    setInactiveOpen(false); setFilter(f);
+    requestAnimationFrame(() => document.getElementById('fleet-overview')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  };
+  const showInactive = () => {
+    setInactiveOpen((v) => !v);
+    requestAnimationFrame(() => document.getElementById('inactive-trucks')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  };
   const n = (f: FleetFilter) => fleetRows.filter(FLEET_FILTERS.find((x) => x.value === f)!.test).length;
   const tile = (f: FleetFilter, to: string) => (fleet.data ? { onClick: () => pick(f), active: filter === f } : { to });
   const hour = new Date().getHours();
@@ -70,6 +81,14 @@ function OfficeDashboard() {
                 <LuClipboardList className="shrink-0 text-2xl text-amber-600" /><div className="text-sm"><b>Today's yard check is not done yet.</b> Last one: {c.last_yard_check ? ago(c.last_yard_check) : 'never'}.</div>
               </Link>
             )}
+            {fleet.data && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <Stat label="Active trucks" value={fleetRows.length} sub={`${n('out')} out · ${n('in_yard')} in yard · ${n('shop')} in shop / OOS`} onClick={() => showActive('all')} active={!inactiveOpen && filter === 'all'} icon={<LuTruck />} tone="green" />
+                <Stat label="Trucks in yard" value={n('in_yard')} sub="Active, not checked out — tap to see" onClick={() => showActive('in_yard')} active={!inactiveOpen && filter === 'in_yard'} icon={<LuWarehouse />} tone="blue" />
+                <Stat label="Inactive trucks" value={inactive.data?.length ?? '…'} sub={`Inactive or sold · not in the fleet list${inactive.data?.some((r: any) => r.status === 'sold') ? ` · ${inactive.data.filter((r: any) => r.status === 'sold').length} sold` : ''}`} onClick={showInactive} active={inactiveOpen} icon={<LuCircleOff />} tone="default" />
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               <Stat label="Units out" value={c.units_out} sub={`${c.active_units} active units${c.out_too_long ? ` · ${c.out_too_long} out too long` : ''}`} {...tile('out', '/board')} icon={<LuTruck />} tone={c.out_too_long ? 'yellow' : 'default'} />
               <Stat label="In shop / OOS" value={<>{c.in_shop}<span className="text-slate-300"> / </span><span className={c.oos ? 'text-red-600' : ''}>{c.oos}</span></>} sub="In shop / out of service" to="/shop" icon={<LuWrench />} tone={c.oos ? 'red' : 'default'} />
@@ -95,6 +114,8 @@ function OfficeDashboard() {
             )}
 
             {ppOpen && prepass.data && <PrePassOverview data={prepass.data} filter={ppFilter} onFilter={setPpFilter} onClose={() => setPpOpen(false)} canEdit={can('equipment.edit')} onChanged={prepass.reload} />}
+
+            {inactiveOpen && inactive.data && <InactiveTrucks rows={inactive.data} onClose={() => setInactiveOpen(false)} />}
 
             {fleet.data && <FleetOverview rows={fleetRows} filter={filter} onFilter={setFilter} />}
 
