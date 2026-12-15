@@ -47,7 +47,7 @@ const driverSchema = z.object({
 
 const EQ_LIST = `
   SELECT e.*, t.name AS terminal_name,
-    ot.out_at, d.name AS current_driver, d.id AS current_driver_id,
+    ot.out_at, d.name AS current_driver, d.id AS current_driver_id, d.phone AS current_driver_phone, d.phone2 AS current_driver_phone2, COALESCE(d.email, du.email) AS current_driver_email, d.driver_type AS current_driver_type,
     hk.unit_number AS hooked_to_unit, hk.id AS hooked_to_id,
     (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS open_defects,
     (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.severity = 'critical' AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS critical_defects,
@@ -59,6 +59,7 @@ const EQ_LIST = `
   LEFT JOIN terminals t ON t.id = e.terminal_id
   LEFT JOIN open_trips ot ON ot.equipment_id = e.id OR ot.trailer_id = e.id
   LEFT JOIN drivers d ON d.id = ot.driver_id
+  LEFT JOIN users du ON du.id = d.user_id
   LEFT JOIN equipment hk ON hk.id = ot.equipment_id AND ot.trailer_id = e.id`;
 
 export function registerEquipment(r: Router) {
