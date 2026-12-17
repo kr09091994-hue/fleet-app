@@ -3,7 +3,7 @@ import { Db, one, q } from '../lib/db.js';
 import { Ctx, badRequest, conflict } from '../lib/http.js';
 import { insertRow } from '../lib/crud.js';
 import { createDefect } from './defects.js';
-import { recordOdometer } from './equipment.js';
+import { recordOdometer, setEquipmentStatus } from './equipment.js';
 import { getSettings } from './settings.js';
 import { recalcPm } from './pm.js';
 
@@ -136,6 +136,12 @@ export async function submitCheck(db: Db, ctx: C, d: CheckInput) {
   if (d.type === 'out' && !criticalOnPretrip) {
     await q(`INSERT INTO open_trips (equipment_id, check_out_id, driver_id, trailer_id, out_at) VALUES ($1,$2,$3,$4,$5)`,
       [d.equipment_id, event.id, d.driver_id, d.trailer_id ?? null, event.occurred_at], db);
+    // A parked unit (home time) going back out is active again.
+    const st = await one(`SELECT status FROM equipment WHERE id = $1`, [d.equipment_id], db);
+    if (st?.status === 'parked') {
+      await setEquipmentStatus(db, ctx, d.equipment_id, 'active', 'Checked out — back on the road');
+      await q(`UPDATE equipment SET parked_until = NULL, parked_where = NULL, parked_reason = NULL WHERE id = $1`, [d.equipment_id], db);
+    }
     // A trailer leaving the yard gives up its parking spot.
     if (d.trailer_id) await q(`UPDATE equipment SET yard_spot = NULL WHERE id = $1`, [d.trailer_id], db);
   } else if (d.type === 'in') {
