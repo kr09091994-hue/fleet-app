@@ -146,10 +146,10 @@ export function registerReports(r: Router) {
   // Inactive / sold trucks, kept apart from the working fleet: when, why, and who drove it last.
   r.get('/api/inactive-units', perm('board.view'), async () => q(`
     SELECT e.id, e.unit_number, e.type, e.status, e.company, e.unit_category, e.year, e.make, e.model, e.vin, e.plate, e.plate_state, e.current_odometer,
-      st.changed_at AS status_since, st.reason AS status_reason,
+      st.changed_at AS status_since, st.reason AS status_reason, st.changed_by_name AS status_by,
       lc.driver_name AS last_driver, lc.occurred_at AS last_trip_at
     FROM equipment e
-    LEFT JOIN LATERAL (SELECT a.changed_at, a.reason FROM audit_log a WHERE a.table_name = 'equipment' AND a.record_id = e.id AND a.action = 'status_change'
+    LEFT JOIN LATERAL (SELECT a.changed_at, a.reason, u.name AS changed_by_name FROM audit_log a LEFT JOIN users u ON u.id = a.changed_by WHERE a.table_name = 'equipment' AND a.record_id = e.id AND a.action = 'status_change'
                        ORDER BY a.changed_at DESC LIMIT 1) st ON true
     LEFT JOIN LATERAL (SELECT d.name AS driver_name, c.occurred_at FROM check_events c JOIN drivers d ON d.id = c.driver_id
                        WHERE c.equipment_id = e.id ORDER BY c.occurred_at DESC LIMIT 1) lc ON true
@@ -160,7 +160,7 @@ export function registerReports(r: Router) {
   r.get('/api/fleet-overview', perm('board.view'), async () => {
     const s = await getSettings();
     const rows = await q(`SELECT e.id, e.unit_number, e.type, e.status, e.vin, e.year, e.make, e.model,
-        e.company, e.unit_category, e.prepass_id, e.eld_provider, COALESCE(e.eld_serial, e.samsara_gateway_serial) AS eld_serial, e.pt30_serial,
+        e.company, e.unit_category, e.prepass_id, e.eld_provider, COALESCE(e.eld_serial, e.samsara_gateway_serial) AS eld_serial, e.pt30_serial, e.parked_until, e.parked_where, e.parked_reason,
         e.current_odometer, e.odometer_updated_at, e.fuel_pct, e.last_location, e.last_lat, e.last_lng, e.location_updated_at,
         (e.samsara_vehicle_id IS NOT NULL) AS in_samsara, e.motive_vehicle_id,
         ot.out_at, d.name AS driver_name, d.phone AS driver_phone, d.phone2 AS driver_phone2, d.email AS driver_email, d.driver_type, tr.unit_number AS trailer_number,
@@ -193,7 +193,7 @@ export function registerReports(r: Router) {
       WHERE e.deleted_at IS NULL AND e.status NOT IN ('sold','inactive') AND e.type NOT IN ('trailer','reefer')
       ORDER BY e.unit_number`);
     return rows.map((x: any) => ({ ...x,
-      board_status: x.status === 'oos' ? 'oos' : x.status === 'in_shop' ? 'in_shop' : x.out_at ? 'out' : 'in_yard',
+      board_status: x.status === 'oos' ? 'oos' : x.status === 'in_shop' ? 'in_shop' : x.status === 'parked' ? 'parked' : x.out_at ? 'out' : 'in_yard',
       too_long: x.out_at ? x.hours_out > s.out_too_long_hours : false }));
   });
 

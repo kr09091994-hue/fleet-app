@@ -122,7 +122,7 @@ export function registerOperations(r: Router) {
         (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS open_defects
       FROM equipment e LEFT JOIN open_trips ot ON ot.equipment_id = e.id LEFT JOIN drivers d ON d.id = ot.driver_id LEFT JOIN equipment tr ON tr.id = ot.trailer_id
       WHERE e.deleted_at IS NULL AND e.status NOT IN ('sold','inactive') ORDER BY e.unit_number`);
-    return rows.map((x) => ({ ...x, board_status: x.status === 'oos' ? 'oos' : x.status === 'in_shop' ? 'in_shop' : x.out_at ? 'out' : 'in_yard', too_long: x.hours_out > s.out_too_long_hours }));
+    return rows.map((x) => ({ ...x, board_status: x.status === 'oos' ? 'oos' : x.status === 'in_shop' ? 'in_shop' : x.status === 'parked' ? 'parked' : x.out_at ? 'out' : 'in_yard', too_long: x.hours_out > s.out_too_long_hours }));
   });
 
   // ── Defects ──

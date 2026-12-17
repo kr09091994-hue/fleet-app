@@ -84,6 +84,10 @@ export function registerEquipment(r: Router) {
     const id = ctx.params.id;
     const eq = await one(`${EQ_LIST} WHERE e.id = $1`, [id]);
     if (!eq) throw notFound();
+    // Last status change: when, who and why (shown for inactive / sold / parked units).
+    eq.status_change = await one(`SELECT a.changed_at, a.reason, u.name AS changed_by_name, a.before->>'status' AS from_status
+      FROM audit_log a LEFT JOIN users u ON u.id = a.changed_by
+      WHERE a.table_name = 'equipment' AND a.record_id = $1 AND a.action = 'status_change' ORDER BY a.changed_at DESC LIMIT 1`, [id]);
     const costs = hasPerm(ctx, 'costs.view');
     const [defects, workOrders, pm, checks, docs, alerts, inspections, invoices, downtime, odometer] = await Promise.all([
       q(`SELECT d.*, u.name AS reported_by_name, a.name AS assigned_to_name FROM defects d LEFT JOIN users u ON u.id = d.reported_by LEFT JOIN users a ON a.id = d.assigned_to WHERE d.equipment_id = $1 AND d.deleted_at IS NULL ORDER BY (d.status IN ('open','assigned','in_repair')) DESC, d.reported_at DESC LIMIT 200`, [id]),
@@ -133,13 +137,14 @@ export function registerEquipment(r: Router) {
   });
 
   r.post('/api/equipment/:id/status', perm('equipment.edit'), async (ctx) => {
-    const b = z.object({ status: z.enum(['active', 'in_shop', 'oos', 'inactive', 'sold']), reason: z.string().trim().min(3, 'Give a reason'), shop: shopFields.optional() }).parse(ctx.body);
+    const b = z.object({ status: z.enum(['active', 'in_shop', 'oos', 'parked', 'inactive', 'sold']), reason: z.string().trim().min(3, 'Give a reason'), shop: shopFields.optional(),
+      parked_until: zOptDate, parked_where: zOptStr }).parse(ctx.body);
     return tx(async (db) => {
       if (b.status === 'active') {
         const crit = await one(`SELECT count(*)::int n FROM defects WHERE equipment_id = $1 AND severity = 'critical' AND status IN ('open','assigned','in_repair') AND deleted_at IS NULL`, [ctx.params.id], db);
         if (crit.n) throw badRequest('This unit still has unresolved critical defects. Resolve them before returning it to service.');
       }
-      if (b.status === 'sold' || b.status === 'inactive') {
+      if (b.status === 'sold' || b.status === 'inactive' || b.status === 'parked') {
         // Still checked out: check it in automatically (driver and trailer come off the truck), then change the status.
         const trip = await one(`SELECT driver_id, trailer_id FROM open_trips WHERE equipment_id = $1`, [ctx.params.id], db);
         if (trip) await submitCheck(db, ctx, { type: 'in', equipment_id: ctx.params.id, driver_id: trip.driver_id, trailer_mode: 'bobtail',
@@ -151,6 +156,9 @@ export function registerEquipment(r: Router) {
         if (open) await applyShopFields(db, ctx, open.id, b.shop, b.reason);
       }
       if (b.status === 'sold') await db.query(`UPDATE equipment SET out_of_service_date = current_date WHERE id = $1`, [ctx.params.id]);
+      // Parked details live only while parked.
+      if (b.status === 'parked') await db.query(`UPDATE equipment SET parked_until = $2, parked_where = $3, parked_reason = $4 WHERE id = $1`, [ctx.params.id, b.parked_until ?? null, b.parked_where ?? null, b.reason]);
+      else await db.query(`UPDATE equipment SET parked_until = NULL, parked_where = NULL, parked_reason = NULL WHERE id = $1 AND (parked_until IS NOT NULL OR parked_where IS NOT NULL OR parked_reason IS NOT NULL)`, [ctx.params.id]);
       return row;
     });
   });
