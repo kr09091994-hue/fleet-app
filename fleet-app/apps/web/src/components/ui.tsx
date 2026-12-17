@@ -71,7 +71,7 @@ const TONES: Record<string, string> = {
   blue: 'bg-blue-100 text-blue-800 ring-blue-200', gray: 'bg-slate-100 text-slate-700 ring-slate-200', purple: 'bg-violet-100 text-violet-800 ring-violet-200', orange: 'bg-orange-100 text-orange-800 ring-orange-200',
 };
 const STATUS_TONE: Record<string, string> = {
-  active: 'green', in_shop: 'yellow', oos: 'red', inactive: 'gray', sold: 'gray', terminated: 'gray',
+  active: 'green', in_shop: 'yellow', oos: 'red', parked: 'purple', inactive: 'gray', sold: 'gray', terminated: 'gray',
   open: 'red', assigned: 'orange', in_repair: 'yellow', repaired: 'blue', closed: 'green', no_repair_needed: 'gray',
   in_progress: 'yellow', waiting_parts: 'purple', completed: 'green', cancelled: 'gray',
   critical: 'red', major: 'orange', minor: 'yellow', urgent: 'red', high: 'red', normal: 'blue', low: 'gray', medium: 'yellow',

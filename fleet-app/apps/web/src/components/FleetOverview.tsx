@@ -9,13 +9,14 @@ export const noEld = (r: any) => !['trailer', 'reefer'].includes(r.type)
   && (!r.eld_provider || /^(none|other)$/i.test(r.eld_provider))
   && !r.in_samsara && !r.samsara_vehicle_id && !r.motive_vehicle_id && !r.pt30_serial;
 
-export type FleetFilter = 'all' | 'no_eld' | 'cat_company' | 'cat_investor' | 'out' | 'bobtail' | 'in_yard' | 'shop' | 'too_long' | 'oil_due' | 'pm_due' | 'defects' | 'faults' | 'alerts' | 'no_samsara';
+export type FleetFilter = 'all' | 'no_eld' | 'cat_company' | 'cat_investor' | 'out' | 'bobtail' | 'in_yard' | 'parked' | 'shop' | 'too_long' | 'oil_due' | 'pm_due' | 'defects' | 'faults' | 'alerts' | 'no_samsara';
 
 export const FLEET_FILTERS: { value: FleetFilter; label: string; test: (r: any) => boolean }[] = [
   { value: 'all', label: 'All units', test: () => true },
   { value: 'out', label: 'Out', test: (r) => r.board_status === 'out' },
   { value: 'bobtail', label: 'Out bobtail', test: (r) => r.board_status === 'out' && !r.trailer_number },
   { value: 'in_yard', label: 'In yard', test: (r) => r.board_status === 'in_yard' },
+  { value: 'parked', label: 'Parked / home time', test: (r) => r.board_status === 'parked' },
   { value: 'shop', label: 'In shop / OOS', test: (r) => r.board_status === 'in_shop' || r.board_status === 'oos' },
   { value: 'too_long', label: 'Out too long', test: (r) => r.too_long },
   { value: 'oil_due', label: 'Oil change due', test: (r) => r.oil_status === 'due_soon' || r.oil_status === 'overdue' },
@@ -29,7 +30,7 @@ export const FLEET_FILTERS: { value: FleetFilter; label: string; test: (r: any) 
   { value: 'cat_investor', label: 'Investor units', test: (r) => r.unit_category === 'investor' },
 ];
 
-const STATUS_TEXT: Record<string, string> = { out: 'Out', in_yard: 'In yard', in_shop: 'In shop', oos: 'Out of service' };
+const STATUS_TEXT: Record<string, string> = { out: 'Out', in_yard: 'In yard', parked: 'Parked / home time', in_shop: 'In shop', oos: 'Out of service' };
 const OIL_RANK: Record<string, number> = { overdue: 0, due_soon: 1, ok: 2, unknown: 3 };
 
 type SortKey = 'unit_number' | 'board_status' | 'driver_name' | 'location_updated_at' | 'current_odometer' | 'oil_miles_left' | 'open_defects' | 'open_faults' | 'last_check_at';
@@ -97,7 +98,10 @@ export function FleetOverview({ rows, filter, onFilter }: { rows: any[]; filter:
                 {r.driver_email && <a onClick={(e) => e.stopPropagation()} href={`mailto:${r.driver_email}`} className="block max-w-[200px] truncate text-xs text-blue-700" title={r.driver_email}>{r.driver_email}</a>}
                 <div className="text-xs text-slate-500">{r.trailer_number ? `Trailer ${r.trailer_number}` : 'Bobtail'}</div></div>
             : <span className="text-slate-400">—</span> },
-          { key: 'location', header: <H k="location_updated_at">Location</H>, render: (r: any) => r.shop_visit_id ? (
+          { key: 'location', header: <H k="location_updated_at">Location</H>, render: (r: any) => r.board_status === 'parked' ? (
+            <div className="max-w-[220px]"><div className="font-medium">🅿️ {r.parked_where || 'Parked'}</div>
+              <div className="text-xs text-slate-500">{r.parked_until ? `Back ${String(r.parked_until).slice(5, 10).replace('-', '/')}` : 'No return date'}{r.parked_reason ? ` · ${r.parked_reason}` : ''}</div></div>
+          ) : r.shop_visit_id ? (
             <div className="max-w-[220px]"><div className="font-medium">🔧 {r.shop_name || 'Shop not entered'}</div>
               <div className={cx('text-xs', r.shop_eta_passed ? 'font-semibold text-red-700' : 'text-slate-500')}>{r.expected_ready ? `Ready by ${String(r.expected_ready).slice(5, 10).replace('-', '/')}${r.shop_eta_passed ? ' (late)' : ''}` : 'No ready date'}{r.shop_status ? ` · ${String(r.shop_status).replace(/_/g, ' ')}` : ''}</div></div>
           ) : r.last_location || r.last_lat ? (
