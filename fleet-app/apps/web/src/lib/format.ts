@@ -45,7 +45,7 @@ export const daysFromToday = (n: number) => new Date(Date.now() + n * 86400_000)
 
 export const LABELS: Record<string, string> = {
   tractor: 'Tractor', straight_truck: 'Straight truck', trailer: 'Trailer', reefer: 'Reefer', other: 'Other',
-  active: 'Active', in_shop: 'In shop', oos: 'Out of service', inactive: 'Inactive', sold: 'Sold', terminated: 'Terminated',
+  active: 'Active', in_shop: 'In shop', oos: 'Out of service', parked: 'Parked / home time', inactive: 'Inactive', sold: 'Sold', terminated: 'Terminated',
   owned: 'Owned', leased: 'Leased', owner_operator: 'Owner-operator',
   open: 'Open', assigned: 'Assigned', in_repair: 'In repair', repaired: 'Repaired', closed: 'Closed', no_repair_needed: 'No repair needed',
   in_progress: 'In progress', waiting_parts: 'Waiting on parts', completed: 'Completed', cancelled: 'Cancelled',
