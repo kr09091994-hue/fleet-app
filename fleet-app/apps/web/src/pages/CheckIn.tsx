@@ -43,6 +43,7 @@ export function CheckInOut() {
                 <div className="mt-1 text-xs text-slate-500">{[u.make, u.model].filter(Boolean).join(' ') || label(u.type)}</div>
                 <div className="mt-2">
                   {u.status === 'oos' ? <Badge tone="red">Out of service</Badge> : u.status === 'in_shop' ? <Badge tone="yellow">In shop</Badge>
+                    : u.status === 'parked' ? <Badge tone="purple">Parked / home time</Badge>
                     : u.current_driver ? <Badge tone={mine ? 'blue' : 'gray'}>{mine ? 'Checked out by you' : `Out · ${u.current_driver}`}</Badge> : <Badge tone="green">Available</Badge>}
                 </div>
               </button>

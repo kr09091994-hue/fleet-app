@@ -9,7 +9,7 @@ import { useAuth } from '../lib/auth';
 import { DRIVER_TYPES, ago, date, dateTime, duration, label, miles, money, num, phone } from '../lib/format';
 import { useApi, useDebounced } from '../lib/hooks';
 import { Link, navigate, useSearchParam } from '../lib/router';
-import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, LinkButton, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Select, Stat, StatusBadge, Table, Tabs, Textarea, useToast } from '../components/ui';
+import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, LinkButton, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Select, Stat, StatusBadge, Table, Tabs, Textarea, cx, useToast } from '../components/ui';
 import { History } from '../components/widgets';
 
 const TYPES = ['tractor', 'straight_truck', 'trailer', 'reefer', 'other'];
@@ -20,7 +20,7 @@ export function EquipmentList() {
   const [status, setStatus] = useSearchParam('status', '');
   // Active and inactive units are kept apart: the list opens on the working fleet.
   const [group, setGroup] = useSearchParam('group', 'active');
-  const groupStatus = group === 'inactive' ? 'inactive,sold' : group === 'active' ? 'active,in_shop,oos' : '';
+  const groupStatus = group === 'inactive' ? 'inactive,sold' : group === 'active' ? 'active,in_shop,oos,parked' : '';
   const counts = useApi<any[]>(`/api/equipment?${new URLSearchParams(type !== 'all' ? { type: type === 'trucks' ? 'tractor,straight_truck' : 'trailer,reefer' } : {})}`);
   const nActive = (counts.data ?? []).filter((r) => !['inactive', 'sold'].includes(r.status)).length;
   const nInactive = (counts.data ?? []).filter((r) => ['inactive', 'sold'].includes(r.status)).length;
@@ -144,7 +144,7 @@ export function EquipmentDetail({ id }: { id: string }) {
           {e.status === 'oos' && <div className="mb-4 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900"><b>OUT OF SERVICE.</b> This unit cannot be checked out until all critical defects are repaired.</div>}
           <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
             <Stat label="Odometer" value={<span className="text-2xl">{num(e.current_odometer)}</span>} sub={e.odometer_updated_at ? `updated ${ago(e.odometer_updated_at)}` : undefined} />
-            <Stat label="Driver" value={<span className="text-lg">{e.current_driver || 'In yard'}</span>} sub={e.current_driver_phone ? <a href={`tel:${e.current_driver_phone}`} className="text-blue-700">{phone(e.current_driver_phone)}</a> : e.out_at ? `out since ${dateTime(e.out_at)}` : undefined} />
+            <Stat label="Driver" value={<span className="text-lg">{e.current_driver || (e.status === 'parked' ? 'Parked' : ['inactive', 'sold'].includes(e.status) ? label(e.status) : 'In yard')}</span>} sub={e.current_driver_phone ? <a href={`tel:${e.current_driver_phone}`} className="text-blue-700">{phone(e.current_driver_phone)}</a> : e.out_at ? `out since ${dateTime(e.out_at)}` : undefined} />
             <Stat label="Open defects" value={openDefects.length} tone={e.critical_defects ? 'red' : openDefects.length ? 'yellow' : 'green'} />
             <Stat label="PM" value={<StatusBadge value={e.pm_status} />} />
             {cost ? <Stat label="Maintenance cost" value={<span className="text-2xl">{money(cost.total)}</span>} sub={cost.cents_per_mile ? `${money(Math.round(cost.cents_per_mile))} / mile` : undefined} /> : <Stat label="Fuel" value={e.fuel_pct != null ? `${e.fuel_pct}%` : '—'} />}
@@ -158,9 +158,9 @@ export function EquipmentDetail({ id }: { id: string }) {
             <div className="grid gap-4 lg:grid-cols-2">
               {downtime.find((d: any) => !d.ended_at) && <ShopVisitPanel visitId={downtime.find((d: any) => !d.ended_at).id} unit={e} onChanged={reload} />}
               <Card title="Details" actions={can('equipment.edit') && <div className="flex gap-1">
-                <Select className="h-8 w-36 text-xs" value="" onChange={(ev) => ev.target.value && setStatusModal(ev.target.value)}><option value="">Change status…</option>{['active', 'in_shop', 'oos', 'inactive', 'sold'].filter((s) => s !== e.status).map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select>
+                <Select className="h-8 w-36 text-xs" value="" onChange={(ev) => ev.target.value && setStatusModal(ev.target.value)}><option value="">Change status…</option>{['active', 'parked', 'in_shop', 'oos', 'inactive', 'sold'].filter((s) => s !== e.status).map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select>
               </div>}>
-                <KV items={[['Unit #', e.unit_number], ['Type', label(e.type)], ['Status', <StatusBadge value={e.status} />], ['VIN', e.vin], ['Plate', [e.plate, e.plate_state].filter(Boolean).join(' ')],
+                <KV items={[['Unit #', e.unit_number], ['Type', label(e.type)], ['Status', <span><StatusBadge value={e.status} />{e.status === 'parked' && <span className="ml-2 text-xs text-slate-600">{[e.parked_where, e.parked_until && `back ${date(e.parked_until)}`, e.parked_reason].filter(Boolean).join(' · ')}</span>}</span>], ['VIN', e.vin], ['Plate', [e.plate, e.plate_state].filter(Boolean).join(' ')],
                   ...(['trailer', 'reefer'].includes(e.type) ? [['Yard spot', e.yard_spot ? <b>Spot {e.yard_spot}</b> : null], ['Load', e.load_status ? (e.load_status === 'loaded' ? <span className="font-semibold text-amber-700">Loaded — not usable</span> : <span className="font-semibold text-emerald-700">Empty — ready to use</span>) : null]] as [string, React.ReactNode][] : []),
                   ['Ownership', label(e.ownership)], ['Oil type', e.oil_type],
                   ['Terminal', e.terminal_name], ['In service', date(e.in_service_date)], ['Engine hours', num(e.current_engine_hours)],
@@ -169,6 +169,13 @@ export function EquipmentDetail({ id }: { id: string }) {
                   ['Last location', e.last_location ? <span className="inline-flex items-center gap-1"><LuMapPin />{e.last_location} <span className="text-xs text-slate-500">({ago(e.location_updated_at)})</span></span> : '—']]} />
                 {e.notes && <p className="mt-3 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm text-slate-700">{e.notes}</p>}
               </Card>
+              {['inactive', 'sold', 'parked'].includes(e.status) && e.status_change && (
+                <div className={cx('rounded-xl border px-4 py-3 text-sm', e.status === 'parked' ? 'border-purple-300 bg-purple-50 text-purple-900' : 'border-slate-300 bg-slate-100 text-slate-800')}>
+                  <div className="font-semibold">{e.status === 'parked' ? '🅿️ Parked / home time' : e.status === 'sold' ? 'Sold' : '⛔ Inactive'} since {dateTime(e.status_change.changed_at)}{e.status_change.changed_by_name ? ` — by ${e.status_change.changed_by_name}` : ''}</div>
+                  {e.status_change.reason && <div className="mt-1"><b>Reason:</b> {e.status_change.reason}</div>}
+                  {e.status === 'parked' && (e.parked_until || e.parked_where) && <div className="mt-1">{[e.parked_where && `Where: ${e.parked_where}`, e.parked_until && `Expected back: ${date(e.parked_until)}`].filter(Boolean).join(' · ')}</div>}
+                </div>
+              )}
               {e.current_driver && <Card title="Driver & contact" actions={e.current_driver_id && <Link to={`/drivers/${e.current_driver_id}`} className="text-xs font-semibold text-blue-700">Open driver</Link>}>
                 <KV items={[['Driver', <b>{e.current_driver}</b>], ['Type', e.current_driver_type ? DRIVER_TYPES[e.current_driver_type] ?? e.current_driver_type : null],
                   ['Phone', e.current_driver_phone ? <a href={`tel:${e.current_driver_phone}`} className="text-blue-700">{phone(e.current_driver_phone)}</a> : <span className="text-slate-400">Not entered</span>],
@@ -239,13 +246,44 @@ export function EquipmentDetail({ id }: { id: string }) {
 
           <EquipmentForm open={edit} initial={e} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); toast('Unit saved'); }} />
           <SendToShopModal open={statusModal === 'in_shop' || statusModal === 'oos'} unit={e} status={statusModal === 'oos' ? 'oos' : 'in_shop'} onClose={() => setStatusModal(null)} onDone={() => { reload(); toast('Status changed'); }} />
-          <ReasonModal open={!!statusModal && statusModal !== 'in_shop' && statusModal !== 'oos'} onClose={() => setStatusModal(null)} title={`Change status to "${label(statusModal)}"`} confirm="Change status"
+          <ParkModal open={statusModal === 'parked'} unit={e} onClose={() => setStatusModal(null)} onDone={() => { reload(); toast('Truck parked'); }} />
+          <ReasonModal open={!!statusModal && statusModal !== 'in_shop' && statusModal !== 'oos' && statusModal !== 'parked'} onClose={() => setStatusModal(null)} title={`Change status to "${label(statusModal)}"`} confirm="Change status"
+            label={statusModal === 'inactive' || statusModal === 'sold' ? 'Why is the truck leaving the fleet? (e.g. owner operator left the company, contract terminated) — the date and your name are saved automatically' : undefined}
             onSubmit={async (reason) => { await post(`/api/equipment/${e.id}/status`, { status: statusModal, reason }); reload(); toast('Status changed'); }} />
           <OdometerModal open={odoModal} onClose={() => setOdoModal(false)} id={e.id} current={e.current_odometer} onDone={() => { reload(); toast('Odometer corrected'); }} />
           <BaselineModal row={baseline} equipmentId={e.id} onClose={() => setBaseline(null)} onDone={() => { reload(); toast('PM history saved'); }} />
         </>
       );
     }}</Loadable>
+  );
+}
+
+/** Park a truck: still in the active fleet, but not available (driver on home time / vacation, waiting for a driver). */
+function ParkModal({ open, unit, onClose, onDone }: { open: boolean; unit: any; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState<any>({ reason: '', parked_until: '', parked_where: '' });
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (open) { setF({ reason: '', parked_until: '', parked_where: '' }); setErr(null); } }, [open]);
+  const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
+  const save = async () => {
+    if (f.reason.trim().length < 3) { setErr({ message: 'Write the reason (e.g. driver on home time).' }); return; }
+    setBusy(true); setErr(null);
+    try { await post(`/api/equipment/${unit.id}/status`, { status: 'parked', reason: f.reason.trim(), parked_until: f.parked_until || null, parked_where: f.parked_where || null }); onClose(); onDone(); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal open={open} onClose={onClose} title={`Park unit ${unit.unit_number} — home time`}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={save} disabled={busy}>Park truck</Button></>}>
+      <div className="space-y-3">
+        <p className="rounded-lg bg-purple-50 p-3 text-sm text-purple-900">The truck stays in your <b>active</b> fleet but is <b>not</b> counted as in the yard or available. {unit.current_driver ? `It will be checked in from ${unit.current_driver}. ` : ''}It becomes active again automatically the next time it is checked out.</p>
+        <Field label="Reason" required><Input value={f.reason} onChange={set('reason')} placeholder="e.g. Driver on home time in Uzbekistan" /></Field>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Expected back"><Input type="date" value={f.parked_until} onChange={set('parked_until')} /></Field>
+          <Field label="Where is the truck parked"><Input value={f.parked_where} onChange={set('parked_where')} placeholder="e.g. Yard, driver's home, truck stop" /></Field>
+        </div>
+        <ErrorBox error={err} />
+      </div>
+    </Modal>
   );
 }
 

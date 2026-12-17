@@ -83,7 +83,7 @@ function OfficeDashboard() {
             )}
             {fleet.data && (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <Stat label="Active trucks" value={fleetRows.length} sub={`${n('out')} out · ${n('in_yard')} in yard · ${n('shop')} in shop / OOS`} onClick={() => showActive('all')} active={!inactiveOpen && filter === 'all'} icon={<LuTruck />} tone="green" />
+                <Stat label="Active trucks" value={fleetRows.length} sub={`${n('out')} out · ${n('in_yard')} in yard · ${n('parked')} parked · ${n('shop')} in shop / OOS`} onClick={() => showActive('all')} active={!inactiveOpen && filter === 'all'} icon={<LuTruck />} tone="green" />
                 <Stat label="Trucks in yard" value={n('in_yard')} sub="Active, not checked out — tap to see" onClick={() => showActive('in_yard')} active={!inactiveOpen && filter === 'in_yard'} icon={<LuWarehouse />} tone="blue" />
                 <Stat label="Inactive trucks" value={inactive.data?.length ?? '…'} sub={`Inactive or sold · not in the fleet list${inactive.data?.some((r: any) => r.status === 'sold') ? ` · ${inactive.data.filter((r: any) => r.status === 'sold').length} sold` : ''}`} onClick={showInactive} active={inactiveOpen} icon={<LuCircleOff />} tone="default" />
               </div>
