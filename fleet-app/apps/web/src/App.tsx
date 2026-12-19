@@ -14,6 +14,7 @@ import { InspectionForm, PmBoard, YardCheckNew, YardDetail, YardHistory } from '
 import { Alerts, Documents, InvoiceDetail, InvoiceForm, InvoicesList, Reports } from './pages/Office';
 import { Account, Settings } from './pages/Settings';
 import { MedicalCardsPage } from './pages/MedicalCards';
+import { YardMapPage } from './pages/YardMap';
 
 type R = [string, (p: Record<string, string>) => React.ReactNode, string?];
 const ROUTES: R[] = [
@@ -26,6 +27,7 @@ const ROUTES: R[] = [
   ['/drivers', () => <Drivers />, 'drivers.view'],
   ['/drivers/:id', (p) => <DriverDetail key={p.id} id={p.id} />],
   ['/medical-cards', () => <MedicalCardsPage />, 'drivers.view'],
+  ['/yard', () => <YardMapPage />, 'board.view'],
   ['/defects', () => <DefectsList />, 'defects.viewAll'],
   ['/defects/:id', (p) => <DefectDetail key={p.id} id={p.id} />],
   ['/shop', () => <ShopPage />, 'board.view'],
