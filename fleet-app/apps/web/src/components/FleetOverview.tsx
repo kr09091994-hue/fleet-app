@@ -3,6 +3,8 @@ import { LuArrowDown, LuArrowUp, LuDownload, LuMapPin } from 'react-icons/lu';
 import { ago, dateTime, duration, miles, phone } from '../lib/format';
 import { navigate } from '../lib/router';
 import { Badge, Card, Chips, SearchBox, StatusBadge, Table, cx } from './ui';
+import { useAuth } from '../lib/auth';
+import { DriverContactModal } from './DriverContact';
 
 /** Truck with no Samsara / Motive device on file and none reporting: shown in red until it's entered. */
 export const noEld = (r: any) => !['trailer', 'reefer'].includes(r.type)
@@ -39,8 +41,10 @@ type SortKey = 'unit_number' | 'board_status' | 'driver_name' | 'location_update
 
 function natural(a: string, b: string) { return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }); }
 
-export function FleetOverview({ rows, filter, onFilter }: { rows: any[]; filter: FleetFilter; onFilter: (f: FleetFilter) => void }) {
+export function FleetOverview({ rows, filter, onFilter, onChanged }: { rows: any[]; filter: FleetFilter; onFilter: (f: FleetFilter) => void; onChanged?: () => void }) {
   const [search, setSearch] = useState('');
+  const { can } = useAuth();
+  const [contact, setContact] = useState<any>(null);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'unit_number', dir: 1 });
 
   const counts = useMemo(() => Object.fromEntries(FLEET_FILTERS.map((f) => [f.value, rows.filter(f.test).length])), [rows]);
@@ -81,6 +85,7 @@ export function FleetOverview({ rows, filter, onFilter }: { rows: any[]; filter:
         <Chips value={filter} onChange={onFilter} options={FLEET_FILTERS.map((f) => ({ value: f.value, label: f.label, count: counts[f.value] }))} />
         <div className="max-w-md"><SearchBox value={search} onChange={setSearch} placeholder="Search unit, driver, location, VIN, PrePass, serial…" /></div>
       </div>
+      <DriverContactModal driver={contact} unit={contact?.unit} onClose={() => setContact(null)} onDone={() => onChanged?.()} />
       <Table rows={shown} empty="No units match this filter." onRow={(r: any) => navigate(`/equipment/${r.id}`)}
         rowClass={(r: any) => cx(noEld(r) ? 'bg-red-50! border-l-4 border-l-red-600' : r.critical_defects > 0 || r.board_status === 'oos' ? 'border-l-4 border-l-red-500' : r.too_long || r.oil_status === 'overdue' ? 'border-l-4 border-l-amber-400' : '')}
         cols={[
@@ -101,7 +106,9 @@ export function FleetOverview({ rows, filter, onFilter }: { rows: any[]; filter:
                 {r.driver_phone && <a onClick={(e) => e.stopPropagation()} href={`tel:${r.driver_phone}`} className="block text-xs text-blue-700">{phone(r.driver_phone)}</a>}
                 {r.driver_phone2 && <a onClick={(e) => e.stopPropagation()} href={`tel:${r.driver_phone2}`} className="block text-xs text-blue-700">{phone(r.driver_phone2)}</a>}
                 {r.driver_email && <a onClick={(e) => e.stopPropagation()} href={`mailto:${r.driver_email}`} className="block max-w-[200px] truncate text-xs text-blue-700" title={r.driver_email}>{r.driver_email}</a>}
-                <div className="text-xs text-slate-500">{r.trailer_number ? `Trailer ${r.trailer_number}` : 'Bobtail'}</div></div>
+                <div className="text-xs text-slate-500">{r.trailer_number ? `Trailer ${r.trailer_number}` : 'Bobtail'}</div>
+                {r.driver_id && can('drivers.edit') && <button type="button" onClick={(ev) => { ev.stopPropagation(); setContact({ id: r.driver_id, name: r.driver_name, phone: r.driver_phone, phone2: r.driver_phone2, email: r.driver_email, unit: r.unit_number }); }}
+                  className={cx('mt-0.5 block text-xs font-semibold', !r.driver_phone || !r.driver_email ? 'text-amber-700' : 'text-slate-400 hover:text-blue-700')}>{!r.driver_phone && !r.driver_email ? '+ Add phone & email' : !r.driver_phone ? '+ Add phone' : !r.driver_email ? '+ Add email' : '✏️ Edit contact'}</button>}</div>
             : <span className="text-slate-400">—</span> },
           { key: 'location', header: <H k="location_updated_at">Location</H>, render: (r: any) => r.board_status === 'parked' ? (
             <div className="max-w-[220px]"><div className="font-medium">🅿️ {r.parked_where || 'Parked'}</div>
