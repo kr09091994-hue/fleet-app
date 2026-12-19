@@ -5,7 +5,7 @@ import { notifyRoles, sendEmail, usersWithRoles } from '../lib/notify.js';
 import { demoTick, runFullSync, samsaraEnabled } from '../integrations/samsara.js';
 import { motiveEnabled, runMotiveSync } from '../integrations/motive.js';
 import { recalcPm } from '../services/pm.js';
-import { dailyOilSummary, pollUpdates, telegramEnabled } from '../integrations/telegram.js';
+import { dailyOilSummary, oilMileageUpdates, pollUpdates, telegramEnabled } from '../integrations/telegram.js';
 import { getSettings } from '../services/settings.js';
 
 const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106, telegram_poll: 9107, telegram_daily: 9108, motive_fast: 9109, motive_full: 9110 };
@@ -135,7 +135,7 @@ export function startScheduler() {
   const every = (ms: number, name: string, fn: () => Promise<void>, initialDelay = 5_000) => {
     setTimeout(() => { withLock(name, fn); setInterval(() => withLock(name, fn), ms).unref(); }, initialDelay).unref();
   };
-  every(10 * 60_000, 'pm', async () => { await recalcPm(); });
+  every(10 * 60_000, 'pm', async () => { await recalcPm(); if (telegramEnabled()) await oilMileageUpdates(); });
   every(10 * 60_000, 'reminders', runReminders, 15_000);
   every(15 * 60_000, 'digest', () => runDigest(false), 30_000);
   if (samsaraEnabled()) {
