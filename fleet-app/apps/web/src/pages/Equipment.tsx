@@ -125,6 +125,8 @@ export function EquipmentDetail({ id }: { id: string }) {
   const { data, loading, error, reload } = useApi<any>(`/api/equipment/${id}`);
   const [edit, setEdit] = useState(false);
   const [statusModal, setStatusModal] = useState<string | null>(null);
+  const [effDate, setEffDate] = useState('');
+  useEffect(() => { if (statusModal === 'inactive' || statusModal === 'sold') setEffDate(new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' })); }, [statusModal]);
   const [odoModal, setOdoModal] = useState(false);
   const [baseline, setBaseline] = useState<any>(null);
   return (
@@ -174,7 +176,8 @@ export function EquipmentDetail({ id }: { id: string }) {
               </Card>
               {['inactive', 'sold', 'parked'].includes(e.status) && e.status_change && (
                 <div className={cx('rounded-xl border px-4 py-3 text-sm', e.status === 'parked' ? 'border-purple-300 bg-purple-50 text-purple-900' : 'border-slate-300 bg-slate-100 text-slate-800')}>
-                  <div className="font-semibold">{e.status === 'parked' ? '🅿️ Parked / home time' : e.status === 'sold' ? 'Sold' : '⛔ Inactive'} since {dateTime(e.status_change.changed_at)}{e.status_change.changed_by_name ? ` — by ${e.status_change.changed_by_name}` : ''}</div>
+                  <div className="font-semibold">{e.status === 'parked' ? '🅿️ Parked / home time' : e.status === 'sold' ? 'Sold' : '⛔ Inactive'} since {e.status !== 'parked' && e.out_of_service_date ? date(e.out_of_service_date) : dateTime(e.status_change.changed_at)}{e.status_change.changed_by_name ? ` — by ${e.status_change.changed_by_name}` : ''}</div>
+                  {e.status !== 'parked' && e.out_of_service_date && <div className="text-xs opacity-75">Recorded in the app {dateTime(e.status_change.changed_at)}</div>}
                   {e.status_change.reason && <div className="mt-1"><b>Reason:</b> {e.status_change.reason}</div>}
                   {e.status === 'parked' && (e.parked_until || e.parked_where) && <div className="mt-1">{[e.parked_where && `Where: ${e.parked_where}`, e.parked_until && `Expected back: ${date(e.parked_until)}`].filter(Boolean).join(' · ')}</div>}
                 </div>
@@ -254,7 +257,10 @@ export function EquipmentDetail({ id }: { id: string }) {
           <ParkModal open={statusModal === 'parked'} unit={e} onClose={() => setStatusModal(null)} onDone={() => { reload(); toast('Truck parked'); }} />
           <ReasonModal open={!!statusModal && statusModal !== 'in_shop' && statusModal !== 'oos' && statusModal !== 'parked' && statusModal !== 'yard'} onClose={() => setStatusModal(null)} title={`Change status to "${label(statusModal)}"`} confirm="Change status"
             label={statusModal === 'inactive' || statusModal === 'sold' ? 'Why is the truck leaving the fleet? (e.g. owner operator left the company, contract terminated) — the date and your name are saved automatically' : undefined}
-            onSubmit={async (reason) => { await post(`/api/equipment/${e.id}/status`, { status: statusModal, reason }); reload(); toast('Status changed'); }} />
+            onSubmit={async (reason) => { await post(`/api/equipment/${e.id}/status`, { status: statusModal, reason, ...((statusModal === 'inactive' || statusModal === 'sold') ? { effective_date: effDate || null } : {}) }); reload(); toast('Status changed'); }}>
+            {(statusModal === 'inactive' || statusModal === 'sold') && <Field label={statusModal === 'sold' ? 'Date sold' : 'Inactive since (date they left)'} hint="Today unless it happened earlier">
+              <Input type="date" value={effDate} max={new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' })} onChange={(ev: any) => setEffDate(ev.target.value)} /></Field>}
+          </ReasonModal>
           <OdometerModal open={odoModal} onClose={() => setOdoModal(false)} id={e.id} current={e.current_odometer} onDone={() => { reload(); toast('Odometer corrected'); }} />
           <BaselineModal row={baseline} equipmentId={e.id} onClose={() => setBaseline(null)} onDone={() => { reload(); toast('PM history saved'); }} />
         </>
