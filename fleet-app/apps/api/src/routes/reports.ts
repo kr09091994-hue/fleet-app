@@ -2,7 +2,9 @@
 import { hasPerm, perm, requireUser, anyPerm } from '../lib/auth.js';
 import { config } from '../lib/config.js';
 import { toCsv } from '../lib/csv.js';
-import { one, q } from '../lib/db.js';
+import { one, q, tx } from '../lib/db.js';
+import { audit } from '../lib/audit.js';
+import { z } from 'zod';
 import { Ctx, Router, badRequest, forbidden, notFound } from '../lib/http.js';
 import { getSettings } from '../services/settings.js';
 
@@ -144,6 +146,68 @@ export function registerReports(r: Router) {
     ORDER BY d.medical_expiry NULLS FIRST, d.name`));
 
   // Inactive / sold trucks, kept apart from the working fleet: when, why, and who drove it last.
+  // ── Yard map: every spot of the lot (119–170), who is on it, who is in the shop, who is on the road. ──
+  // 119–130 are the blue numbered spots; 131–138 the left row above them; 139–153 the top row; 154–170 the right row.
+  const YARD_SPOTS = Array.from({ length: 52 }, (_, i) => String(119 + i));
+  r.get('/api/yard-map', perm('board.view'), async () => tx(async (db) => {
+    const units = await q(`SELECT e.id, e.unit_number, e.type, e.status, e.yard_spot, e.load_status, e.unit_category, e.company, e.plate, e.plate_state,
+        e.current_odometer, e.last_location, e.location_updated_at, e.attached_truck_id, e.drop_location, e.yard_ready, e.yard_note, e.parked_where, e.parked_until,
+        atk.unit_number AS attached_truck_unit, ot.out_at, d.name AS driver_name, d.phone AS driver_phone,
+        (SELECT x.unit_number FROM equipment x WHERE x.attached_truck_id = e.id AND x.deleted_at IS NULL LIMIT 1) AS trailer_unit,
+        (SELECT p.next_due_odometer - e.current_odometer FROM equipment_pm_status p JOIN pm_schedules s ON s.id = p.pm_schedule_id AND s.active
+          WHERE p.equipment_id = e.id AND s.name ILIKE 'oil%' AND p.next_due_odometer IS NOT NULL LIMIT 1) AS oil_miles_left,
+        (SELECT dp.vendor_name FROM (SELECT v.name AS vendor_name FROM downtime_periods dt LEFT JOIN vendors v ON v.id = dt.vendor_id
+          WHERE dt.equipment_id = e.id AND dt.ended_at IS NULL ORDER BY dt.started_at DESC LIMIT 1) dp) AS shop_name
+      FROM equipment e
+      LEFT JOIN open_trips ot ON ot.equipment_id = e.id
+      LEFT JOIN drivers d ON d.id = ot.driver_id
+      LEFT JOIN equipment atk ON atk.id = e.attached_truck_id
+      WHERE e.deleted_at IS NULL AND e.type IN ('tractor','straight_truck','trailer','reefer')
+        AND e.unit_number !~ '^G[A-Z0-9]{3}-[A-Z0-9]{3}-[A-Z0-9]{3}$'
+      ORDER BY e.unit_number`, [], db);
+    const isTrailer = (u: any) => u.type === 'trailer' || u.type === 'reefer';
+    // Where each unit is: road (driver has it, or a trailer on a truck / dropped outside), shop, spot, parked (home time), off (inactive, not in the yard).
+    for (const u of units) {
+      u.place = ['in_shop', 'oos'].includes(u.status) ? 'shop'
+        : u.status === 'parked' ? 'parked'
+        : ['inactive', 'sold'].includes(u.status) ? (u.yard_spot && YARD_SPOTS.includes(u.yard_spot) ? 'spot' : 'off')
+        : isTrailer(u) ? (u.attached_truck_id ? 'road' : u.drop_location ? 'dropped' : 'spot')
+        : u.out_at ? 'road' : 'spot';
+    }
+    // One unit per spot. Units in the yard without a (free) spot get the first free one, and keep it.
+    const taken = new Map<string, any>();
+    const need: any[] = [];
+    for (const u of units.filter((x: any) => x.place === 'spot')) {
+      if (u.yard_spot && YARD_SPOTS.includes(u.yard_spot) && !taken.has(u.yard_spot)) taken.set(u.yard_spot, u);
+      else need.push(u);
+    }
+    // Trucks fill the rows away from the trailers first (131 → 170), then 119–120.
+    const order = [...YARD_SPOTS.filter((x) => +x >= 131), '119', '120', ...YARD_SPOTS.filter((x) => +x >= 121 && +x <= 130)];
+    for (const u of need) {
+      const free = order.find((x) => !taken.has(x));
+      if (!free) { u.place = 'yard_no_spot'; continue; }
+      taken.set(free, u); u.yard_spot = free;
+      await db.query(`UPDATE equipment SET yard_spot = $2 WHERE id = $1`, [u.id, free]);
+    }
+    return { spots: YARD_SPOTS, units };
+  }));
+  // Move a unit to a spot (or take it off its spot). The unit already on that spot swaps places with it.
+  r.post('/api/yard-map/move', perm('equipment.edit'), async (ctx) => {
+    const b = z.object({ equipment_id: z.string().uuid(), spot: z.string().nullable() }).parse(ctx.body);
+    if (b.spot !== null && !YARD_SPOTS.includes(b.spot)) throw badRequest('There is no such spot on the yard map.');
+    return tx(async (db) => {
+      const u = await one(`SELECT id, unit_number, yard_spot FROM equipment WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [b.equipment_id], db);
+      if (!u) throw notFound();
+      if (b.spot) {
+        const other = await one(`SELECT id, unit_number FROM equipment WHERE yard_spot = $1 AND id <> $2 AND deleted_at IS NULL`, [b.spot, u.id], db);
+        if (other) await db.query(`UPDATE equipment SET yard_spot = $2 WHERE id = $1`, [other.id, u.yard_spot && YARD_SPOTS.includes(u.yard_spot) ? u.yard_spot : null]);
+      }
+      await db.query(`UPDATE equipment SET yard_spot = $2 WHERE id = $1`, [u.id, b.spot]);
+      await audit(db, ctx, 'equipment', u.id, 'update', { yard_spot: u.yard_spot }, { yard_spot: b.spot }, `Yard map: moved to ${b.spot ? 'spot ' + b.spot : 'no spot'}`);
+      return { ok: true };
+    });
+  });
+
   r.get('/api/inactive-units', perm('board.view'), async () => q(`
     SELECT e.id, e.unit_number, e.type, e.status, e.company, e.unit_category, e.year, e.make, e.model, e.vin, e.plate, e.plate_state, e.current_odometer,
       st.changed_at AS status_since, e.out_of_service_date AS status_date, st.reason AS status_reason, st.changed_by_name AS status_by,
