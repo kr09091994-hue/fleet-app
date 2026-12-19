@@ -88,6 +88,7 @@ export function registerEquipment(r: Router) {
     eq.status_change = await one(`SELECT a.changed_at, a.reason, u.name AS changed_by_name, a.before->>'status' AS from_status
       FROM audit_log a LEFT JOIN users u ON u.id = a.changed_by
       WHERE a.table_name = 'equipment' AND a.record_id = $1 AND a.action = 'status_change' ORDER BY a.changed_at DESC LIMIT 1`, [id]);
+    eq.yard_ready_by_name = eq.yard_ready_by ? (await one(`SELECT name FROM users WHERE id = $1`, [eq.yard_ready_by]))?.name ?? null : null;
     const costs = hasPerm(ctx, 'costs.view');
     const [defects, workOrders, pm, checks, docs, alerts, inspections, invoices, downtime, odometer] = await Promise.all([
       q(`SELECT d.*, u.name AS reported_by_name, a.name AS assigned_to_name FROM defects d LEFT JOIN users u ON u.id = d.reported_by LEFT JOIN users a ON a.id = d.assigned_to WHERE d.equipment_id = $1 AND d.deleted_at IS NULL ORDER BY (d.status IN ('open','assigned','in_repair')) DESC, d.reported_at DESC LIMIT 200`, [id]),
@@ -155,11 +156,35 @@ export function registerEquipment(r: Router) {
         const open = await one(`SELECT id FROM downtime_periods WHERE equipment_id = $1 AND ended_at IS NULL`, [ctx.params.id], db);
         if (open) await applyShopFields(db, ctx, open.id, b.shop, b.reason);
       }
+      if (b.status !== 'active') await db.query(`UPDATE equipment SET yard_ready = NULL, yard_note = NULL WHERE id = $1 AND (yard_ready IS NOT NULL OR yard_note IS NOT NULL)`, [ctx.params.id]);
       if (b.status === 'sold') await db.query(`UPDATE equipment SET out_of_service_date = current_date WHERE id = $1`, [ctx.params.id]);
       // Parked details live only while parked.
       if (b.status === 'parked') await db.query(`UPDATE equipment SET parked_until = $2, parked_where = $3, parked_reason = $4 WHERE id = $1`, [ctx.params.id, b.parked_until ?? null, b.parked_where ?? null, b.reason]);
       else await db.query(`UPDATE equipment SET parked_until = NULL, parked_where = NULL, parked_reason = NULL WHERE id = $1 AND (parked_until IS NOT NULL OR parked_where IS NOT NULL OR parked_reason IS NOT NULL)`, [ctx.params.id]);
       return row;
+    });
+  });
+
+  // Put a truck in the yard (checks it in from its driver if needed) and say whether it is ready to use.
+  r.post('/api/equipment/:id/yard', perm('equipment.edit'), async (ctx) => {
+    const b = z.object({ ready: z.boolean(), note: zOptStr }).parse(ctx.body);
+    if (!b.ready && !(b.note && b.note.trim().length >= 3)) throw badRequest('Write what it needs before it can be used.');
+    return tx(async (db) => {
+      const eq = await one(`SELECT id, status, type FROM equipment WHERE id = $1 AND deleted_at IS NULL`, [ctx.params.id], db);
+      if (!eq) throw notFound();
+      const trip = await one(`SELECT driver_id FROM open_trips WHERE equipment_id = $1`, [ctx.params.id], db);
+      if (trip) await submitCheck(db, ctx, { type: 'in', equipment_id: ctx.params.id, driver_id: trip.driver_id, trailer_mode: 'bobtail',
+        notes: `Checked in to the yard — ${b.ready ? 'ready to use' : 'not ready: ' + b.note}` });
+      if (eq.status !== 'active') {
+        if (b.ready) {
+          const crit = await one(`SELECT count(*)::int n FROM defects WHERE equipment_id = $1 AND severity = 'critical' AND status IN ('open','assigned','in_repair') AND deleted_at IS NULL`, [ctx.params.id], db);
+          if (crit.n) throw badRequest('This unit still has unresolved critical defects — it can\'t be marked ready to use. Mark it "Not ready" or resolve the defects first.');
+        }
+        await setEquipmentStatus(db, ctx, ctx.params.id, 'active', `Back in the yard — ${b.ready ? 'ready to use' : 'not ready: ' + b.note}`);
+        await db.query(`UPDATE equipment SET parked_until = NULL, parked_where = NULL, parked_reason = NULL WHERE id = $1`, [ctx.params.id]);
+      }
+      return one(`UPDATE equipment SET yard_ready = $2, yard_note = $3, yard_ready_at = now(), yard_ready_by = $4 WHERE id = $1 RETURNING *`,
+        [ctx.params.id, b.ready, b.note?.trim() || null, ctx.user?.id ?? null], db);
     });
   });
 
