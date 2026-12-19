@@ -87,6 +87,22 @@ export function registerOperations(r: Router) {
     return tx((db) => submitCheck(db, ctx, { ...b, driver_id: driverId!, defects: b.defects as any }));
   });
 
+  // Correct the time of a check-in / check-out that was entered late (e.g. a truck set up in the app long after it went out).
+  // An open trip that this check-out started gets the same time, so "out since" stays right. The change is kept in the audit log.
+  r.post('/api/checkin/:id/time', perm('checkin.viewAll'), async (ctx) => {
+    const b = z.object({ occurred_at: z.string().datetime({ offset: true }), reason: z.string().trim().min(3, 'Give a reason') }).parse(ctx.body);
+    const at = new Date(b.occurred_at);
+    if (at.getTime() > Date.now() + 10 * 60_000) throw badRequest('The time can\'t be in the future.');
+    return tx(async (db) => {
+      const ev = await one(`SELECT * FROM check_events WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [ctx.params.id], db);
+      if (!ev) throw notFound();
+      const row = await updateRow(db, ctx, 'check_events', ev.id, { occurred_at: at }, { reason: b.reason, before: ev });
+      await db.query(`UPDATE open_trips SET out_at = $2 WHERE check_out_id = $1`, [ev.id, at]);
+      if (ev.type === 'out' && ev.trailer_id) await db.query(`UPDATE equipment SET attached_at = $2 WHERE id = $1 AND attached_truck_id = $3`, [ev.trailer_id, at, ev.equipment_id]);
+      return row;
+    });
+  });
+
   r.get('/api/checkin/events', async (ctx) => {
     const u = requireUser(ctx);
     const all = hasPerm(ctx, 'checkin.viewAll');
