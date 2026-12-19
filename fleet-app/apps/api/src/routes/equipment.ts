@@ -6,6 +6,7 @@ import { Router, badRequest, notFound } from '../lib/http.js';
 import { recordOdometer, setEquipmentStatus } from '../services/equipment.js';
 import { recalcPm } from '../services/pm.js';
 import { submitCheck } from '../services/checkin.js';
+import { attachTrailer, detachTrailer } from '../services/trailers.js';
 import { normPhone } from './auth.js';
 import { applyShopFields, shopFields } from './shop.js';
 
@@ -53,6 +54,9 @@ const EQ_LIST = `
   SELECT e.*, t.name AS terminal_name,
     ot.out_at, d.name AS current_driver, d.id AS current_driver_id, d.phone AS current_driver_phone, d.phone2 AS current_driver_phone2, COALESCE(d.email, du.email) AS current_driver_email, d.driver_type AS current_driver_type,
     hk.unit_number AS hooked_to_unit, hk.id AS hooked_to_id,
+    atk.unit_number AS attached_truck_unit, (SELECT dd.name FROM open_trips o2 JOIN drivers dd ON dd.id = o2.driver_id WHERE o2.equipment_id = e.attached_truck_id) AS attached_driver,
+    (SELECT x.unit_number FROM equipment x WHERE x.attached_truck_id = e.id AND x.deleted_at IS NULL LIMIT 1) AS attached_trailer_unit,
+    (SELECT x.id FROM equipment x WHERE x.attached_truck_id = e.id AND x.deleted_at IS NULL LIMIT 1) AS attached_trailer_id,
     (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS open_defects,
     (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.severity = 'critical' AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS critical_defects,
     (SELECT count(*)::int FROM work_orders w WHERE w.equipment_id = e.id AND w.status IN ('open','in_progress','waiting_parts') AND w.deleted_at IS NULL) AS open_work_orders,
@@ -64,7 +68,8 @@ const EQ_LIST = `
   LEFT JOIN open_trips ot ON ot.equipment_id = e.id OR ot.trailer_id = e.id
   LEFT JOIN drivers d ON d.id = ot.driver_id
   LEFT JOIN users du ON du.id = d.user_id
-  LEFT JOIN equipment hk ON hk.id = ot.equipment_id AND ot.trailer_id = e.id`;
+  LEFT JOIN equipment hk ON hk.id = ot.equipment_id AND ot.trailer_id = e.id
+  LEFT JOIN equipment atk ON atk.id = e.attached_truck_id`;
 
 export function registerEquipment(r: Router) {
   // ── Equipment ──
@@ -148,7 +153,7 @@ export function registerEquipment(r: Router) {
       if (b.status === 'sold' || b.status === 'inactive' || b.status === 'parked') {
         // Still checked out: check it in automatically (driver and trailer come off the truck), then change the status.
         const trip = await one(`SELECT driver_id, trailer_id FROM open_trips WHERE equipment_id = $1`, [ctx.params.id], db);
-        if (trip) await submitCheck(db, ctx, { type: 'in', equipment_id: ctx.params.id, driver_id: trip.driver_id, trailer_mode: 'bobtail',
+        if (trip) await submitCheck(db, ctx, { type: 'in', equipment_id: ctx.params.id, driver_id: trip.driver_id, trailer_mode: 'bobtail', auto: true,
           notes: `Checked in automatically — unit set to ${b.status}: ${b.reason}` });
       }
       const row = await setEquipmentStatus(db, ctx, ctx.params.id, b.status, b.reason);
@@ -173,7 +178,7 @@ export function registerEquipment(r: Router) {
       const eq = await one(`SELECT id, status, type FROM equipment WHERE id = $1 AND deleted_at IS NULL`, [ctx.params.id], db);
       if (!eq) throw notFound();
       const trip = await one(`SELECT driver_id FROM open_trips WHERE equipment_id = $1`, [ctx.params.id], db);
-      if (trip) await submitCheck(db, ctx, { type: 'in', equipment_id: ctx.params.id, driver_id: trip.driver_id, trailer_mode: 'bobtail',
+      if (trip) await submitCheck(db, ctx, { type: 'in', equipment_id: ctx.params.id, driver_id: trip.driver_id, trailer_mode: 'bobtail', auto: true,
         notes: `Checked in to the yard — ${b.ready ? 'ready to use' : 'not ready: ' + b.note}` });
       if (eq.status !== 'active') {
         if (b.ready) {
@@ -187,6 +192,36 @@ export function registerEquipment(r: Router) {
         [ctx.params.id, b.ready, b.note?.trim() || null, ctx.user?.id ?? null], db);
     });
   });
+
+  // ── Trailer attach / unattach (with a dated log of every pick-up and drop) ──
+  const moveAt = (v?: string | null) => {
+    if (!v) return new Date();
+    const d = new Date(v);
+    if (isNaN(d.getTime())) throw badRequest('Pick a valid date and time.');
+    if (d.getTime() > Date.now() + 10 * 60_000) throw badRequest('The date can\'t be in the future.');
+    return d;
+  };
+  r.post('/api/trailers/:id/attach', perm('equipment.edit'), async (ctx) => {
+    const b = z.object({ truck_id: z.string().uuid(), at: zOptStr, location: zOptStr, note: zOptStr }).parse(ctx.body);
+    return tx((db) => attachTrailer(db, ctx, { trailerId: ctx.params.id, truckId: b.truck_id, at: moveAt(b.at), source: 'manual', location: b.location, note: b.note }));
+  });
+  r.post('/api/trailers/:id/unattach', perm('equipment.edit'), async (ctx) => {
+    const b = z.object({ where: z.enum(['yard', 'other']), yard_spot: zOptStr, load_status: z.enum(['loaded', 'empty']).optional().nullable(),
+      location: zOptStr, at: zOptStr, note: zOptStr }).parse(ctx.body);
+    if (b.where === 'other' && !(b.location && b.location.trim().length >= 2)) throw badRequest('Write where the trailer was dropped.');
+    return tx(async (db) => {
+      const res = await detachTrailer(db, ctx, { trailerId: ctx.params.id, at: moveAt(b.at), source: 'manual', where: b.where, yardSpot: b.yard_spot,
+        loadStatus: b.load_status ?? null, location: b.location, note: b.note });
+      if (!res) throw badRequest('This trailer is not attached to a truck.');
+      return res;
+    });
+  });
+  // Attach / unattach history: for a trailer (its pick-ups and drops) or for a truck (trailers it pulled).
+  r.get('/api/equipment/:id/trailer-moves', perm('equipment.view'), async (ctx) => q(`SELECT m.*, tr.unit_number AS trailer_unit, tk.unit_number AS truck_unit,
+      d.name AS driver_name, u.name AS by_name
+    FROM trailer_moves m JOIN equipment tr ON tr.id = m.trailer_id LEFT JOIN equipment tk ON tk.id = m.truck_id
+    LEFT JOIN drivers d ON d.id = m.driver_id LEFT JOIN users u ON u.id = m.created_by
+    WHERE m.trailer_id = $1 OR m.truck_id = $1 ORDER BY m.at DESC, m.created_at DESC LIMIT 300`, [ctx.params.id]));
 
   r.post('/api/equipment/:id/odometer', perm('equipment.edit'), async (ctx) => {
     const b = z.object({ reading: z.number().int().min(0), reason: z.string().trim().min(3, 'Give a reason') }).parse(ctx.body);

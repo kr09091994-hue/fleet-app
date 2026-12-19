@@ -163,7 +163,7 @@ export function registerReports(r: Router) {
         e.company, e.unit_category, e.prepass_id, e.eld_provider, COALESCE(e.eld_serial, e.samsara_gateway_serial) AS eld_serial, e.pt30_serial, e.parked_until, e.parked_where, e.parked_reason, e.yard_ready, e.yard_note, e.yard_ready_at,
         e.current_odometer, e.odometer_updated_at, e.fuel_pct, e.last_location, e.last_lat, e.last_lng, e.location_updated_at,
         (e.samsara_vehicle_id IS NOT NULL) AS in_samsara, e.motive_vehicle_id,
-        ot.out_at, d.name AS driver_name, d.phone AS driver_phone, d.phone2 AS driver_phone2, d.email AS driver_email, d.driver_type, tr.unit_number AS trailer_number,
+        ot.out_at, d.name AS driver_name, d.phone AS driver_phone, d.phone2 AS driver_phone2, d.email AS driver_email, d.driver_type, COALESCE(tr.unit_number, (SELECT x.unit_number FROM equipment x WHERE x.attached_truck_id = e.id AND x.deleted_at IS NULL LIMIT 1)) AS trailer_number,
         EXTRACT(EPOCH FROM (now() - ot.out_at))/3600 AS hours_out,
         lc.type AS last_check_type, lc.occurred_at AS last_check_at, lcd.name AS last_check_driver, lc.odometer AS last_check_odometer,
         (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS open_defects,
