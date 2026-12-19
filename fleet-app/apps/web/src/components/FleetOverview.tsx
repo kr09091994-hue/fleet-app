@@ -93,7 +93,7 @@ export function FleetOverview({ rows, filter, onFilter, onChanged }: { rows: any
             <div><div className="font-semibold text-slate-900">{r.unit_number}</div>
               {noEld(r) && <div className="text-xs font-semibold text-red-700">No ELD device</div>}
               <div className="text-xs text-slate-500">{[r.company === 'Atlantic Union Express' ? 'AU Express' : r.company === 'Atlantic Union' ? 'AU' : r.company, r.unit_category === 'company' ? 'Company' : r.unit_category === 'investor' ? 'Investor' : null, r.eld_provider].filter(Boolean).join(' · ') || (!r.in_samsara ? 'Not in Samsara' : '')}</div>
-              {r.prepass_id && <div className="font-mono text-[11px] text-slate-400">PP {r.prepass_id}</div>}
+              {(r.prepass_id || r.prepass_owner) && <div className="font-mono text-[11px] text-slate-400">{r.prepass_owner === 'none' ? 'No PrePass' : `PP ${r.prepass_id && !/own/i.test(r.prepass_id) ? r.prepass_id : ''}${r.prepass_owner === 'driver' ? ' (driver\'s own)' : r.prepass_owner === 'company' ? ' (company)' : ''}`}</div>}
               {r.pt30_serial && <div className="font-mono text-[11px] text-slate-400">PT30 {r.pt30_serial}</div>}</div>) },
           { key: 'board_status', header: <H k="board_status">Status</H>, render: (r: any) => (
             <div><StatusBadge value={r.board_status} text={STATUS_TEXT[r.board_status]} />
