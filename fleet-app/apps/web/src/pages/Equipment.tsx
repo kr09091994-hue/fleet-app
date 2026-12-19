@@ -61,7 +61,10 @@ export function EquipmentList() {
             { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> },
             { key: 'driver', header: 'Driver', render: (r: any) => r.current_driver ? <span>{r.hooked_to_unit && <b>On truck {r.hooked_to_unit} · </b>}{r.current_driver} <span className="text-xs text-slate-500">({ago(r.out_at)})</span></span> : <span className="text-slate-400">In yard</span> },
             { key: 'odo', header: 'Odometer', render: (r: any) => miles(r.current_odometer) },
-            { key: 'pm', header: 'PM', render: (r: any) => <StatusBadge value={r.pm_status} /> },
+            { key: 'pm', header: 'Oil change / PM', render: (r: any) => isTruck(r) && r.oil_status ? (r.oil_miles_left == null
+                ? <StatusBadge value={r.oil_status} text={r.oil_status === 'unknown' ? 'No oil baseline' : 'No mileage'} />
+                : <div className="whitespace-nowrap"><StatusBadge value={r.oil_status} text={r.oil_miles_left < 0 ? `Overdue ${num(-r.oil_miles_left)} mi` : `${num(r.oil_miles_left)} mi left`} /></div>)
+              : <StatusBadge value={r.pm_status} /> },
             { key: 'def', header: 'Defects', render: (r: any) => r.open_defects ? <Badge tone={r.critical_defects ? 'red' : 'orange'}>{r.open_defects} open</Badge> : <span className="text-slate-400">—</span> },
           ]} />
         )}</Loadable>
@@ -181,7 +184,10 @@ export function EquipmentDetail({ id }: { id: string }) {
             <Stat label="Odometer" value={<span className="text-2xl">{num(e.current_odometer)}</span>} sub={e.odometer_updated_at ? `updated ${ago(e.odometer_updated_at)}` : undefined} />
             <Stat label="Driver" value={<span className="text-lg">{e.current_driver || (e.status === 'parked' ? 'Parked' : ['inactive', 'sold'].includes(e.status) ? label(e.status) : 'In yard')}</span>} sub={e.current_driver_phone ? <a href={`tel:${e.current_driver_phone}`} className="text-blue-700">{phone(e.current_driver_phone)}</a> : e.out_at ? `out since ${dateTime(e.out_at)}` : inYard(e) ? <YardReady e={e} /> : undefined} />
             <Stat label="Open defects" value={openDefects.length} tone={e.critical_defects ? 'red' : openDefects.length ? 'yellow' : 'green'} />
-            <Stat label="PM" value={<StatusBadge value={e.pm_status} />} />
+            {!['trailer', 'reefer'].includes(e.type) && e.oil_status ? <Stat label="Oil change" tone={e.oil_status === 'overdue' ? 'red' : e.oil_status === 'due_soon' ? 'yellow' : undefined}
+              value={<span className="text-2xl">{e.oil_miles_left == null ? '—' : e.oil_miles_left < 0 ? `${num(-e.oil_miles_left)} over` : `${num(e.oil_miles_left)} mi`}</span>}
+              sub={e.oil_miles_left == null ? (e.oil_status === 'unknown' ? 'Set last oil change (PM tab)' : 'Waiting for mileage') : e.oil_miles_left < 0 ? 'OVERDUE — change oil now' : e.oil_status === 'due_soon' ? 'left — due soon' : 'left until oil change'} />
+              : <Stat label="PM" value={<StatusBadge value={e.pm_status} />} />}
             {cost ? <Stat label="Maintenance cost" value={<span className="text-2xl">{money(cost.total)}</span>} sub={cost.cents_per_mile ? `${money(Math.round(cost.cents_per_mile))} / mile` : undefined} /> : <Stat label="Fuel" value={e.fuel_pct != null ? `${e.fuel_pct}%` : '—'} />}
           </div>
           <Tabs value={tab} onChange={setTab} tabs={[
