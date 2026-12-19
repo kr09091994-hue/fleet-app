@@ -206,6 +206,27 @@ export async function newLinkCode() {
   return code;
 }
 
+/**
+ * Mileage updates once a truck is within its warning window (3,000 mi): a message every 500 miles it gets closer,
+ * and every 500 miles while overdue, with the fresh Samsara mileage. The first step is covered by the "due soon" alert.
+ */
+export async function oilMileageUpdates(db: Db = pool) {
+  if (!telegramEnabled()) return;
+  const STEP = 500;
+  const rows = (await oilStatus(db)).filter((r: any) => r.miles_left !== null && r.next_due_odometer !== null && r.miles_left <= r.due_soon_miles);
+  const fresh: any[] = [];
+  for (const r of rows) {
+    const cycle = `oilmi:${r.equipment_id}:${r.next_due_odometer}`;
+    const bucket = r.miles_left >= 0 ? `left${Math.floor(r.miles_left / STEP)}` : `over${Math.floor(-r.miles_left / STEP)}`;
+    const seen = await q(`INSERT INTO reminder_log (key) VALUES ($1) ON CONFLICT DO NOTHING RETURNING key`, [`${cycle}:seen`], db);
+    const got = await q(`INSERT INTO reminder_log (key) VALUES ($1) ON CONFLICT DO NOTHING RETURNING key`, [`${cycle}:${bucket}`], db);
+    if (got.length && !seen.length) fresh.push(r); // a new 500-mile step since the last message for this oil change
+  }
+  if (!fresh.length) return;
+  const lines = fresh.map((r) => `${r.miles_left < 0 ? '🔴' : '🟡'} <b>Unit ${esc(r.unit_number)}</b> — ${r.miles_left < 0 ? `OVERDUE by ${mi(-r.miles_left)} mi` : `${mi(r.miles_left)} mi left`}\n   now ${mi(r.current_odometer)} · due at ${mi(r.next_due_odometer)}`);
+  await broadcast(`🛢 <b>Oil change mileage update</b>\n${lines.join('\n')}`, db);
+}
+
 /** Morning summary (only sent when something is due). */
 export async function dailyOilSummary() {
   if (!telegramEnabled()) return;
