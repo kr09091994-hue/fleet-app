@@ -4,7 +4,8 @@ import { useAuth } from '../lib/auth';
 import { ago, label, num, phone } from '../lib/format';
 import { useApi } from '../lib/hooks';
 import { Link, navigate } from '../lib/router';
-import { Badge, Button, Card, ErrorBox, Field, Loadable, Modal, PageHeader, Select, StatusBadge, cx } from '../components/ui';
+import { Badge, Button, Card, ErrorBox, Field, Input, Loadable, Modal, PageHeader, Select, StatusBadge, Textarea, cx } from '../components/ui';
+import { SendToShopModal } from './Shop';
 
 // The lot, in the picture's own pixels (983 × 1280). 119–130: blue numbered spots; 131–138: left row above them;
 // 139–153: top row; 154–170: right row. The shop is the building at the bottom; ENTER bottom right, EXIT bottom left.
@@ -264,8 +265,33 @@ function UnitPopup({ unit: u, spots, bySpot, canEdit, onClose, onMoved }: { unit
   const [spot, setSpot] = useState('');
   const [err, setErr] = useState<any>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setSpot(u?.yard_spot || ''); setErr(null); }, [u?.id]);
+  // Status change right from the map: the truck then drives its route (spot ↔ shop, out through EXIT, in through ENTER).
+  const [act, setAct] = useState<string | null>(null);
+  const [note, setNote] = useState('');
+  const [when, setWhen] = useState('');
+  const [shop, setShop] = useState<'in_shop' | 'oos' | null>(null);
+  const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  useEffect(() => { setSpot(u?.yard_spot || ''); setErr(null); setAct(null); setNote(''); setWhen(today()); }, [u?.id]);
   if (!u) return null;
+  const pick = (a: string) => { setErr(null); setNote(''); setWhen(today()); if (a === 'in_shop' || a === 'oos') { setShop(a); return; } if (a === 'ready') { change('ready'); return; } setAct(a); };
+  const change = async (a: string) => {
+    setBusy(true); setErr(null);
+    try {
+      if (a === 'ready' || a === 'not_ready') await post(`/api/equipment/${u.id}/yard`, { ready: a === 'ready', note: note.trim() || null });
+      else if (a === 'parked') await post(`/api/equipment/${u.id}/status`, { status: 'parked', reason: note.trim() || 'Home time', parked_where: note.trim() || null });
+      else await post(`/api/equipment/${u.id}/status`, { status: a, reason: note.trim(), effective_date: when || null });
+      onMoved();
+    } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  const STATUS_BTNS: [string, string, boolean][] = [
+    ['ready', '✅ In yard — ready', !(u.place === 'spot' && u.yard_ready === true && u.status === 'active')],
+    ['not_ready', '⚠️ In yard — not ready', true],
+    ['in_shop', '🔧 In shop', u.status !== 'in_shop'],
+    ['oos', '⛔ Out of service', u.status !== 'oos'],
+    ['parked', '🏠 Parked / home time', u.status !== 'parked'],
+    ['inactive', 'Inactive (left us)', u.status !== 'inactive'],
+    ['sold', 'Sold', u.status !== 'sold'],
+  ];
   const trailer = isTrailer(u);
   const where = u.place === 'spot' ? `Spot ${u.yard_spot}` : u.place === 'shop' ? `In the shop${u.shop_name ? ` — ${u.shop_name}` : ''}` : u.place === 'parked' ? `Parked / home time${u.parked_where ? ` — ${u.parked_where}` : ''}`
     : u.place === 'road' ? (trailer ? `On truck ${u.attached_truck_unit}` : `On the road with ${u.driver_name}`) : u.place === 'dropped' ? `Dropped: ${u.drop_location}` : u.place === 'yard_no_spot' ? 'In yard — no free spot' : 'Not in the yard';
@@ -288,6 +314,19 @@ function UnitPopup({ unit: u, spots, bySpot, canEdit, onClose, onMoved }: { unit
         {trailer && <div>Load: <b>{u.load_status === 'loaded' ? 'Loaded' : u.load_status === 'empty' ? 'Empty' : '—'}</b>{u.plate ? ` · plate ${u.plate} ${u.plate_state || ''}` : ''}</div>}
         {!trailer && u.oil_miles_left != null && <div>Oil change: <b className={u.oil_miles_left < 0 ? 'text-red-700' : u.oil_miles_left <= 3000 ? 'text-amber-700' : ''}>{u.oil_miles_left < 0 ? `overdue ${num(-u.oil_miles_left)} mi` : `${num(u.oil_miles_left)} mi left`}</b></div>}
         {u.place === 'spot' && !trailer && u.yard_ready != null && <div>{u.yard_ready ? '✅ Ready to use' : `⚠️ Not ready${u.yard_note ? ` — ${u.yard_note}` : ''}`}</div>}
+        {canEdit && !trailer && <div className="rounded-lg border border-slate-200 p-3">
+          <div className="mb-2 text-xs font-semibold uppercase text-slate-500">Change status — the truck drives there on the map</div>
+          <div className="grid grid-cols-2 gap-2">
+            {STATUS_BTNS.map(([k, t, on]) => <button key={k} type="button" disabled={!on || busy} onClick={() => pick(k)}
+              className={cx('rounded-lg border px-2 py-2 text-left text-sm font-semibold', act === k ? 'border-blue-500 bg-blue-50 text-blue-800' : 'border-slate-200 bg-white hover:bg-slate-50', !on && 'cursor-not-allowed opacity-40')}>{t}</button>)}
+          </div>
+          {act && <div className="mt-3 space-y-2">
+            <Field label={act === 'not_ready' ? 'What does it need?' : act === 'parked' ? 'Where is it parked / why' : act === 'sold' ? 'Sold to / note' : 'Why is it leaving?'} required={act !== 'parked'}>
+              <Textarea rows={2} value={note} onChange={(e: any) => setNote(e.target.value)} placeholder={act === 'not_ready' ? 'e.g. needs tires, no keys' : act === 'parked' ? 'e.g. driver home time in Chicago' : 'e.g. owner operator quit'} /></Field>
+            {(act === 'inactive' || act === 'sold') && <Field label={act === 'sold' ? 'Date sold' : 'Inactive since'}><Input type="date" value={when} max={today()} onChange={(e: any) => setWhen(e.target.value)} /></Field>}
+            <div className="flex gap-2"><Button onClick={() => change(act)} disabled={busy || (act !== 'parked' && note.trim().length < 3)}>Save & move truck</Button><Button variant="secondary" onClick={() => setAct(null)}>Cancel</Button></div>
+          </div>}
+        </div>}
         {canMove && <Field label="Move to spot" hint="If someone is on that spot, the two units swap places.">
           <div className="flex gap-2">
             <Select value={spot} onChange={(e: any) => setSpot(e.target.value)} className="flex-1">
@@ -300,8 +339,8 @@ function UnitPopup({ unit: u, spots, bySpot, canEdit, onClose, onMoved }: { unit
         {canEdit && ['inactive', 'sold'].includes(u.status) && u.place === 'spot' && <button type="button" className="text-xs font-semibold text-red-700" onClick={() => move(null)}>Take it off the yard (not parked with us)</button>}
         {canEdit && ['inactive', 'sold'].includes(u.status) && u.place === 'off' && <p className="text-xs text-slate-500">Inactive and not on the map. If it is parked in our yard, pick its spot above.</p>}
         <ErrorBox error={err} />
-        <p className="text-xs text-slate-400"><Link to={`/equipment/${u.id}`} className="text-blue-700">Change status</Link> on the unit page: the truck then drives on this map — to the shop, back to a spot, or out through EXIT.</p>
       </div>
+      {shop && <SendToShopModal open unit={u} status={shop} onClose={() => setShop(null)} onDone={() => { setShop(null); onMoved(); }} />}
     </Modal>
   );
 }
