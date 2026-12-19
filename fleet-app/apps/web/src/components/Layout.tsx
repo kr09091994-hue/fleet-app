@@ -2,7 +2,7 @@ import { QuickSearch } from './QuickSearch';
 import React, { useEffect, useState } from 'react';
 import {
   LuBell, LuChartColumn, LuClipboardCheck, LuClipboardList, LuContainer, LuEllipsis, LuFileText, LuHouse, LuLayoutDashboard, LuLogOut, LuMapPin,
-  LuReceipt, LuSettings, LuTriangleAlert, LuTruck, LuUser, LuUsers, LuWifiOff, LuWrench, LuSiren, LuX, LuHeartPulse,
+  LuReceipt, LuSettings, LuTriangleAlert, LuTruck, LuUser, LuUsers, LuWifiOff, LuWrench, LuSiren, LuX, LuHeartPulse, LuMap,
 } from 'react-icons/lu';
 import { useAuth } from '../lib/auth';
 import { useApi, useOnline } from '../lib/hooks';
@@ -29,6 +29,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/check', label: 'Check In / Out', icon: <LuTruck />, perm: 'checkin.submit' },
     { to: '/report-defect', label: 'Report a Problem', icon: <LuSiren />, perm: 'defects.report' },
     { to: '/board', label: 'Status Board', icon: <LuMapPin />, perm: 'board.view' },
+    { to: '/yard', label: 'Yard map', icon: <LuMap />, perm: 'board.view' },
     { to: '/equipment', label: 'Equipment', icon: <LuContainer />, perm: 'board.view' },
     { to: '/drivers', label: 'Drivers', icon: <LuUsers />, perm: 'drivers.view' },
     { to: '/medical-cards', label: 'Medical Cards', icon: <LuHeartPulse />, perm: 'drivers.view', badge: (c?.med_expired || 0) + (c?.med_expiring || 0), badgeTone: c?.med_expired ? 'red' : 'blue' },
