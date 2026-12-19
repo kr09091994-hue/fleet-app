@@ -11,6 +11,7 @@ import { useApi, useDebounced } from '../lib/hooks';
 import { Link, navigate, useSearchParam } from '../lib/router';
 import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, LinkButton, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Select, Stat, StatusBadge, Table, Tabs, Textarea, cx, useToast } from '../components/ui';
 import { History } from '../components/widgets';
+import { DriverContactModal } from '../components/DriverContact';
 import { AttachTrailerModal, TrailerMovesCard, UnattachTrailerModal, trailerWhere } from '../components/TrailerMoves';
 
 const TYPES = ['tractor', 'straight_truck', 'trailer', 'reefer', 'other'];
@@ -126,6 +127,7 @@ export function EquipmentDetail({ id }: { id: string }) {
   const [edit, setEdit] = useState(false);
   const [statusModal, setStatusModal] = useState<string | null>(null);
   const [effDate, setEffDate] = useState('');
+  const [contact, setContact] = useState<any>(null);
   useEffect(() => { if (statusModal === 'inactive' || statusModal === 'sold') setEffDate(new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' })); }, [statusModal]);
   const [odoModal, setOdoModal] = useState(false);
   const [baseline, setBaseline] = useState<any>(null);
@@ -183,7 +185,7 @@ export function EquipmentDetail({ id }: { id: string }) {
                 </div>
               )}
               {['trailer', 'reefer'].includes(e.type) ? <TrailerPanel e={e} onChanged={reload} /> : <TrailerMovesCard equipmentId={e.id} isTrailer={false} />}
-              {e.current_driver && <Card title="Driver & contact" actions={e.current_driver_id && <Link to={`/drivers/${e.current_driver_id}`} className="text-xs font-semibold text-blue-700">Open driver</Link>}>
+              {e.current_driver && <Card title="Driver & contact" actions={e.current_driver_id && <div className="flex items-center gap-3">{can('drivers.edit') && <button type="button" onClick={() => setContact({ id: e.current_driver_id, name: e.current_driver, phone: e.current_driver_phone, phone2: e.current_driver_phone2, email: e.current_driver_email })} className="text-xs font-semibold text-blue-700">✏️ Edit phone / email</button>}<Link to={`/drivers/${e.current_driver_id}`} className="text-xs font-semibold text-blue-700">Open driver</Link></div>}>
                 <KV items={[['Driver', <b>{e.current_driver}</b>], ['Type', e.current_driver_type ? DRIVER_TYPES[e.current_driver_type] ?? e.current_driver_type : null],
                   ['Phone', e.current_driver_phone ? <a href={`tel:${e.current_driver_phone}`} className="text-blue-700">{phone(e.current_driver_phone)}</a> : <span className="text-slate-400">Not entered</span>],
                   ['Second phone', e.current_driver_phone2 ? <a href={`tel:${e.current_driver_phone2}`} className="text-blue-700">{phone(e.current_driver_phone2)}</a> : null],
@@ -253,6 +255,7 @@ export function EquipmentDetail({ id }: { id: string }) {
 
           <EquipmentForm open={edit} initial={e} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); toast('Unit saved'); }} />
           <SendToShopModal open={statusModal === 'in_shop' || statusModal === 'oos'} unit={e} status={statusModal === 'oos' ? 'oos' : 'in_shop'} onClose={() => setStatusModal(null)} onDone={() => { reload(); toast('Status changed'); }} />
+          <DriverContactModal driver={contact} unit={e.unit_number} onClose={() => setContact(null)} onDone={() => { reload(); toast('Driver contact saved'); }} />
           <YardModal open={statusModal === 'yard'} unit={e} onClose={() => setStatusModal(null)} onDone={(ready) => { reload(); toast(ready ? 'In yard — ready to use' : 'In yard — not ready'); }} />
           <ParkModal open={statusModal === 'parked'} unit={e} onClose={() => setStatusModal(null)} onDone={() => { reload(); toast('Truck parked'); }} />
           <ReasonModal open={!!statusModal && statusModal !== 'in_shop' && statusModal !== 'oos' && statusModal !== 'parked' && statusModal !== 'yard'} onClose={() => setStatusModal(null)} title={`Change status to "${label(statusModal)}"`} confirm="Change status"
@@ -503,6 +506,7 @@ export function DriverDetail({ id }: { id: string }) {
   const { can } = useAuth();
   const { data, loading, error, reload } = useApi<any>(`/api/drivers/${id}`);
   const [edit, setEdit] = useState(false);
+  const [contact, setContact] = useState<any>(null);
   return (
     <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => {
       const { driver: d, checks, alerts, documents, defects } = data;
@@ -510,7 +514,7 @@ export function DriverDetail({ id }: { id: string }) {
         <>
           <PageHeader back="/drivers" title={d.name} subtitle={<StatusBadge value={d.status} />} actions={can('drivers.edit') && <Button variant="secondary" icon={<LuPencil />} onClick={() => setEdit(true)}>Edit</Button>} />
           <div className="grid gap-4 lg:grid-cols-2">
-            <Card title="Details"><KV items={[['Phone', d.phone ? <a href={`tel:${d.phone}`} className="text-blue-700">{phone(d.phone)}</a> : '—'], ['Second phone', d.phone2 ? <a href={`tel:${d.phone2}`} className="text-blue-700">{phone(d.phone2)}</a> : null], ['Email', d.email ? <a href={`mailto:${d.email}`} className="text-blue-700">{d.email}</a> : '—'], ['Type', d.driver_type ? DRIVER_TYPES[d.driver_type] : null], ['Notes', d.notes], ['Employee ID', d.employee_id], ['CDL', [d.cdl_class && `Class ${d.cdl_class}`, d.cdl_number, d.cdl_state].filter(Boolean).join(' · ')],
+            <Card title="Details" actions={can('drivers.edit') && <button type="button" onClick={() => setContact(d)} className="text-xs font-semibold text-blue-700">✏️ Edit phone / email</button>}><KV items={[['Phone', d.phone ? <a href={`tel:${d.phone}`} className="text-blue-700">{phone(d.phone)}</a> : '—'], ['Second phone', d.phone2 ? <a href={`tel:${d.phone2}`} className="text-blue-700">{phone(d.phone2)}</a> : null], ['Email', d.email ? <a href={`mailto:${d.email}`} className="text-blue-700">{d.email}</a> : '—'], ['Type', d.driver_type ? DRIVER_TYPES[d.driver_type] : null], ['Notes', d.notes], ['Employee ID', d.employee_id], ['CDL', [d.cdl_class && `Class ${d.cdl_class}`, d.cdl_number, d.cdl_state].filter(Boolean).join(' · ')],
               ['Endorsements', d.endorsements], ['CDL expires', date(d.cdl_expiry)], ['Medical card expires', date(d.medical_expiry)], ['Hire date', date(d.hire_date)], ['Samsara', d.samsara_driver_id ? <Badge tone="green">Linked</Badge> : <Badge>Not linked</Badge>]]} /></Card>
             <Card title="Documents" pad={false}><Table rows={documents} empty="No documents." cols={[{ key: 'doc_type', header: 'Document', mobile: 'title' }, { key: 'number', header: 'Number' }, { key: 'expires_at', header: 'Expires', render: (r: any) => date(r.expires_at) }]} /></Card>
             <Card title="Check-ins / check-outs" pad={false} className="lg:col-span-2"><Table rows={checks} empty="None yet." cols={[{ key: 'occurred_at', header: 'When', render: (r: any) => dateTime(r.occurred_at), mobile: 'title' }, { key: 'type', header: '', render: (r: any) => <StatusBadge value={r.type} /> }, { key: 'unit_number', header: 'Unit' }, { key: 'odometer', header: 'Odometer', render: (r: any) => miles(r.odometer) }, { key: 'notes', header: 'Notes' }]} /></Card>
@@ -519,6 +523,7 @@ export function DriverDetail({ id }: { id: string }) {
             <div className="lg:col-span-2"><History table="drivers" id={d.id} /></div>
           </div>
           <DriverForm open={edit} initial={d} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); }} />
+          <DriverContactModal driver={contact} onClose={() => setContact(null)} onDone={reload} />
         </>
       );
     }}</Loadable>

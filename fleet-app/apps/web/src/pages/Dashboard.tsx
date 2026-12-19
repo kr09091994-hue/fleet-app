@@ -118,7 +118,7 @@ function OfficeDashboard() {
 
             {inactiveOpen && inactive.data && <InactiveTrucks rows={inactive.data} onClose={() => setInactiveOpen(false)} />}
 
-            {fleet.data && <FleetOverview rows={fleetRows} filter={filter} onFilter={setFilter} />}
+            {fleet.data && <FleetOverview rows={fleetRows} filter={filter} onFilter={setFilter} onChanged={() => fleet.reload()} />}
 
             {trailers.data && <TrailerOverview trailers={trl} filter={tFilter} onFilter={setTFilter} canAdd={can('equipment.edit')} onAdd={() => setAddTrailer(true)} trucks={fleetRows} onChanged={() => { trailers.reload(); fleet.reload(); }} />}
             <EquipmentForm open={addTrailer} initial={addTrailer ? { type: 'trailer' } : null} onClose={() => setAddTrailer(false)} onSaved={() => { setAddTrailer(false); trailers.reload(); }} />
