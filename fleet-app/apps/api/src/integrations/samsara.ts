@@ -13,11 +13,11 @@ import { getSettings } from '../services/settings.js';
 const M_PER_MI = 1609.344;
 export const samsaraEnabled = () => !!config.samsara.apiToken;
 
-// Several Samsara accounts (orgs) can be connected: SAMSARA_API_TOKEN (main) and SAMSARA_API_TOKEN_EX (second account).
+// Several Samsara accounts (orgs) can be connected: SAMSARA_API_TOKEN (main), SAMSARA_API_TOKEN_EX (Atlantic Union Express) and SAMSARA_API_TOKEN_DL (Dreamline Group Inc).
 // Each sync runs inside one account's context; its sync state is stored per account ("vehicles", "vehicles@ex", …).
 type Org = { key: string; token: string };
 export const samsaraOrgs = (): Org[] =>
-  [{ key: 'main', token: config.samsara.apiToken }, { key: 'ex', token: config.samsara.apiTokenEx }].filter((o) => o.token);
+  [{ key: 'main', token: config.samsara.apiToken }, { key: 'ex', token: config.samsara.apiTokenEx }, { key: 'dl', token: config.samsara.apiTokenDl }].filter((o) => o.token);
 const orgCtx = new AsyncLocalStorage<Org>();
 const curOrg = () => orgCtx.getStore() ?? samsaraOrgs()[0] ?? { key: 'main', token: config.samsara.apiToken };
 /** Sync-state name for the account being synced. */
