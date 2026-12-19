@@ -6,6 +6,7 @@ import { createDefect } from './defects.js';
 import { recordOdometer, setEquipmentStatus } from './equipment.js';
 import { getSettings } from './settings.js';
 import { recalcPm } from './pm.js';
+import { attachTrailer, detachTrailer, trailersOnTruck } from './trailers.js';
 
 type C = Pick<Ctx, 'user' | 'ip'>;
 
@@ -16,6 +17,8 @@ export type CheckInput = {
   /** 'trailer' = hooked to trailer_id (or a new trailer_number), 'bobtail' = no trailer. Omitted = old behaviour. */
   trailer_mode?: 'trailer' | 'bobtail';
   trailer_number?: string | null;
+  /** Checked in automatically by the office (status change), not by a driver at the yard. */
+  auto?: boolean;
   driver_id: string;
   odometer?: number | null;
   odometer_source?: 'samsara' | 'driver' | 'samsara_corrected';
@@ -144,9 +147,24 @@ export async function submitCheck(db: Db, ctx: C, d: CheckInput) {
     }
     // Leaving the yard: the yard readiness no longer applies.
     await q(`UPDATE equipment SET yard_ready = NULL, yard_note = NULL WHERE id = $1 AND (yard_ready IS NOT NULL OR yard_note IS NOT NULL)`, [d.equipment_id], db);
-    // A trailer leaving the yard gives up its parking spot.
-    if (d.trailer_id) await q(`UPDATE equipment SET yard_spot = NULL WHERE id = $1`, [d.trailer_id], db);
+    // Trailer log: hooked at check-out (it gives up its yard spot); bobtail leaves any trailer on this truck in the yard.
+    const at = new Date(event.occurred_at);
+    if (d.trailer_id) await attachTrailer(db, ctx, { trailerId: d.trailer_id, truckId: d.equipment_id, driverId: d.driver_id, at, source: 'checkout', note: 'Hooked at check-out' });
+    else if (d.trailer_mode === 'bobtail') for (const t of await trailersOnTruck(db, d.equipment_id))
+      await detachTrailer(db, ctx, { trailerId: t.id, at, source: 'checkout', where: 'yard', note: 'Left in the yard — truck went out bobtail' });
   } else if (d.type === 'in') {
+    // Trailer log: the trailer it came back with is dropped in the yard; one it left with but didn't bring back was dropped on the road.
+    const at = new Date(event.occurred_at);
+    const on = (await trailersOnTruck(db, d.equipment_id)).map((x: any) => x.id as string);
+    if (d.trailer_id && !on.includes(d.trailer_id)) {
+      await attachTrailer(db, ctx, { trailerId: d.trailer_id, truckId: d.equipment_id, driverId: d.driver_id, at, source: 'checkin', note: 'Picked up during the trip', replaceOthers: false });
+      on.push(d.trailer_id);
+    }
+    for (const id of on) {
+      if (d.auto) await detachTrailer(db, ctx, { trailerId: id, at, source: 'status', where: 'other', note: `Taken off — truck checked in by the office${d.notes ? ': ' + d.notes : ''}` });
+      else if (id === d.trailer_id) await detachTrailer(db, ctx, { trailerId: id, at, source: 'checkin', where: 'yard', note: 'Dropped in the yard at check-in' });
+      else await detachTrailer(db, ctx, { trailerId: id, at, source: 'checkin', where: 'other', note: 'Not brought back at check-in — dropped during the trip' });
+    }
     await q(`DELETE FROM open_trips WHERE equipment_id = $1`, [d.equipment_id], db);
   }
   if (d.fuel_pct !== undefined && d.fuel_pct !== null) await q(`UPDATE equipment SET fuel_pct = $2 WHERE id = $1`, [d.equipment_id, d.fuel_pct], db);
