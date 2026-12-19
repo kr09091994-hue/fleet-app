@@ -83,7 +83,16 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
       company: f.company || null, unit_category: f.unit_category || null, prepass_id: f.prepass_owner === 'none' ? null : (f.prepass_id || null), prepass_owner: f.prepass_owner || ((pp?.devices ?? []).some((d: any) => d.serial === f.prepass_id) ? 'company' : null), eld_provider: f.eld_provider || null, eld_serial: f.eld_serial || null, pt30_serial: f.pt30_serial || null };
     if (['trailer', 'reefer'].includes(f.type)) { body.yard_spot = f.yard_spot || null; body.load_status = f.load_status || null; }
     if (isNew) body.current_odometer = f.current_odometer;
-    try { onSaved(isNew ? await post('/api/equipment', body) : await patch(`/api/equipment/${initial.id}`, body)); }
+    try {
+      const saved = isNew ? await post('/api/equipment', body) : await patch(`/api/equipment/${initial.id}`, body);
+      // Driver on this truck: save their phone / email too, if changed.
+      const did = initial?.current_driver_id;
+      if (did) {
+        const c = { phone: (f.current_driver_phone || '').trim() || null, phone2: (f.current_driver_phone2 || '').trim() || null, email: (f.current_driver_email || '').trim().toLowerCase() || null };
+        if (c.phone !== (initial.current_driver_phone || null) || c.phone2 !== (initial.current_driver_phone2 || null) || c.email !== (initial.current_driver_email || null)) await patch(`/api/drivers/${did}`, c);
+      }
+      onSaved(saved);
+    }
     catch (e) { setErr(e); } finally { setBusy(false); }
   };
   const fe = err?.fields || {};
@@ -118,6 +127,12 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
         <Field label="ELD / camera system"><Select value={f.eld_provider || ''} onChange={set('eld_provider')}><option value="">—</option>{['Samsara', 'Samsara EX', 'Motive', 'Other', 'None'].map((o) => <option key={o} value={o}>{o}</option>)}</Select></Field>
         <Field label="Device serial #"><Input value={f.eld_serial || ''} onChange={set('eld_serial')} className="uppercase font-mono" placeholder="e.g. G9VC-BM5-E8K" /></Field>
         <Field label="PT30 ELD serial #"><Input value={f.pt30_serial || ''} onChange={set('pt30_serial')} className="uppercase font-mono" placeholder="e.g. 3B5000423703" /></Field>
+        {!['trailer', 'reefer'].includes(f.type) && !isNew && <div className="sm:col-span-2 mt-1 rounded-lg bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700">Driver on this truck{initial?.current_driver ? `: ${initial.current_driver}` : ''}</div>}
+        {!['trailer', 'reefer'].includes(f.type) && !isNew && (initial?.current_driver_id ? <>
+          <Field label="Driver phone"><Input type="tel" value={f.current_driver_phone || ''} onChange={set('current_driver_phone')} placeholder="e.g. 773 555 0123" /></Field>
+          <Field label="Driver email"><Input type="email" value={f.current_driver_email || ''} onChange={set('current_driver_email')} placeholder="name@example.com" /></Field>
+          <Field label="Driver second phone"><Input type="tel" value={f.current_driver_phone2 || ''} onChange={set('current_driver_phone2')} placeholder="optional" /></Field>
+        </> : <p className="sm:col-span-2 text-sm text-slate-500">No driver on this truck right now. Check a driver out on it first, then you can add their phone and email here.</p>)}
         <Field label="Samsara vehicle ID" hint="Filled automatically by Samsara sync."><Input value={f.samsara_vehicle_id || ''} onChange={set('samsara_vehicle_id')} /></Field>
         <Field label="Notes" className="sm:col-span-2"><Textarea value={f.notes || ''} onChange={set('notes')} /></Field>
       </div>
