@@ -120,7 +120,7 @@ function OfficeDashboard() {
 
             {fleet.data && <FleetOverview rows={fleetRows} filter={filter} onFilter={setFilter} />}
 
-            {trailers.data && <TrailerOverview trailers={trl} filter={tFilter} onFilter={setTFilter} canAdd={can('equipment.edit')} onAdd={() => setAddTrailer(true)} />}
+            {trailers.data && <TrailerOverview trailers={trl} filter={tFilter} onFilter={setTFilter} canAdd={can('equipment.edit')} onAdd={() => setAddTrailer(true)} trucks={fleetRows} onChanged={() => { trailers.reload(); fleet.reload(); }} />}
             <EquipmentForm open={addTrailer} initial={addTrailer ? { type: 'trailer' } : null} onClose={() => setAddTrailer(false)} onSaved={() => { setAddTrailer(false); trailers.reload(); }} />
 
             <div className="grid gap-5 lg:grid-cols-2">

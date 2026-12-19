@@ -11,6 +11,7 @@ import { useApi, useDebounced } from '../lib/hooks';
 import { Link, navigate, useSearchParam } from '../lib/router';
 import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, LinkButton, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Select, Stat, StatusBadge, Table, Tabs, Textarea, cx, useToast } from '../components/ui';
 import { History } from '../components/widgets';
+import { AttachTrailerModal, TrailerMovesCard, UnattachTrailerModal, trailerWhere } from '../components/TrailerMoves';
 
 const TYPES = ['tractor', 'straight_truck', 'trailer', 'reefer', 'other'];
 
@@ -161,6 +162,7 @@ export function EquipmentDetail({ id }: { id: string }) {
                 <Select className="h-8 w-36 text-xs" value="" onChange={(ev) => ev.target.value && setStatusModal(ev.target.value)}><option value="">Change status…</option>{!['trailer', 'reefer'].includes(e.type) && <option value="yard">In yard (ready / not ready)</option>}{['active', 'parked', 'in_shop', 'oos', 'inactive', 'sold'].filter((s) => s !== e.status).map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select>
               </div>}>
                 <KV items={[['Unit #', e.unit_number], ['Type', label(e.type)], ['Status', <span><StatusBadge value={e.status} />{e.status === 'parked' && <span className="ml-2 text-xs text-slate-600">{[e.parked_where, e.parked_until && `back ${date(e.parked_until)}`, e.parked_reason].filter(Boolean).join(' · ')}</span>}</span>], ['VIN', e.vin], ['Plate', [e.plate, e.plate_state].filter(Boolean).join(' ')],
+                  ...(!['trailer', 'reefer'].includes(e.type) ? [['Trailer', e.attached_trailer_unit ? <Link to={`/equipment/${e.attached_trailer_id}`} className="font-semibold text-blue-700">{e.attached_trailer_unit}</Link> : <span className="text-slate-400">None (bobtail)</span>]] as [string, React.ReactNode][] : []),
                   ...(inYard(e) ? [['In yard', <span><YardReady e={e} />{e.yard_ready_at && <span className="block text-xs text-slate-500">set {dateTime(e.yard_ready_at)}{e.yard_ready_by_name ? ` by ${e.yard_ready_by_name}` : ''}</span>}{can('equipment.edit') && <button className="text-xs font-semibold text-blue-700" onClick={() => setStatusModal('yard')}>Change</button>}</span>]] as [string, React.ReactNode][] : []),
                   ...(['trailer', 'reefer'].includes(e.type) ? [['Yard spot', e.yard_spot ? <b>Spot {e.yard_spot}</b> : null], ['Load', e.load_status ? (e.load_status === 'loaded' ? <span className="font-semibold text-amber-700">Loaded — not usable</span> : <span className="font-semibold text-emerald-700">Empty — ready to use</span>) : null]] as [string, React.ReactNode][] : []),
                   ['Ownership', label(e.ownership)], ['Oil type', e.oil_type],
@@ -177,6 +179,7 @@ export function EquipmentDetail({ id }: { id: string }) {
                   {e.status === 'parked' && (e.parked_until || e.parked_where) && <div className="mt-1">{[e.parked_where && `Where: ${e.parked_where}`, e.parked_until && `Expected back: ${date(e.parked_until)}`].filter(Boolean).join(' · ')}</div>}
                 </div>
               )}
+              {['trailer', 'reefer'].includes(e.type) ? <TrailerPanel e={e} onChanged={reload} /> : <TrailerMovesCard equipmentId={e.id} isTrailer={false} />}
               {e.current_driver && <Card title="Driver & contact" actions={e.current_driver_id && <Link to={`/drivers/${e.current_driver_id}`} className="text-xs font-semibold text-blue-700">Open driver</Link>}>
                 <KV items={[['Driver', <b>{e.current_driver}</b>], ['Type', e.current_driver_type ? DRIVER_TYPES[e.current_driver_type] ?? e.current_driver_type : null],
                   ['Phone', e.current_driver_phone ? <a href={`tel:${e.current_driver_phone}`} className="text-blue-700">{phone(e.current_driver_phone)}</a> : <span className="text-slate-400">Not entered</span>],
@@ -257,6 +260,32 @@ export function EquipmentDetail({ id }: { id: string }) {
         </>
       );
     }}</Loadable>
+  );
+}
+
+/** Trailer page: where the trailer is now, attach / unattach, and the dated pick-up / drop history. */
+function TrailerPanel({ e, onChanged }: { e: any; onChanged: () => void }) {
+  const { can } = useAuth();
+  const edit = can('equipment.edit');
+  const fleet = useApi<any[]>(edit && can('board.view') ? '/api/fleet-overview' : null);
+  const [attach, setAttach] = useState<any>(null);
+  const [unattach, setUnattach] = useState<any>(null);
+  const [k, setK] = useState(0);
+  const w = trailerWhere(e);
+  const done = () => { onChanged(); fleet.reload(); setK((x) => x + 1); };
+  return (
+    <div className="space-y-4">
+      <div className={cx('rounded-xl border px-4 py-3 text-sm', w.attached ? 'border-blue-300 bg-blue-50 text-blue-900' : w.place ? 'border-violet-300 bg-violet-50 text-violet-900' : 'border-emerald-300 bg-emerald-50 text-emerald-900')}>
+        {w.attached ? <><div className="font-semibold">🔗 Attached to truck {w.truck}{w.driver ? ` — ${w.driver}` : ''}</div>{w.since && <div>Picked up {dateTime(w.since)} ({ago(w.since)})</div>}</>
+          : w.place ? <><div className="font-semibold">📍 Dropped outside our yard</div><div>{w.place}</div>{w.since && <div>Since {dateTime(w.since)} ({ago(w.since)})</div>}</>
+          : <><div className="font-semibold">🅿️ In our yard{e.yard_spot ? ` — spot ${e.yard_spot}` : ''}</div>{w.since && <div>Dropped {dateTime(w.since)} ({ago(w.since)})</div>}</>}
+      </div>
+      <TrailerMovesCard equipmentId={e.id} isTrailer refreshKey={k} actions={edit && (w.attached
+        ? <Button variant="secondary" onClick={() => setUnattach(e)}>Unattach</Button>
+        : <Button onClick={() => setAttach(e)}>Attach to truck</Button>)} />
+      <AttachTrailerModal trailer={attach} trucks={fleet.data ?? []} onClose={() => setAttach(null)} onDone={done} />
+      <UnattachTrailerModal trailer={unattach} onClose={() => setUnattach(null)} onDone={done} />
+    </div>
   );
 }
 
