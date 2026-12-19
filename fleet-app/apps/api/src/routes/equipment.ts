@@ -258,7 +258,7 @@ export function registerEquipment(r: Router) {
     const u = ctx.user;
     if (!u) throw notFound();
     if (!hasPerm(ctx, 'drivers.view') && u.driverId !== ctx.params.id) throw notFound();
-    const d = await one(`SELECT d.*, u.email FROM drivers d LEFT JOIN users u ON u.id = d.user_id WHERE d.id = $1`, [ctx.params.id]);
+    const d = await one(`SELECT d.*, COALESCE(d.email, u.email) AS email FROM drivers d LEFT JOIN users u ON u.id = d.user_id WHERE d.id = $1`, [ctx.params.id]);
     if (!d) throw notFound();
     const [checks, alerts, docs, defects] = await Promise.all([
       q(`SELECT c.*, e.unit_number FROM check_events c JOIN equipment e ON e.id = c.equipment_id WHERE c.driver_id = $1 AND c.deleted_at IS NULL ORDER BY c.occurred_at DESC LIMIT 100`, [d.id]),
