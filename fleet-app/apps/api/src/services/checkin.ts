@@ -142,6 +142,8 @@ export async function submitCheck(db: Db, ctx: C, d: CheckInput) {
       await setEquipmentStatus(db, ctx, d.equipment_id, 'active', 'Checked out — back on the road');
       await q(`UPDATE equipment SET parked_until = NULL, parked_where = NULL, parked_reason = NULL WHERE id = $1`, [d.equipment_id], db);
     }
+    // Leaving the yard: the yard readiness no longer applies.
+    await q(`UPDATE equipment SET yard_ready = NULL, yard_note = NULL WHERE id = $1 AND (yard_ready IS NOT NULL OR yard_note IS NOT NULL)`, [d.equipment_id], db);
     // A trailer leaving the yard gives up its parking spot.
     if (d.trailer_id) await q(`UPDATE equipment SET yard_spot = NULL WHERE id = $1`, [d.trailer_id], db);
   } else if (d.type === 'in') {
