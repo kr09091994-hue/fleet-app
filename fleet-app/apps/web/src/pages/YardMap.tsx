@@ -1,0 +1,307 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { post } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { ago, label, num, phone } from '../lib/format';
+import { useApi } from '../lib/hooks';
+import { Link, navigate } from '../lib/router';
+import { Badge, Button, Card, ErrorBox, Field, Loadable, Modal, PageHeader, Select, StatusBadge, cx } from '../components/ui';
+
+// The lot, in the picture's own pixels (983 × 1280). 119–130: blue numbered spots; 131–138: left row above them;
+// 139–153: top row; 154–170: right row. The shop is the building at the bottom; ENTER bottom right, EXIT bottom left.
+const W = 983, H = 1280;
+type Spot = { n: string; x: number; y: number; w: number; h: number; side: 'L' | 'T' | 'R' };
+const LEFT_UP = [163, 199, 235, 270, 307, 344, 382, 420, 460];
+const TOP_X = [275, 305, 335, 365, 395, 425, 455, 485, 515, 545, 575, 605, 635, 662, 692, 722];
+const RIGHT_Y = [165, 202, 238, 273, 310, 347, 384, 421, 458, 497, 535, 573, 611, 650, 688, 726, 765, 803];
+export function spotGeo(n: string): Spot {
+  const k = +n;
+  if (k <= 130) { const i = k - 119; return { n, x: 57, y: 910 - (i + 1) * 37.5, w: 191, h: 37.5, side: 'L' }; }
+  if (k <= 138) { const i = k - 131; return { n, x: 70, y: LEFT_UP[7 - i], w: 182, h: LEFT_UP[8 - i] - LEFT_UP[7 - i], side: 'L' }; }
+  if (k <= 153) { const i = k - 139; return { n, x: TOP_X[i], y: 80, w: TOP_X[i + 1] - TOP_X[i], h: 84, side: 'T' }; }
+  const i = k - 154; return { n, x: 752, y: RIGHT_Y[i], w: 163, h: RIGHT_Y[i + 1] - RIGHT_Y[i], side: 'R' };
+}
+const center = (s: Spot) => ({ x: s.x + s.w / 2, y: s.y + s.h / 2 });
+const lane = (s: Spot) => s.side === 'L' ? { x: 300, y: center(s).y } : s.side === 'T' ? { x: center(s).x, y: 215 } : { x: 712, y: center(s).y };
+export const SHOP = { x: 303, y: 898, w: 362, h: 182 };
+const SHOP_DOOR = { x: 484, y: 868 };
+export const shopSlot = (i: number) => { const col = i % 4, row = Math.floor(i / 4) % 3; return { x: 312 + col * 88, y: [906, 1032, 968][row], w: 82, h: 40 }; };
+const ENTER = [{ x: 795, y: 1265 }, { x: 795, y: 1000 }, { x: 760, y: 880 }];
+const EXIT = [{ x: 235, y: 880 }, { x: 170, y: 1000 }, { x: 170, y: 1265 }];
+const HUB = { x: 500, y: 640 };
+type Pt = { x: number; y: number };
+
+/** Where a unit is drawn: a spot, the shop, or off the lot (road / home / gone). */
+function locKey(u: any) { return u.place === 'spot' && u.yard_spot ? `spot:${u.yard_spot}` : u.place === 'shop' ? 'shop' : 'away'; }
+const isTrailer = (u: any) => u.type === 'trailer' || u.type === 'reefer';
+
+/** The way a truck drives between two places: ENTER from the road, EXIT to the road, lanes between the rows. */
+function route(from: string, to: string, shopPos: (id: string) => Pt, id: string): Pt[] {
+  const pts: Pt[] = [];
+  const at = (k: string, out: boolean): Pt[] => {
+    if (k.startsWith('spot:')) { const s = spotGeo(k.slice(5)); return out ? [center(s), lane(s)] : [lane(s), center(s)]; }
+    if (k === 'shop') return out ? [shopPos(id), SHOP_DOOR] : [SHOP_DOOR, shopPos(id)];
+    return [];
+  };
+  if (from === 'away') pts.push(...ENTER); else pts.push(...at(from, true));
+  pts.push(HUB);
+  if (to === 'away') pts.push(...EXIT); else pts.push(...at(to, false));
+  return pts;
+}
+function pointOn(pts: Pt[], t: number): { p: Pt; dx: number } {
+  const seg = pts.slice(1).map((b, i) => ({ a: pts[i], b, len: Math.hypot(b.x - pts[i].x, b.y - pts[i].y) }));
+  const total = seg.reduce((s, x) => s + x.len, 0) || 1;
+  let d = t * total;
+  for (const sg of seg) { if (d <= sg.len) { const k = sg.len ? d / sg.len : 0; return { p: { x: sg.a.x + (sg.b.x - sg.a.x) * k, y: sg.a.y + (sg.b.y - sg.a.y) * k }, dx: sg.b.x - sg.a.x }; } d -= sg.len; }
+  const last = seg[seg.length - 1]; return { p: pts[pts.length - 1], dx: last ? last.b.x - last.a.x : 0 };
+}
+const pathLen = (pts: Pt[]) => pts.slice(1).reduce((s, b, i) => s + Math.hypot(b.x - pts[i].x, b.y - pts[i].y), 0);
+
+const SNAP = 'yardmap:v1';
+type Ghost = { id: string; unit: string; trailer: boolean; pts: Pt[]; start: number; dur: number };
+
+export function YardMapPage() {
+  const { can } = useAuth();
+  const { data, loading, error, reload } = useApi<any>('/api/yard-map', { poll: 20_000 });
+  const [ghosts, setGhosts] = useState<Ghost[]>([]);
+  const [now, setNow] = useState(0);
+  const [open, setOpen] = useState<any>(null);
+  const focus = useMemo(() => new URLSearchParams(location.search).get('unit'), []);
+  const units: any[] = data?.units ?? [];
+  const shopUnits = useMemo(() => units.filter((u) => u.place === 'shop').sort((a, b) => String(a.unit_number).localeCompare(String(b.unit_number), undefined, { numeric: true })), [data]);
+  const shopPos = (id: string) => { const i = Math.max(0, shopUnits.findIndex((u) => u.id === id)); const s = shopSlot(i); return { x: s.x + s.w / 2, y: s.y + s.h / 2 }; };
+
+  // Compare with what this browser saw last time: every unit that changed place drives its route.
+  useEffect(() => {
+    if (!data) return;
+    let prev: Record<string, string> | null = null;
+    try { prev = JSON.parse(localStorage.getItem(SNAP) || 'null'); } catch { prev = null; }
+    const cur: Record<string, string> = {};
+    for (const u of units) cur[u.id] = locKey(u);
+    if (prev) {
+      const t0 = performance.now();
+      const moves = units.filter((u) => prev![u.id] && prev![u.id] !== cur[u.id]).slice(0, 12);
+      if (moves.length) setGhosts((g) => [...g, ...moves.map((u, i) => {
+        const pts = route(prev![u.id], cur[u.id], shopPos, u.id);
+        return { id: u.id, unit: u.unit_number, trailer: isTrailer(u), pts, start: t0 + i * 900, dur: Math.max(2600, pathLen(pts) / 0.22) };
+      })]);
+    }
+    try { localStorage.setItem(SNAP, JSON.stringify(cur)); } catch { /* private mode */ }
+    if (focus && !open) { const u = units.find((x) => x.unit_number === focus || x.id === focus); if (u) setOpen(u); }
+  }, [data]);
+
+  useEffect(() => {
+    if (!ghosts.length) return;
+    let raf = 0;
+    const tick = () => {
+      const t = performance.now(); setNow(t);
+      setGhosts((g) => { const left = g.filter((x) => t < x.start + x.dur + 400); return left.length === g.length ? g : left; });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [ghosts.length > 0]);
+
+  const moving = new Set(ghosts.map((g) => g.id));
+  const bySpot = new Map<string, any>(units.filter((u) => u.place === 'spot' && u.yard_spot).map((u) => [u.yard_spot, u]));
+  const road = units.filter((u) => u.place === 'road' && !isTrailer(u));
+  const parked = units.filter((u) => u.place === 'parked');
+  const dropped = units.filter((u) => u.place === 'dropped' || (u.place === 'road' && isTrailer(u)));
+  const noSpot = units.filter((u) => u.place === 'yard_no_spot');
+  const nTrucksYard = units.filter((u) => u.place === 'spot' && !isTrailer(u) && !['inactive', 'sold'].includes(u.status)).length;
+  const nTrailersYard = units.filter((u) => u.place === 'spot' && isTrailer(u)).length;
+  const replay = () => { try { localStorage.removeItem(SNAP); } catch { /* */ } const t0 = performance.now();
+    setGhosts(units.filter((u) => u.place === 'spot' || u.place === 'shop').slice(0, 10).map((u, i) => { const pts = route('away', locKey(u), shopPos, u.id); return { id: u.id, unit: u.unit_number, trailer: isTrailer(u), pts, start: t0 + i * 700, dur: Math.max(2600, pathLen(pts) / 0.22) }; })); };
+
+  return (
+    <>
+      <PageHeader title="Yard map" subtitle="Every truck and trailer on its spot. Trucks drive in through ENTER and leave through EXIT when their status changes."
+        actions={<Button variant="secondary" onClick={replay}>▶ Show trucks driving in</Button>} />
+      <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
+          <Card pad={false}>
+            <div className="flex flex-wrap gap-2 border-b border-slate-100 px-4 py-2 text-xs">
+              <Badge tone="blue">🚛 {nTrucksYard} trucks in yard</Badge><Badge tone="green">{nTrailersYard} trailers in yard</Badge>
+              <Badge tone="orange">🔧 {shopUnits.length} in shop</Badge><Badge>🛣️ {road.length} on the road</Badge>
+              <span className="ml-auto text-slate-500">Tap a unit for details · updates every 20 s</span>
+            </div>
+            <div className="relative w-full overflow-hidden rounded-b-xl bg-slate-800">
+              <svg viewBox={`0 0 ${W} ${H}`} className="block w-full select-none" style={{ maxHeight: '85vh' }}>
+                <YardBackground />
+                {data.spots.map((n: string) => {
+                  const s = spotGeo(n); const u = bySpot.get(n);
+                  if (!u) return +n >= 131 ? <text key={n} x={center(s).x} y={center(s).y + 5} textAnchor="middle" fontSize={s.side === 'T' ? 11 : 14} fill="rgba(255,255,255,.55)" fontWeight={700}
+                    transform={s.side === 'T' ? `rotate(-90 ${center(s).x} ${center(s).y})` : undefined}>{n}</text> : null;
+                  if (moving.has(u.id)) return null;
+                  return <UnitChip key={n} u={u} s={s} focus={focus === u.unit_number} onClick={() => setOpen(u)} />;
+                })}
+                {shopUnits.map((u, i) => {
+                  if (moving.has(u.id)) return null;
+                  const s = shopSlot(i);
+                  if (i >= 12) return null;
+                  return (
+                    <g key={u.id} onClick={() => setOpen(u)} className="cursor-pointer">
+                      <rect x={s.x} y={s.y} width={s.w} height={s.h} rx={7} fill={u.status === 'oos' ? '#fee2e2' : '#ffedd5'} stroke={u.status === 'oos' ? '#dc2626' : '#ea580c'} strokeWidth={2.5} />
+                      <text x={s.x + s.w / 2} y={s.y + 18} textAnchor="middle" fontSize={15} fontWeight={800} fill="#111827">{isTrailer(u) ? '' : '🚛'} {u.unit_number}</text>
+                      <text x={s.x + s.w / 2} y={s.y + 33} textAnchor="middle" fontSize={10} fill="#7c2d12">{u.status === 'oos' ? 'OUT OF SERVICE' : 'IN SHOP'}</text>
+                    </g>
+                  );
+                })}
+                {shopUnits.length > 12 && <text x={SHOP.x + SHOP.w - 8} y={SHOP.y + SHOP.h - 6} textAnchor="end" fontSize={14} fill="#fff" fontWeight={700}>+{shopUnits.length - 12} more</text>}
+                {ghosts.map((g) => {
+                  const t = Math.min(1, Math.max(0, (now - g.start) / g.dur));
+                  if (now < g.start) return null;
+                  const { p, dx } = pointOn(g.pts, t);
+                  return (
+                    <g key={g.id + g.start} transform={`translate(${p.x} ${p.y})`} style={{ pointerEvents: 'none' }}>
+                      <rect x={-34} y={-17} width={68} height={34} rx={17} fill="#fde047" stroke="#111827" strokeWidth={2} />
+                      <g transform={`translate(-12 0)${dx > 0 ? ' scale(-1 1)' : ''}`}><text x={0} y={8} textAnchor="middle" fontSize={22}>{g.trailer ? '📦' : '🚛'}</text></g>
+                      <text x={16} y={6} textAnchor="middle" fontSize={13} fontWeight={800} fill="#111827">{g.unit}</text>
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+          </Card>
+          <div className="space-y-4">
+            <SideList title="🛣️ On the road" empty="No trucks out." items={road} onOpen={setOpen} render={(u) => <>{u.driver_name}{u.trailer_unit ? ` · trailer ${u.trailer_unit}` : ' · bobtail'}</>} />
+            <SideList title="🏠 Parked / home time" empty="None." items={parked} onOpen={setOpen} render={(u) => u.parked_where || 'Home time'} />
+            <SideList title="📍 Trailers off the lot" empty="All trailers are in the yard." items={dropped} onOpen={setOpen} render={(u) => u.attached_truck_unit ? `On truck ${u.attached_truck_unit}` : u.drop_location || 'Dropped outside'} />
+            {noSpot.length > 0 && <SideList title="⚠️ In yard, no free spot" empty="" items={noSpot} onOpen={setOpen} render={() => 'All spots are taken'} />}
+            <Card title="Legend"><div className="space-y-1.5 text-xs text-slate-600">
+              <div><span className="mr-2 inline-block h-3 w-5 rounded border-2 border-blue-600 bg-white align-middle" />Truck in yard, ready / not set</div>
+              <div><span className="mr-2 inline-block h-3 w-5 rounded border-2 border-amber-500 bg-amber-50 align-middle" />Truck in yard, not ready</div>
+              <div><span className="mr-2 inline-block h-3 w-5 rounded border-2 border-dashed border-slate-500 bg-slate-200 align-middle" />Inactive truck parked on our spot</div>
+              <div><span className="mr-2 inline-block h-3 w-5 rounded border-2 border-green-600 bg-green-100 align-middle" />Trailer, empty</div>
+              <div><span className="mr-2 inline-block h-3 w-5 rounded border-2 border-amber-600 bg-amber-100 align-middle" />Trailer, loaded</div>
+              <div><span className="mr-2 inline-block h-3 w-5 rounded border-2 border-orange-600 bg-orange-100 align-middle" />In the shop</div>
+            </div></Card>
+          </div>
+        </div>
+      )}</Loadable>
+      <UnitPopup unit={open} spots={data?.spots ?? []} bySpot={bySpot} canEdit={can('equipment.edit')} onClose={() => setOpen(null)} onMoved={() => { setOpen(null); reload(); }} />
+    </>
+  );
+}
+
+/** The lot drawn from the yard photo: asphalt, painted spots, the shop, ENTER / EXIT, grass and trees. */
+export function YardBackground() {
+  const trees: Pt[] = [
+    ...[90, 200, 330, 460, 590, 720, 860].map((x) => ({ x, y: 30 })),
+    ...[150, 290, 430, 570, 710, 850].map((y) => ({ x: 22, y })), ...[150, 290, 430, 570, 710, 850].map((y) => ({ x: 960, y })),
+    ...[60, 230, 410, 590, 770, 930].map((x) => ({ x, y: 1262 })),
+  ];
+  const line = { stroke: '#f1f5f9', strokeWidth: 3 };
+  return (
+    <g>
+      <rect width={W} height={H} fill="#5b8a3c" />
+      {trees.map((t, i) => <g key={i}><circle cx={t.x} cy={t.y} r={24} fill="#2f5d27" /><circle cx={t.x - 6} cy={t.y - 6} r={14} fill="#3f7a32" /></g>)}
+      {/* street and sidewalk */}
+      <rect x={0} y={1200} width={W} height={16} fill="#cbd5e1" />
+      <rect x={0} y={1216} width={W} height={64} fill="#6b7280" />
+      {/* asphalt: the lot plus the two driveways */}
+      <rect x={48} y={72} width={877} height={928} rx={14} fill="#3b3f45" />
+      <rect x={60} y={990} width={230} height={212} fill="#3b3f45" />
+      <rect x={680} y={990} width={240} height={212} fill="#3b3f45" />
+      <rect x={48} y={72} width={877} height={928} rx={14} fill="none" stroke="#9ca3af" strokeWidth={3} />
+      {/* grass island in front of the shop */}
+      <rect x={200} y={1105} width={580} height={88} rx={30} fill="#6aa046" stroke="#e5e7eb" strokeWidth={3} />
+      {/* painted spots */}
+      {Array.from({ length: 12 }, (_, i) => { const s = spotGeo(String(119 + i)); return (
+        <g key={'b' + i}><rect x={s.x} y={s.y} width={s.w} height={s.h} fill="#1e3a8a" stroke="#f1f5f9" strokeWidth={2} />
+          <text x={s.x + s.w / 2} y={s.y + s.h / 2 + 8} textAnchor="middle" fontSize={24} fontWeight={800} fill="#f8fafc">{119 + i}</text></g>); })}
+      {LEFT_UP.map((y) => <line key={'l' + y} x1={70} x2={252} y1={y} y2={y} {...line} />)}
+      {TOP_X.map((x) => <line key={'t' + x} x1={x} x2={x} y1={78} y2={165} {...line} />)}
+      {RIGHT_Y.map((y) => <line key={'r' + y} x1={752} x2={915} y1={y} y2={y} {...line} />)}
+      {/* the shop */}
+      <rect x={SHOP.x + 6} y={SHOP.y + 8} width={SHOP.w} height={SHOP.h} fill="rgba(0,0,0,.35)" />
+      <rect x={SHOP.x} y={SHOP.y} width={SHOP.w} height={SHOP.h} fill="#d6dae0" stroke="#94a3b8" strokeWidth={3} />
+      {Array.from({ length: 17 }, (_, i) => <line key={'rf' + i} x1={SHOP.x + 20 * (i + 1)} x2={SHOP.x + 20 * (i + 1)} y1={SHOP.y} y2={SHOP.y + SHOP.h} stroke="#c3c9d1" strokeWidth={2} />)}
+      <text x={SHOP.x + SHOP.w / 2} y={SHOP.y + SHOP.h / 2 + 12} textAnchor="middle" fontSize={34} fontWeight={900} fill="#374151" opacity={0.55}>TRUCK SHOP</text>
+      <rect x={SHOP.x + SHOP.w / 2 - 40} y={SHOP.y - 4} width={80} height={8} fill="#64748b" />
+      {/* ENTER / EXIT */}
+      <text x={170} y={1040} textAnchor="middle" fontSize={26} fontWeight={800} fill="#f8fafc">EXIT</text>
+      <path d="M170 1058 v40 M154 1084 l16 18 l16 -18" stroke="#ef4444" strokeWidth={7} fill="none" strokeLinecap="round" strokeLinejoin="round" />
+      <text x={795} y={1040} textAnchor="middle" fontSize={26} fontWeight={800} fill="#f8fafc">ENTER</text>
+      <path d="M795 1102 v-40 M779 1076 l16 -18 l16 18" stroke="#4ade80" strokeWidth={7} fill="none" strokeLinecap="round" strokeLinejoin="round" />
+      {[80, 480, 900].map((x) => <circle key={'lp' + x} cx={x} cy={x === 480 ? 76 : 120} r={5} fill="#e5e7eb" />)}
+    </g>
+  );
+}
+
+export function UnitChip({ u, s, focus, onClick }: { u: any; s: Spot; focus: boolean; onClick: () => void }) {
+  const trailer = isTrailer(u);
+  const inactive = ['inactive', 'sold'].includes(u.status);
+  const fill = inactive ? '#e5e7eb' : trailer ? (u.load_status === 'loaded' ? '#fef3c7' : '#dcfce7') : u.yard_ready === false ? '#fffbeb' : '#ffffff';
+  const stroke = inactive ? '#6b7280' : trailer ? (u.load_status === 'loaded' ? '#d97706' : '#16a34a') : u.yard_ready === false ? '#f59e0b' : '#2563eb';
+  const c = center(s);
+  const vertical = s.side === 'T';
+  return (
+    <g onClick={onClick} className="cursor-pointer">
+      {focus && <rect x={s.x - 3} y={s.y - 3} width={s.w + 6} height={s.h + 6} rx={9} fill="none" stroke="#facc15" strokeWidth={5}><animate attributeName="opacity" values="1;0.2;1" dur="1.2s" repeatCount="indefinite" /></rect>}
+      <rect x={s.x + 3} y={s.y + 3} width={s.w - 6} height={s.h - 6} rx={6} fill={fill} stroke={stroke} strokeWidth={2.5} strokeDasharray={inactive ? '6 4' : undefined} />
+      <g transform={vertical ? `rotate(-90 ${c.x} ${c.y})` : undefined}>
+        <text x={c.x} y={c.y + (vertical ? 5 : 6)} textAnchor="middle" fontSize={vertical ? 13 : 17} fontWeight={800} fill="#111827">
+          {trailer ? '' : '🚛 '}{u.unit_number}{!vertical && trailer && u.load_status === 'loaded' ? ' · LOADED' : ''}{!vertical && inactive ? ' · inactive' : ''}
+        </text>
+      </g>
+    </g>
+  );
+}
+
+function SideList({ title, items, empty, render, onOpen }: { title: string; items: any[]; empty: string; render: (u: any) => React.ReactNode; onOpen: (u: any) => void }) {
+  return (
+    <Card title={<span>{title} <span className="font-normal text-slate-500">· {items.length}</span></span>} pad={false}>
+      {!items.length ? <p className="px-4 py-3 text-sm text-slate-500">{empty}</p> : (
+        <ul className="max-h-72 divide-y divide-slate-100 overflow-auto">
+          {items.map((u) => <li key={u.id}><button type="button" onClick={() => onOpen(u)} className="flex w-full items-baseline gap-2 px-4 py-2 text-left text-sm hover:bg-slate-50">
+            <b className="shrink-0">{u.unit_number}</b><span className="truncate text-slate-600">{render(u)}</span></button></li>)}
+        </ul>)}
+    </Card>
+  );
+}
+
+function UnitPopup({ unit: u, spots, bySpot, canEdit, onClose, onMoved }: { unit: any; spots: string[]; bySpot: Map<string, any>; canEdit: boolean; onClose: () => void; onMoved: () => void }) {
+  const [spot, setSpot] = useState('');
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setSpot(u?.yard_spot || ''); setErr(null); }, [u?.id]);
+  if (!u) return null;
+  const trailer = isTrailer(u);
+  const where = u.place === 'spot' ? `Spot ${u.yard_spot}` : u.place === 'shop' ? `In the shop${u.shop_name ? ` — ${u.shop_name}` : ''}` : u.place === 'parked' ? `Parked / home time${u.parked_where ? ` — ${u.parked_where}` : ''}`
+    : u.place === 'road' ? (trailer ? `On truck ${u.attached_truck_unit}` : `On the road with ${u.driver_name}`) : u.place === 'dropped' ? `Dropped: ${u.drop_location}` : u.place === 'yard_no_spot' ? 'In yard — no free spot' : 'Not in the yard';
+  const canMove = canEdit && (u.place === 'spot' || u.place === 'yard_no_spot' || u.place === 'off');
+  const move = async (to: string | null) => {
+    setBusy(true); setErr(null);
+    try { await post('/api/yard-map/move', { equipment_id: u.id, spot: to }); onMoved(); } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal open onClose={onClose} title={`${trailer ? 'Trailer' : 'Truck'} ${u.unit_number}`}
+      footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button onClick={() => navigate(`/equipment/${u.id}`)}>Open unit page</Button></>}>
+      <div className="space-y-3 text-sm">
+        <div className="flex flex-wrap items-center gap-2"><StatusBadge value={u.status} />
+          {!trailer && u.unit_category && <Badge tone={u.unit_category === 'company' ? 'blue' : u.unit_category === 'investor' ? 'purple' : 'gray'}>{label(u.unit_category)}</Badge>}
+          {u.company && <span className="text-slate-500">{u.company}</span>}</div>
+        <div className="rounded-lg bg-slate-50 p-3"><div className="text-xs font-semibold uppercase text-slate-500">Where</div><div className="text-base font-semibold">{where}</div>
+          {u.place === 'road' && !trailer && u.out_at && <div className="text-xs text-slate-500">Out since {ago(u.out_at)}{u.last_location ? ` · last seen ${u.last_location}` : ''}</div>}</div>
+        {u.driver_name && <div>Driver: <b>{u.driver_name}</b>{u.driver_phone && <> · <a className="text-blue-700" href={`tel:${u.driver_phone}`}>{phone(u.driver_phone)}</a></>}</div>}
+        {!trailer && u.trailer_unit && <div>Pulling trailer <b>{u.trailer_unit}</b></div>}
+        {trailer && <div>Load: <b>{u.load_status === 'loaded' ? 'Loaded' : u.load_status === 'empty' ? 'Empty' : '—'}</b>{u.plate ? ` · plate ${u.plate} ${u.plate_state || ''}` : ''}</div>}
+        {!trailer && u.oil_miles_left != null && <div>Oil change: <b className={u.oil_miles_left < 0 ? 'text-red-700' : u.oil_miles_left <= 3000 ? 'text-amber-700' : ''}>{u.oil_miles_left < 0 ? `overdue ${num(-u.oil_miles_left)} mi` : `${num(u.oil_miles_left)} mi left`}</b></div>}
+        {u.place === 'spot' && !trailer && u.yard_ready != null && <div>{u.yard_ready ? '✅ Ready to use' : `⚠️ Not ready${u.yard_note ? ` — ${u.yard_note}` : ''}`}</div>}
+        {canMove && <Field label="Move to spot" hint="If someone is on that spot, the two units swap places.">
+          <div className="flex gap-2">
+            <Select value={spot} onChange={(e: any) => setSpot(e.target.value)} className="flex-1">
+              <option value="">— pick a spot —</option>
+              {spots.map((n) => { const o = bySpot.get(n); return <option key={n} value={n}>{`Spot ${n}${o && o.id !== u.id ? ` — ${isTrailer(o) ? 'trailer' : 'truck'} ${o.unit_number} (swap)` : o?.id === u.id ? ' — here now' : ' — free'}`}</option>; })}
+            </Select>
+            <Button onClick={() => spot && move(spot)} disabled={busy || !spot || spot === u.yard_spot}>Move</Button>
+          </div>
+        </Field>}
+        {canEdit && ['inactive', 'sold'].includes(u.status) && u.place === 'spot' && <button type="button" className="text-xs font-semibold text-red-700" onClick={() => move(null)}>Take it off the yard (not parked with us)</button>}
+        {canEdit && ['inactive', 'sold'].includes(u.status) && u.place === 'off' && <p className="text-xs text-slate-500">Inactive and not on the map. If it is parked in our yard, pick its spot above.</p>}
+        <ErrorBox error={err} />
+        <p className="text-xs text-slate-400"><Link to={`/equipment/${u.id}`} className="text-blue-700">Change status</Link> on the unit page: the truck then drives on this map — to the shop, back to a spot, or out through EXIT.</p>
+      </div>
+    </Modal>
+  );
+}
