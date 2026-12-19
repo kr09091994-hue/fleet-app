@@ -9,13 +9,15 @@ export const noEld = (r: any) => !['trailer', 'reefer'].includes(r.type)
   && (!r.eld_provider || /^(none|other)$/i.test(r.eld_provider))
   && !r.in_samsara && !r.samsara_vehicle_id && !r.motive_vehicle_id && !r.pt30_serial;
 
-export type FleetFilter = 'all' | 'no_eld' | 'cat_company' | 'cat_investor' | 'out' | 'bobtail' | 'in_yard' | 'parked' | 'shop' | 'too_long' | 'oil_due' | 'pm_due' | 'defects' | 'faults' | 'alerts' | 'no_samsara';
+export type FleetFilter = 'all' | 'no_eld' | 'cat_company' | 'cat_investor' | 'out' | 'bobtail' | 'in_yard' | 'yard_ready' | 'yard_not_ready' | 'parked' | 'shop' | 'too_long' | 'oil_due' | 'pm_due' | 'defects' | 'faults' | 'alerts' | 'no_samsara';
 
 export const FLEET_FILTERS: { value: FleetFilter; label: string; test: (r: any) => boolean }[] = [
   { value: 'all', label: 'All units', test: () => true },
   { value: 'out', label: 'Out', test: (r) => r.board_status === 'out' },
   { value: 'bobtail', label: 'Out bobtail', test: (r) => r.board_status === 'out' && !r.trailer_number },
   { value: 'in_yard', label: 'In yard', test: (r) => r.board_status === 'in_yard' },
+  { value: 'yard_ready', label: 'Ready to use', test: (r) => r.board_status === 'in_yard' && r.yard_ready === true },
+  { value: 'yard_not_ready', label: 'In yard, not ready', test: (r) => r.board_status === 'in_yard' && r.yard_ready === false },
   { value: 'parked', label: 'Parked / home time', test: (r) => r.board_status === 'parked' },
   { value: 'shop', label: 'In shop / OOS', test: (r) => r.board_status === 'in_shop' || r.board_status === 'oos' },
   { value: 'too_long', label: 'Out too long', test: (r) => r.too_long },
@@ -90,7 +92,10 @@ export function FleetOverview({ rows, filter, onFilter }: { rows: any[]; filter:
               {r.pt30_serial && <div className="font-mono text-[11px] text-slate-400">PT30 {r.pt30_serial}</div>}</div>) },
           { key: 'board_status', header: <H k="board_status">Status</H>, render: (r: any) => (
             <div><StatusBadge value={r.board_status} text={STATUS_TEXT[r.board_status]} />
-              {r.out_at && <div className={cx('mt-0.5 text-xs', r.too_long ? 'font-semibold text-amber-700' : 'text-slate-500')}>{duration(r.hours_out)}</div>}</div>) },
+              {r.out_at && <div className={cx('mt-0.5 text-xs', r.too_long ? 'font-semibold text-amber-700' : 'text-slate-500')}>{duration(r.hours_out)}</div>}
+              {r.board_status === 'in_yard' && (r.yard_ready === true ? <div className="mt-0.5 text-xs font-semibold text-emerald-700">✅ Ready to use</div>
+                : r.yard_ready === false ? <div className="mt-0.5 max-w-[180px] text-xs font-semibold text-amber-700" title={r.yard_note || ''}>⚠️ Not ready{r.yard_note ? `: ${r.yard_note}` : ''}</div>
+                : <div className="mt-0.5 text-xs text-slate-400">Ready? not set</div>)}</div>) },
           { key: 'driver_name', header: <H k="driver_name">Driver</H>, render: (r: any) => r.driver_name
             ? <div><div>{r.driver_name}</div>
                 {r.driver_phone && <a onClick={(e) => e.stopPropagation()} href={`tel:${r.driver_phone}`} className="block text-xs text-blue-700">{phone(r.driver_phone)}</a>}
