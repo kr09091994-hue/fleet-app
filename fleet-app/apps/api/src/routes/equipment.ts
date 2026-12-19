@@ -28,6 +28,7 @@ const eqSchema = z.object({
   company: zOptStr,
   unit_category: z.enum(['company', 'investor', 'owner_operator', 'lease']).optional().nullable(),
   prepass_id: zOptStr,
+  prepass_owner: z.enum(['company', 'driver', 'none']).optional().nullable(),
   eld_provider: zOptStr,
   eld_serial: zOptStr.transform((v) => (v ? v.toUpperCase() : v)),
   pt30_serial: zOptStr.transform((v) => (v ? v.toUpperCase().replace(/\s+/g, '') : v)),

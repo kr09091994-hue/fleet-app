@@ -160,7 +160,7 @@ export function registerReports(r: Router) {
   r.get('/api/fleet-overview', perm('board.view'), async () => {
     const s = await getSettings();
     const rows = await q(`SELECT e.id, e.unit_number, e.type, e.status, e.vin, e.year, e.make, e.model,
-        e.company, e.unit_category, e.prepass_id, e.eld_provider, COALESCE(e.eld_serial, e.samsara_gateway_serial) AS eld_serial, e.pt30_serial, e.parked_until, e.parked_where, e.parked_reason, e.yard_ready, e.yard_note, e.yard_ready_at,
+        e.company, e.unit_category, e.prepass_id, e.prepass_owner, e.eld_provider, COALESCE(e.eld_serial, e.samsara_gateway_serial) AS eld_serial, e.pt30_serial, e.parked_until, e.parked_where, e.parked_reason, e.yard_ready, e.yard_note, e.yard_ready_at,
         e.current_odometer, e.odometer_updated_at, e.fuel_pct, e.last_location, e.last_lat, e.last_lng, e.location_updated_at,
         (e.samsara_vehicle_id IS NOT NULL) AS in_samsara, e.motive_vehicle_id,
         ot.out_at, d.id AS driver_id, d.name AS driver_name, d.phone AS driver_phone, d.phone2 AS driver_phone2, d.email AS driver_email, d.driver_type, COALESCE(tr.unit_number, (SELECT x.unit_number FROM equipment x WHERE x.attached_truck_id = e.id AND x.deleted_at IS NULL LIMIT 1)) AS trailer_number,
@@ -221,7 +221,7 @@ export function registerReports(r: Router) {
     const where = conds[by] ?? all;
     const exactCol = by === 'eld' || by === 'samsara' ? 'COALESCE(e.eld_serial, e.samsara_gateway_serial)' : by === 'prepass' ? 'e.prepass_id' : by.includes('plate') ? 'e.plate' : 'e.unit_number';
     return q(`SELECT e.id, e.unit_number, e.type, e.trailer_subtype, e.status, e.company, e.unit_category, e.year, e.make, e.model, e.vin, e.plate, e.plate_state, e.yard_spot, e.load_status, e.notes,
-        e.prepass_id, e.eld_provider, e.eld_serial, e.pt30_serial, e.samsara_gateway_serial, e.samsara_gateway_model, e.samsara_vehicle_id, e.motive_vehicle_id,
+        e.prepass_id, e.prepass_owner, e.eld_provider, e.eld_serial, e.pt30_serial, e.samsara_gateway_serial, e.samsara_gateway_model, e.samsara_vehicle_id, e.motive_vehicle_id,
         e.current_odometer, e.odometer_updated_at, e.last_location, e.last_lat, e.last_lng, e.location_updated_at, e.fuel_pct,
         ot.out_at, d.id AS driver_id, d.name AS driver_name, d.phone AS driver_phone, d.phone2 AS driver_phone2, d.email AS driver_email, d.driver_type, tr.unit_number AS trailer_number, tr.plate AS trailer_plate, tr.id AS trailer_id,
         hk.unit_number AS hooked_to_unit, hk.id AS hooked_to_id, hd.name AS hooked_driver,
