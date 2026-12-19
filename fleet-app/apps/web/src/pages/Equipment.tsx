@@ -144,7 +144,7 @@ export function EquipmentDetail({ id }: { id: string }) {
           {e.status === 'oos' && <div className="mb-4 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900"><b>OUT OF SERVICE.</b> This unit cannot be checked out until all critical defects are repaired.</div>}
           <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
             <Stat label="Odometer" value={<span className="text-2xl">{num(e.current_odometer)}</span>} sub={e.odometer_updated_at ? `updated ${ago(e.odometer_updated_at)}` : undefined} />
-            <Stat label="Driver" value={<span className="text-lg">{e.current_driver || (e.status === 'parked' ? 'Parked' : ['inactive', 'sold'].includes(e.status) ? label(e.status) : 'In yard')}</span>} sub={e.current_driver_phone ? <a href={`tel:${e.current_driver_phone}`} className="text-blue-700">{phone(e.current_driver_phone)}</a> : e.out_at ? `out since ${dateTime(e.out_at)}` : undefined} />
+            <Stat label="Driver" value={<span className="text-lg">{e.current_driver || (e.status === 'parked' ? 'Parked' : ['inactive', 'sold'].includes(e.status) ? label(e.status) : 'In yard')}</span>} sub={e.current_driver_phone ? <a href={`tel:${e.current_driver_phone}`} className="text-blue-700">{phone(e.current_driver_phone)}</a> : e.out_at ? `out since ${dateTime(e.out_at)}` : inYard(e) ? <YardReady e={e} /> : undefined} />
             <Stat label="Open defects" value={openDefects.length} tone={e.critical_defects ? 'red' : openDefects.length ? 'yellow' : 'green'} />
             <Stat label="PM" value={<StatusBadge value={e.pm_status} />} />
             {cost ? <Stat label="Maintenance cost" value={<span className="text-2xl">{money(cost.total)}</span>} sub={cost.cents_per_mile ? `${money(Math.round(cost.cents_per_mile))} / mile` : undefined} /> : <Stat label="Fuel" value={e.fuel_pct != null ? `${e.fuel_pct}%` : '—'} />}
@@ -158,9 +158,10 @@ export function EquipmentDetail({ id }: { id: string }) {
             <div className="grid gap-4 lg:grid-cols-2">
               {downtime.find((d: any) => !d.ended_at) && <ShopVisitPanel visitId={downtime.find((d: any) => !d.ended_at).id} unit={e} onChanged={reload} />}
               <Card title="Details" actions={can('equipment.edit') && <div className="flex gap-1">
-                <Select className="h-8 w-36 text-xs" value="" onChange={(ev) => ev.target.value && setStatusModal(ev.target.value)}><option value="">Change status…</option>{['active', 'parked', 'in_shop', 'oos', 'inactive', 'sold'].filter((s) => s !== e.status).map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select>
+                <Select className="h-8 w-36 text-xs" value="" onChange={(ev) => ev.target.value && setStatusModal(ev.target.value)}><option value="">Change status…</option>{!['trailer', 'reefer'].includes(e.type) && <option value="yard">In yard (ready / not ready)</option>}{['active', 'parked', 'in_shop', 'oos', 'inactive', 'sold'].filter((s) => s !== e.status).map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select>
               </div>}>
                 <KV items={[['Unit #', e.unit_number], ['Type', label(e.type)], ['Status', <span><StatusBadge value={e.status} />{e.status === 'parked' && <span className="ml-2 text-xs text-slate-600">{[e.parked_where, e.parked_until && `back ${date(e.parked_until)}`, e.parked_reason].filter(Boolean).join(' · ')}</span>}</span>], ['VIN', e.vin], ['Plate', [e.plate, e.plate_state].filter(Boolean).join(' ')],
+                  ...(inYard(e) ? [['In yard', <span><YardReady e={e} />{e.yard_ready_at && <span className="block text-xs text-slate-500">set {dateTime(e.yard_ready_at)}{e.yard_ready_by_name ? ` by ${e.yard_ready_by_name}` : ''}</span>}{can('equipment.edit') && <button className="text-xs font-semibold text-blue-700" onClick={() => setStatusModal('yard')}>Change</button>}</span>]] as [string, React.ReactNode][] : []),
                   ...(['trailer', 'reefer'].includes(e.type) ? [['Yard spot', e.yard_spot ? <b>Spot {e.yard_spot}</b> : null], ['Load', e.load_status ? (e.load_status === 'loaded' ? <span className="font-semibold text-amber-700">Loaded — not usable</span> : <span className="font-semibold text-emerald-700">Empty — ready to use</span>) : null]] as [string, React.ReactNode][] : []),
                   ['Ownership', label(e.ownership)], ['Oil type', e.oil_type],
                   ['Terminal', e.terminal_name], ['In service', date(e.in_service_date)], ['Engine hours', num(e.current_engine_hours)],
@@ -246,8 +247,9 @@ export function EquipmentDetail({ id }: { id: string }) {
 
           <EquipmentForm open={edit} initial={e} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); toast('Unit saved'); }} />
           <SendToShopModal open={statusModal === 'in_shop' || statusModal === 'oos'} unit={e} status={statusModal === 'oos' ? 'oos' : 'in_shop'} onClose={() => setStatusModal(null)} onDone={() => { reload(); toast('Status changed'); }} />
+          <YardModal open={statusModal === 'yard'} unit={e} onClose={() => setStatusModal(null)} onDone={(ready) => { reload(); toast(ready ? 'In yard — ready to use' : 'In yard — not ready'); }} />
           <ParkModal open={statusModal === 'parked'} unit={e} onClose={() => setStatusModal(null)} onDone={() => { reload(); toast('Truck parked'); }} />
-          <ReasonModal open={!!statusModal && statusModal !== 'in_shop' && statusModal !== 'oos' && statusModal !== 'parked'} onClose={() => setStatusModal(null)} title={`Change status to "${label(statusModal)}"`} confirm="Change status"
+          <ReasonModal open={!!statusModal && statusModal !== 'in_shop' && statusModal !== 'oos' && statusModal !== 'parked' && statusModal !== 'yard'} onClose={() => setStatusModal(null)} title={`Change status to "${label(statusModal)}"`} confirm="Change status"
             label={statusModal === 'inactive' || statusModal === 'sold' ? 'Why is the truck leaving the fleet? (e.g. owner operator left the company, contract terminated) — the date and your name are saved automatically' : undefined}
             onSubmit={async (reason) => { await post(`/api/equipment/${e.id}/status`, { status: statusModal, reason }); reload(); toast('Status changed'); }} />
           <OdometerModal open={odoModal} onClose={() => setOdoModal(false)} id={e.id} current={e.current_odometer} onDone={() => { reload(); toast('Odometer corrected'); }} />
@@ -255,6 +257,50 @@ export function EquipmentDetail({ id }: { id: string }) {
         </>
       );
     }}</Loadable>
+  );
+}
+
+/** A truck is "in the yard" when it is active, not a trailer and not checked out. */
+const inYard = (e: any) => e.status === 'active' && !e.current_driver && !['trailer', 'reefer'].includes(e.type);
+
+function YardReady({ e }: { e: any }) {
+  if (e.yard_ready === true) return <span className="font-semibold text-emerald-700">✅ Ready to use{e.yard_note ? ` — ${e.yard_note}` : ''}</span>;
+  if (e.yard_ready === false) return <span className="font-semibold text-amber-700">⚠️ Not ready{e.yard_note ? ` — ${e.yard_note}` : ''}</span>;
+  return <span className="text-slate-500">Ready? not set</span>;
+}
+
+/** Put a truck in the yard and say whether the next driver can take it. */
+function YardModal({ open, unit, onClose, onDone }: { open: boolean; unit: any; onClose: () => void; onDone: (ready: boolean) => void }) {
+  const [ready, setReady] = useState<boolean | null>(null);
+  const [note, setNote] = useState('');
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (open) { setReady(unit.yard_ready ?? null); setNote(unit.yard_note || ''); setErr(null); } }, [open]);
+  const save = async () => {
+    if (ready === null) { setErr({ message: 'Pick "Ready to use" or "Not ready".' }); return; }
+    if (!ready && note.trim().length < 3) { setErr({ message: 'Write what it needs before it can be used.' }); return; }
+    setBusy(true); setErr(null);
+    try { await post(`/api/equipment/${unit.id}/yard`, { ready, note: note.trim() || null }); onClose(); onDone(ready); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  const btn = (v: boolean, text: string, on: string) => (
+    <button type="button" onClick={() => setReady(v)} className={cx('flex-1 rounded-xl border-2 px-4 py-4 text-base font-semibold', ready === v ? on : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50')}>{text}</button>);
+  return (
+    <Modal open={open} onClose={onClose} title={`Unit ${unit.unit_number} — in yard`}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={save} disabled={busy}>Save</Button></>}>
+      <div className="space-y-3">
+        {unit.current_driver && <p className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">It will be checked in from <b>{unit.current_driver}</b> (driver comes off the truck).</p>}
+        {unit.status !== 'active' && <p className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">Status goes from <b>{label(unit.status)}</b> back to <b>Active — in yard</b>.</p>}
+        <div className="flex gap-3">
+          {btn(true, '✅ Ready to use', 'border-emerald-500 bg-emerald-50 text-emerald-800')}
+          {btn(false, '⚠️ Not ready', 'border-amber-500 bg-amber-50 text-amber-800')}
+        </div>
+        <Field label={ready === false ? 'What does it need?' : 'Note (optional)'} required={ready === false}>
+          <Textarea rows={2} value={note} onChange={(ev: any) => setNote(ev.target.value)} placeholder={ready === false ? 'e.g. needs tires, waiting for oil change, no keys' : 'e.g. fueled, keys in office'} />
+        </Field>
+        <ErrorBox error={err} />
+      </div>
+    </Modal>
   );
 }
 
