@@ -28,6 +28,12 @@ export function EquipmentList() {
   const nInactive = (counts.data ?? []).filter((r) => ['inactive', 'sold'].includes(r.status)).length;
   const [search, setSearch] = useState('');
   const s = useDebounced(search);
+  // Who the truck belongs to: company / investor / owner operator.
+  const [cat, setCat] = useSearchParam('cat', 'all');
+  const inGroup = (r: any) => group === 'all' || (group === 'inactive' ? ['inactive', 'sold'].includes(r.status) : !['inactive', 'sold'].includes(r.status));
+  const isTruck = (r: any) => !['trailer', 'reefer'].includes(r.type);
+  const catOf = (r: any) => r.unit_category === 'company' ? 'company' : r.unit_category === 'investor' ? 'investor' : 'owner_operator';
+  const nCat = (c: string) => (counts.data ?? []).filter((r) => inGroup(r) && isTruck(r) && catOf(r) === c).length;
   const { data, loading, error, reload } = useApi<any[]>(`/api/equipment?${new URLSearchParams({ ...(type !== 'all' ? { type: type === 'trucks' ? 'tractor,straight_truck' : 'trailer,reefer' } : {}), ...((status || groupStatus) ? { status: status || groupStatus } : {}), ...(s ? { search: s } : {}) })}`);
   const [edit, setEdit] = useState<any>(null);
   return (
@@ -37,7 +43,8 @@ export function EquipmentList() {
         <div className="flex flex-col gap-3 border-b border-slate-100 p-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-col gap-2">
             <Chips value={group} onChange={(v) => { setGroup(v); setStatus(''); }} options={[{ value: 'active', label: 'Active', count: counts.data ? nActive : undefined }, { value: 'inactive', label: 'Inactive / sold', count: counts.data ? nInactive : undefined }, { value: 'all', label: 'Everything' }]} />
-            <Chips value={type} onChange={setType} options={[{ value: 'all', label: 'All' }, { value: 'trucks', label: 'Trucks' }, { value: 'trailers', label: 'Trailers' }]} />
+            <Chips value={type} onChange={(v) => { setType(v); if (v === 'trailers') setCat('all'); }} options={[{ value: 'all', label: 'All' }, { value: 'trucks', label: 'Trucks' }, { value: 'trailers', label: 'Trailers' }]} />
+            {type !== 'trailers' && <Chips value={cat} onChange={(v) => setCat(cat === v ? 'all' : v)} options={[{ value: 'all', label: 'All owners' }, { value: 'company', label: 'Company trucks', count: counts.data ? nCat('company') : undefined }, { value: 'investor', label: 'Investor trucks', count: counts.data ? nCat('investor') : undefined }, { value: 'owner_operator', label: 'Owner operators', count: counts.data ? nCat('owner_operator') : undefined }]} />}
           </div>
           <div className="flex gap-2">
             <Select value={status} onChange={(e) => setStatus(e.target.value)} className="w-40"><option value="">{group === 'inactive' ? 'Inactive or sold' : group === 'active' ? 'Any active status' : 'Any status'}</option>{(group === 'inactive' ? ['inactive', 'sold'] : group === 'active' ? ['active', 'in_shop', 'oos', 'in_shop,oos'] : ['active', 'in_shop', 'oos', 'in_shop,oos', 'inactive', 'sold']).map((x) => <option key={x} value={x}>{x === 'in_shop,oos' ? 'In shop or OOS' : label(x)}</option>)}</Select>
@@ -45,10 +52,11 @@ export function EquipmentList() {
           </div>
         </div>
         <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
-          <Table rows={data!} onRow={(r: any) => navigate(`/equipment/${r.id}`)} empty="No units found."
+          <Table rows={cat === 'all' || type === 'trailers' ? data! : data!.filter((r: any) => isTruck(r) && catOf(r) === cat)} onRow={(r: any) => navigate(`/equipment/${r.id}`)} empty="No units found."
             rowClass={(r: any) => (noEld(r) ? 'bg-red-50! border-l-4 border-l-red-600' : '')} cols={[
             { key: 'unit_number', header: 'Unit', mobile: 'title', render: (r: any) => <span className="font-semibold text-slate-900">{r.unit_number}</span> },
             { key: 'type', header: 'Type', render: (r: any) => label(r.type) },
+            { key: 'cat', header: 'Belongs to', render: (r: any) => !isTruck(r) ? <span className="text-slate-400">—</span> : catOf(r) === 'company' ? <Badge tone="blue">Company</Badge> : catOf(r) === 'investor' ? <Badge tone="purple">Investor</Badge> : <Badge>Owner operator</Badge> },
             { key: 'mm', header: 'Year / Make / Model', render: (r: any) => [r.year, r.make, r.model].filter(Boolean).join(' ') || '—', mobile: false },
             { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> },
             { key: 'driver', header: 'Driver', render: (r: any) => r.current_driver ? <span>{r.hooked_to_unit && <b>On truck {r.hooked_to_unit} · </b>}{r.current_driver} <span className="text-xs text-slate-500">({ago(r.out_at)})</span></span> : <span className="text-slate-400">In yard</span> },
