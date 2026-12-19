@@ -63,6 +63,8 @@ const EQ_LIST = `
     (SELECT count(*)::int FROM work_orders w WHERE w.equipment_id = e.id AND w.status IN ('open','in_progress','waiting_parts') AND w.deleted_at IS NULL) AS open_work_orders,
     (SELECT CASE WHEN bool_or(status = 'overdue') THEN 'overdue' WHEN bool_or(status = 'due_soon') THEN 'due_soon' WHEN bool_or(status = 'unknown') THEN 'unknown' WHEN count(*) > 0 THEN 'ok' END
        FROM equipment_pm_status p WHERE p.equipment_id = e.id) AS pm_status,
+    (SELECT p.status FROM equipment_pm_status p JOIN pm_schedules s ON s.id = p.pm_schedule_id AND s.active WHERE p.equipment_id = e.id AND s.name ILIKE 'oil%' LIMIT 1) AS oil_status,
+    (SELECT p.next_due_odometer - e.current_odometer FROM equipment_pm_status p JOIN pm_schedules s ON s.id = p.pm_schedule_id AND s.active WHERE p.equipment_id = e.id AND s.name ILIKE 'oil%' AND p.next_due_odometer IS NOT NULL LIMIT 1) AS oil_miles_left,
     (SELECT min(expires_at) FROM documents doc WHERE doc.owner_type = 'equipment' AND doc.owner_id = e.id AND doc.deleted_at IS NULL) AS next_doc_expiry
   FROM equipment e
   LEFT JOIN terminals t ON t.id = e.terminal_id
