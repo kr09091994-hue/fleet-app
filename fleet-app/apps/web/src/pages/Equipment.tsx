@@ -69,14 +69,18 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
   const [busy, setBusy] = useState(false);
   const { data: terminals } = useApi<any[]>(open ? '/api/terminals' : null);
   const { data: pp } = useApi<any>(open ? '/api/prepass' : null);
-  useEffect(() => { if (open) { setF({ type: 'tractor', ownership: 'owned', ...(initial || {}) }); setErr(null); } }, [open]);
+  useEffect(() => { if (open) {
+    const i: any = { type: 'tractor', ownership: 'owned', ...(initial || {}) };
+    // Old entries say "Own PrePass" in the number box: that means the driver's own PrePass, number unknown.
+    if (i.prepass_id && /own/i.test(i.prepass_id)) { i.prepass_owner = i.prepass_owner || 'driver'; i.prepass_id = ''; }
+    setF(i); setErr(null); } }, [open]);
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
   const isNew = !initial?.id;
   const save = async () => {
     setBusy(true); setErr(null);
     const body: any = { unit_number: f.unit_number, type: f.type, trailer_subtype: f.trailer_subtype, year: f.year, make: f.make, model: f.model, vin: f.vin, plate: f.plate, plate_state: f.plate_state,
       ownership: f.ownership, oil_type: f.oil_type || null, terminal_id: f.terminal_id || null, in_service_date: f.in_service_date || null, current_engine_hours: f.current_engine_hours, samsara_vehicle_id: f.samsara_vehicle_id, notes: f.notes,
-      company: f.company || null, unit_category: f.unit_category || null, prepass_id: f.prepass_id || null, eld_provider: f.eld_provider || null, eld_serial: f.eld_serial || null, pt30_serial: f.pt30_serial || null };
+      company: f.company || null, unit_category: f.unit_category || null, prepass_id: f.prepass_owner === 'none' ? null : (f.prepass_id || null), prepass_owner: f.prepass_owner || ((pp?.devices ?? []).some((d: any) => d.serial === f.prepass_id) ? 'company' : null), eld_provider: f.eld_provider || null, eld_serial: f.eld_serial || null, pt30_serial: f.pt30_serial || null };
     if (['trailer', 'reefer'].includes(f.type)) { body.yard_spot = f.yard_spot || null; body.load_status = f.load_status || null; }
     if (isNew) body.current_odometer = f.current_odometer;
     try { onSaved(isNew ? await post('/api/equipment', body) : await patch(`/api/equipment/${initial.id}`, body)); }
@@ -104,9 +108,12 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
         <Field label="Engine / reefer hours"><Input inputMode="decimal" value={f.current_engine_hours ?? ''} onChange={set('current_engine_hours')} /></Field>
         <Field label="Oil type" hint="Shown in oil change alerts"><Input value={f.oil_type || ''} onChange={set('oil_type')} placeholder="e.g. 10w30 Rotella T5" /></Field>
         <Field label="Company"><Input list="companies" value={f.company || ''} onChange={set('company')} placeholder="Atlantic Union / Atlantic Union Express" />
-          <datalist id="companies"><option value="Atlantic Union" /><option value="Atlantic Union Express" /></datalist></Field>
+          <datalist id="companies"><option value="Atlantic Union" /><option value="Atlantic Union Express" /><option value="Dreamline" /></datalist></Field>
         <Field label="Category"><Select value={f.unit_category || ''} onChange={set('unit_category')}><option value="">—</option>{Object.entries(CAT_TEXT).map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select></Field>
-        <Field label="PrePass / transponder #" hint={pp ? `${pp.devices.filter((d: any) => !d.unit_number).length} available on your list — tap the box to pick one` : undefined}><Input list="prepass-available" value={f.prepass_id || ''} onChange={set('prepass_id')} placeholder="e.g. 777849316 or Own PrePass" />
+        <Field label="PrePass belongs to"><Select value={f.prepass_owner || ''} onChange={set('prepass_owner')}>
+          <option value="">— not set —</option><option value="company">Company's PrePass (from our list)</option><option value="driver">Driver's / owner's own PrePass</option><option value="none">No PrePass</option></Select></Field>
+        <Field label="PrePass / transponder #" hint={f.prepass_owner === 'none' ? 'No PrePass on this truck' : f.prepass_owner === 'company' && pp ? `${pp.devices.filter((d: any) => !d.unit_number).length} company PrePass available — tap the box to pick one` : f.prepass_owner === 'driver' ? 'Driver\'s own number, if you have it' : undefined}>
+          <Input list={f.prepass_owner === 'driver' ? undefined : 'prepass-available'} disabled={f.prepass_owner === 'none'} value={f.prepass_owner === 'none' ? '' : (f.prepass_id || '')} onChange={set('prepass_id')} placeholder={f.prepass_owner === 'driver' ? 'e.g. 785012345 (optional)' : 'e.g. 777849316'} />
           <datalist id="prepass-available">{(pp?.devices ?? []).filter((d: any) => !d.unit_number).map((d: any) => <option key={d.id} value={d.serial}>Available</option>)}</datalist></Field>
         <Field label="ELD / camera system"><Select value={f.eld_provider || ''} onChange={set('eld_provider')}><option value="">—</option>{['Samsara', 'Samsara EX', 'Motive', 'Other', 'None'].map((o) => <option key={o} value={o}>{o}</option>)}</Select></Field>
         <Field label="Device serial #"><Input value={f.eld_serial || ''} onChange={set('eld_serial')} className="uppercase font-mono" placeholder="e.g. G9VC-BM5-E8K" /></Field>
@@ -194,7 +201,7 @@ export function EquipmentDetail({ id }: { id: string }) {
               </Card>}
               <Card title="Company, PrePass & ELD device">
                 <KV items={[['Company', e.company || '—'], ['Category', e.unit_category ? <Badge tone={e.unit_category === 'company' ? 'blue' : e.unit_category === 'investor' ? 'purple' : 'gray'}>{CAT_TEXT[e.unit_category] ?? e.unit_category}</Badge> : '—'],
-                  ['PrePass / transponder', e.prepass_id ? <span className="font-mono">{e.prepass_id}</span> : '—'],
+                  ['PrePass / transponder', e.prepass_owner === 'none' ? <span className="text-slate-500">No PrePass</span> : <span>{e.prepass_id && !/own/i.test(e.prepass_id) ? <span className="font-mono">{e.prepass_id}</span> : e.prepass_owner ? null : '—'}{e.prepass_owner && <Badge tone={e.prepass_owner === 'company' ? 'blue' : 'purple'} className="ml-2">{e.prepass_owner === 'company' ? 'Company' : 'Driver\'s own'}</Badge>}</span>],
                   ['ELD / camera system', !noEld(e) ? <Badge tone={/motive/i.test(e.eld_provider) ? 'blue' : 'gray'}>{[e.eld_provider, e.pt30_serial && 'PT30'].filter(Boolean).join(' + ') || 'Samsara'}</Badge> : <Badge tone="red">No ELD device</Badge>],
                   ['Device serial #', e.eld_serial ? <span className="font-mono">{e.eld_serial}</span> : <span className="font-semibold text-red-700">Missing</span>],
                   ['PT30 ELD serial #', e.pt30_serial ? <span className="font-mono">{e.pt30_serial}</span> : '—'],
