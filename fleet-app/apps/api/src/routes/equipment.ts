@@ -144,7 +144,10 @@ export function registerEquipment(r: Router) {
 
   r.post('/api/equipment/:id/status', perm('equipment.edit'), async (ctx) => {
     const b = z.object({ status: z.enum(['active', 'in_shop', 'oos', 'parked', 'inactive', 'sold']), reason: z.string().trim().min(3, 'Give a reason'), shop: shopFields.optional(),
-      parked_until: zOptDate, parked_where: zOptStr }).parse(ctx.body);
+      parked_until: zOptDate, parked_where: zOptStr, effective_date: zOptDate }).parse(ctx.body);
+    // Inactive / sold: the day it really happened (can be in the past). Defaults to today.
+    const eff = (b.status === 'inactive' || b.status === 'sold') ? (b.effective_date || null) : null;
+    if (eff && eff > new Date(Date.now() + 86400_000).toISOString().slice(0, 10)) throw badRequest('The date can\'t be in the future.');
     return tx(async (db) => {
       if (b.status === 'active') {
         const crit = await one(`SELECT count(*)::int n FROM defects WHERE equipment_id = $1 AND severity = 'critical' AND status IN ('open','assigned','in_repair') AND deleted_at IS NULL`, [ctx.params.id], db);
@@ -152,8 +155,11 @@ export function registerEquipment(r: Router) {
       }
       if (b.status === 'sold' || b.status === 'inactive' || b.status === 'parked') {
         // Still checked out: check it in automatically (driver and trailer come off the truck), then change the status.
-        const trip = await one(`SELECT driver_id, trailer_id FROM open_trips WHERE equipment_id = $1`, [ctx.params.id], db);
-        if (trip) await submitCheck(db, ctx, { type: 'in', equipment_id: ctx.params.id, driver_id: trip.driver_id, trailer_mode: 'bobtail', auto: true,
+        const trip = await one(`SELECT driver_id, trailer_id, out_at FROM open_trips WHERE equipment_id = $1`, [ctx.params.id], db);
+        // With a past date, the automatic check-in is dated then too (never before the check-out), so it doesn't show as today's.
+        let inAt: string | undefined;
+        if (trip && eff) { const t = Math.max(new Date(`${eff}T12:00:00-06:00`).getTime(), new Date(trip.out_at).getTime() + 60_000); if (t < Date.now()) inAt = new Date(t).toISOString(); }
+        if (trip) await submitCheck(db, ctx, { type: 'in', equipment_id: ctx.params.id, driver_id: trip.driver_id, trailer_mode: 'bobtail', auto: true, occurred_at: inAt,
           notes: `Checked in automatically — unit set to ${b.status}: ${b.reason}` });
       }
       const row = await setEquipmentStatus(db, ctx, ctx.params.id, b.status, b.reason);
@@ -162,7 +168,8 @@ export function registerEquipment(r: Router) {
         if (open) await applyShopFields(db, ctx, open.id, b.shop, b.reason);
       }
       if (b.status !== 'active') await db.query(`UPDATE equipment SET yard_ready = NULL, yard_note = NULL WHERE id = $1 AND (yard_ready IS NOT NULL OR yard_note IS NOT NULL)`, [ctx.params.id]);
-      if (b.status === 'sold') await db.query(`UPDATE equipment SET out_of_service_date = current_date WHERE id = $1`, [ctx.params.id]);
+      if (b.status === 'sold' || b.status === 'inactive') await db.query(`UPDATE equipment SET out_of_service_date = COALESCE($2::date, current_date) WHERE id = $1`, [ctx.params.id, eff]);
+      else await db.query(`UPDATE equipment SET out_of_service_date = NULL WHERE id = $1 AND out_of_service_date IS NOT NULL`, [ctx.params.id]);
       // Parked details live only while parked.
       if (b.status === 'parked') await db.query(`UPDATE equipment SET parked_until = $2, parked_where = $3, parked_reason = $4 WHERE id = $1`, [ctx.params.id, b.parked_until ?? null, b.parked_where ?? null, b.reason]);
       else await db.query(`UPDATE equipment SET parked_until = NULL, parked_where = NULL, parked_reason = NULL WHERE id = $1 AND (parked_until IS NOT NULL OR parked_where IS NOT NULL OR parked_reason IS NOT NULL)`, [ctx.params.id]);
