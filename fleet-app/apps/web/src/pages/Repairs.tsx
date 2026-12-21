@@ -6,7 +6,7 @@ import { useAuth } from '../lib/auth';
 import { ago, date, dateTime, duration, fromCents, label, miles, money, toCents } from '../lib/format';
 import { useApi, useDebounced } from '../lib/hooks';
 import { Link, navigate, useSearchParam } from '../lib/router';
-import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Segmented, Select, StatusBadge, Table, Textarea, useToast } from '../components/ui';
+import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Segmented, Select, StatusBadge, Table, Textarea, cx, useToast } from '../components/ui';
 import { FileThumbs, History, SignaturePad, UnitSelect, UserSelect } from '../components/widgets';
 import { uploadFile } from '../lib/upload';
 
@@ -272,7 +272,7 @@ export function WorkOrderDetail({ id }: { id: string }) {
                 </div>
               </Card>
               <WarrantyCard w={w} canEdit={can('workorders.edit')} costs={costs} onSaved={() => { reload(); toast('Warranty saved'); }} />
-              {costs && <Card title="Cost"><KV items={[['Parts', money(w.parts_cost_cents)], ['Labor', `${w.labor_hours} h × ${money(w.labor_rate_cents)}`], ['Total', <b>{money(w.total_cost_cents)}</b>], ['Outside invoice', w.invoice ? <Link className="text-blue-700" to={`/invoices/${w.invoice.id}`}>{w.invoice.vendor_name} #{w.invoice.invoice_number} ({money(w.invoice.total_cents)})</Link> : '—'], ['Warranty', w.warranty ? 'Yes' : 'No']]} /></Card>}
+              {costs && <TotalsCard w={w} canEdit={can('workorders.edit')} onSaved={() => { reload(); toast('Totals saved'); }} extra={<KV items={[['Outside invoice', w.invoice ? <Link className="text-blue-700" to={`/invoices/${w.invoice.id}`}>{w.invoice.vendor_name} #{w.invoice.invoice_number} ({money(w.invoice.total_cents)})</Link> : '—'], ['Warranty', w.warranty ? 'Yes' : 'No']]} />} />}
             </div>
           </div>
           <PartWarrantyModal part={partEdit} woId={id} onClose={() => setPartEdit(null)} onSaved={() => { setPartEdit(null); reload(); toast('Part updated'); }} />
@@ -281,6 +281,74 @@ export function WorkOrderDetail({ id }: { id: string }) {
         </>
       );
     }}</Loadable>
+  );
+}
+
+// ── Totals: parts + labor, then taxes / fees / discounts (% or $), and a total you can type in by hand ──
+function TotalsCard({ w, canEdit, onSaved, extra }: { w: any; canEdit: boolean; onSaved: () => void; extra?: React.ReactNode }) {
+  const toastErr = (e: any) => setErr(e);
+  const [err, setErr] = useState<any>(null);
+  const [f, setF] = useState<any>({});
+  const [over, setOver] = useState<{ amount: string; reason: string } | null>(null);
+  useEffect(() => setF({ tax_mode: w.tax_mode || 'pct', tax_value: String(Number(w.tax_value || 0)), fee_mode: w.fee_mode || 'amt', fee_value: String(Number(w.fee_value || 0)), discount_mode: w.discount_mode || 'amt', discount_value: String(Number(w.discount_value || 0)) }),
+    [w.id, w.tax_mode, w.tax_value, w.fee_mode, w.fee_value, w.discount_mode, w.discount_value]);
+  const save = async (body: any) => { setErr(null); try { await patch(`/api/work-orders/${w.id}/totals`, body); onSaved(); } catch (e) { toastErr(e); } };
+  const row = (k: 'tax' | 'fee' | 'discount', name: string) => {
+    const mode = f[`${k}_mode`]; const value = f[`${k}_value`] ?? '';
+    const cents = w[`${k}_cents`] || 0;
+    return (
+      <div className="grid grid-cols-[90px_1fr_110px] items-center gap-2 border-t border-slate-100 py-2">
+        <span className="text-sm font-semibold text-slate-700">{name}</span>
+        {canEdit ? (
+          <div className="flex items-center gap-1">
+            <div className="flex overflow-hidden rounded-lg border border-slate-300 text-xs font-bold">
+              {(['pct', 'amt'] as const).map((m) => <button key={m} type="button" onClick={() => { setF({ ...f, [`${k}_mode`]: m }); save({ [`${k}_mode`]: m, [`${k}_value`]: Number(value) || 0 }); }}
+                className={cx('px-2 py-1.5', mode === m ? 'bg-blue-600 text-white' : 'bg-white text-slate-600')}>{m === 'pct' ? '%' : '$'}</button>)}
+            </div>
+            <Input inputMode="decimal" className="w-24" value={value} onChange={(e) => setF({ ...f, [`${k}_value`]: e.target.value.replace(/[^\d.]/g, '') })}
+              onBlur={() => Number(value || 0) !== Number(w[`${k}_value`] || 0) && save({ [`${k}_value`]: Number(value) || 0 })} />
+          </div>
+        ) : <span className="text-sm text-slate-500">{mode === 'pct' ? `${Number(w[`${k}_value`] || 0)}%` : ''}</span>}
+        <span className={cx('text-right font-semibold', k === 'discount' && cents ? 'text-emerald-700' : 'text-slate-900')}>{k === 'discount' && cents ? '−' : ''}{money(cents)}</span>
+      </div>
+    );
+  };
+  const overridden = w.total_override_cents != null;
+  return (
+    <Card title="Cost & total">
+      <div className="text-sm">
+        <div className="grid grid-cols-[1fr_auto] gap-y-1.5 pb-2">
+          <span className="text-slate-600">Parts</span><span className="text-right font-semibold">{money(w.parts_cost_cents)}</span>
+          <span className="text-slate-600">Labor <span className="text-xs text-slate-400">({w.labor_hours} h × {money(w.labor_rate_cents)})</span></span><span className="text-right font-semibold">{money(Math.round((w.labor_hours || 0) * (w.labor_rate_cents || 0)))}</span>
+          <span className="font-semibold text-slate-800">Subtotal</span><span className="text-right font-bold">{money(w.subtotal_cents)}</span>
+        </div>
+        {row('tax', 'Taxes')}
+        {row('fee', 'Fees')}
+        {row('discount', 'Discounts')}
+        <div className="mt-1 flex items-center justify-between border-t-2 border-slate-200 pt-3">
+          <span className="text-base font-bold text-slate-900">Total</span>
+          <span className="text-right">
+            <span className="text-xl font-bold text-slate-900">{money(w.total_cost_cents)}</span>
+            {overridden && <div className="text-xs text-amber-700">changed by hand · calculated {money(w.calculated_total_cents)}</div>}
+          </span>
+        </div>
+        {overridden && w.total_override_reason && <p className="mt-1 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">Reason: {w.total_override_reason}</p>}
+        {canEdit && (over ? (
+          <div className="mt-3 space-y-2 rounded-lg border border-blue-200 bg-blue-50 p-3">
+            <Field label="New total ($)"><Input inputMode="decimal" autoFocus value={over.amount} onChange={(e) => setOver({ ...over, amount: e.target.value.replace(/[^\d.]/g, '') })} placeholder={fromCents(w.calculated_total_cents)} /></Field>
+            <Field label="Why? (required)"><Input value={over.reason} onChange={(e) => setOver({ ...over, reason: e.target.value })} placeholder="e.g. Shop gave final price on the phone" /></Field>
+            <div className="flex gap-2"><Button size="sm" disabled={!over.amount || over.reason.trim().length < 3} onClick={async () => { await save({ total_override_cents: toCents(over.amount), total_override_reason: over.reason.trim() }); setOver(null); }}>Save total</Button><Button size="sm" variant="secondary" onClick={() => setOver(null)}>Cancel</Button></div>
+          </div>
+        ) : (
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button size="sm" variant="secondary" icon={<LuPencil />} onClick={() => setOver({ amount: fromCents(w.total_cost_cents), reason: '' })}>Change total</Button>
+            {overridden && <Button size="sm" variant="ghost" onClick={() => save({ total_override_cents: null })}>Use calculated total</Button>}
+          </div>
+        ))}
+        <ErrorBox error={err} />
+        {extra && <div className="mt-3 border-t border-slate-100 pt-3">{extra}</div>}
+      </div>
+    </Card>
   );
 }
 
