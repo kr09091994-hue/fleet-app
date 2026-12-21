@@ -57,7 +57,7 @@ export const LABELS: Record<string, string> = {
   checkout: 'Check-out', checkin: 'Check-in', yard: 'Yard check', inspection: 'Inspection', samsara_dvir: 'Samsara DVIR', fault_code: 'Fault code', manual: 'Manual', alert: 'Alert', defect: 'Defect', pm: 'PM',
   safety: 'Safety', fault: 'Engine fault', geofence: 'Geofence', hos: 'HOS', dvir: 'DVIR', fuel: 'Fuel', device: 'Device',
   valid: 'Valid', expiring: 'Expiring', expired: 'Expired', no_expiry: 'No expiry',
-  driver: 'Driver', fleet_assistant: 'Fleet assistant', dispatcher: 'Dispatcher', mechanic: 'Mechanic', manager: 'Manager', admin: 'Admin', present: 'Present', missing: 'Missing', unexpected: 'Not on list',
+  owner: 'Owner', driver: 'Driver', fleet_assistant: 'Fleet assistant', dispatcher: 'Dispatcher', mechanic: 'Mechanic', manager: 'Manager', admin: 'Admin', present: 'Present', missing: 'Missing', unexpected: 'Not on list',
   good: 'Good', damage: 'Damage', needs_attention: 'Needs attention', coaching: 'Coaching', work_order: 'Work order', none: 'No action',
 };
 export const label = (v: string | null | undefined) => (v ? LABELS[v] ?? v.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()) : '—');
