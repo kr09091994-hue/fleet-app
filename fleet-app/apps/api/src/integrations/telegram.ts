@@ -7,6 +7,7 @@ import { config } from '../lib/config.js';
 import { Db, one, pool, q, tx } from '../lib/db.js';
 import { markPmDone } from '../services/pm.js';
 import { recordOdometer } from '../services/equipment.js';
+import { readStored } from '../lib/storage.js';
 
 export const telegramEnabled = () => !!config.telegram.botToken;
 
@@ -232,4 +233,83 @@ export async function dailyOilSummary() {
   if (!telegramEnabled()) return;
   const rows = await oilStatus();
   if (rows.some((r) => r.miles_left !== null && r.miles_left <= r.due_soon_miles)) await broadcast(summaryMessage(rows));
+}
+
+// ── Check-in / check-out photos to the group ──
+async function callForm(method: string, form: FormData) {
+  const r = await fetch(`https://api.telegram.org/bot${config.telegram.botToken}/${method}`, { method: 'POST', body: form });
+  const j: any = await r.json().catch(() => ({}));
+  if (!j.ok) throw new Error(`Telegram ${method}: ${j.description || r.status}`);
+  return j.result;
+}
+const FUEL_TXT = (p: number | null) => (p == null ? '—' : p >= 88 ? 'Full' : p >= 63 ? '¾' : p >= 38 ? '½' : p >= 18 ? '¼' : 'Low');
+
+/**
+ * Send a check-in / check-out to every linked Telegram chat: a summary message, then every photo
+ * (labelled Front, Engine, Tire…) and every damage photo. Runs once per event unless `force`.
+ */
+export async function sendCheckToTelegram(eventId: string, force = false) {
+  if (!telegramEnabled()) return 0;
+  const ev = await one(`SELECT c.*, e.unit_number, d.name AS driver_name, t.unit_number AS trailer_unit, u.name AS recorded_by
+    FROM check_events c JOIN equipment e ON e.id = c.equipment_id JOIN drivers d ON d.id = c.driver_id
+    LEFT JOIN equipment t ON t.id = c.trailer_id LEFT JOIN users u ON u.id = c.created_by WHERE c.id = $1`, [eventId]);
+  if (!ev || (ev.telegram_sent_at && !force)) return 0;
+  const chats = await q(`SELECT chat_id FROM telegram_chats WHERE active`);
+  if (!chats.length) return 0;
+  await q(`UPDATE check_events SET telegram_sent_at = now() WHERE id = $1`, [eventId]);
+  const photos = await q(`SELECT id, storage_key, mime_type, COALESCE(caption, 'Photo') AS caption FROM files
+    WHERE linked_type = 'check_event' AND linked_id = $1 AND deleted_at IS NULL AND status = 'uploaded' ORDER BY uploaded_at`, [eventId]);
+  const damage = await q(`SELECT d.id, d.description, d.severity FROM defects d WHERE d.source_id = $1 ORDER BY d.created_at`, [eventId]);
+  const dmgPhotos = damage.length ? await q(`SELECT f.id, f.storage_key, f.mime_type, f.linked_id FROM files f
+    WHERE f.linked_type = 'defect' AND f.linked_id = ANY($1::uuid[]) AND f.deleted_at IS NULL AND f.status = 'uploaded' ORDER BY f.uploaded_at`, [damage.map((x: any) => x.id)]) : [];
+  const out = ev.type === 'out';
+  const when = new Date(ev.occurred_at).toLocaleString('en-US', { timeZone: config.timezone, month: '2-digit', day: '2-digit', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const sev = (s: string) => (s === 'critical' ? '🔴 UNSAFE' : s === 'major' ? '🟠 Major' : '🟡 Minor');
+  const lines = [
+    `${out ? '🟦 <b>CHECK-OUT</b>' : '🟩 <b>CHECK-IN</b>'} · Unit <b>${esc(ev.unit_number)}</b>`,
+    `👤 Driver: ${esc(ev.driver_name)}`,
+    `🚛 Trailer: ${ev.trailer_unit ? esc(ev.trailer_unit) : 'Bobtail'}`,
+    `🛣 Odometer: ${ev.odometer ? `${mi(ev.odometer)} mi` : '—'}`,
+    `⛽ Fuel: ${FUEL_TXT(ev.fuel_pct)}`,
+    `🕒 ${when}`,
+    ...(ev.recorded_by && ev.recorded_by !== ev.driver_name ? [`✍️ Recorded by ${esc(ev.recorded_by)}`] : []),
+    damage.length ? `\n⚠️ <b>DAMAGE / PROBLEMS (${damage.length})</b>\n${damage.map((x: any) => `${sev(x.severity)} — ${esc(x.description)}`).join('\n')}` : '\n✅ No damage reported',
+    ...(ev.notes ? [`📝 ${esc(ev.notes)}`] : []),
+    `📷 ${photos.length} truck photo${photos.length === 1 ? '' : 's'}${dmgPhotos.length ? ` + ${dmgPhotos.length} damage photo${dmgPhotos.length === 1 ? '' : 's'}` : ''}`,
+  ];
+  const items = [
+    ...photos.map((p: any) => ({ ...p, cap: `Unit ${ev.unit_number} · ${p.caption}` })),
+    ...dmgPhotos.map((p: any) => ({ ...p, cap: `⚠️ Unit ${ev.unit_number} · DAMAGE: ${damage.find((x: any) => x.id === p.linked_id)?.description || ''}`.slice(0, 1000) })),
+  ];
+  // Load each photo once; Telegram albums take up to 10 photos.
+  const blobs: { cap: string; blob: Blob; name: string; photo: boolean }[] = [];
+  for (const p of items) {
+    try {
+      const buf = await readStored(p.storage_key);
+      const photo = ['image/jpeg', 'image/png', 'image/webp'].includes(p.mime_type) && buf.length < 10_000_000;
+      blobs.push({ cap: p.cap, blob: new Blob([buf], { type: p.mime_type }), name: `${p.id}.${p.mime_type.split('/')[1] || 'jpg'}`, photo });
+    } catch (e) { console.error('[telegram] photo', p.id, (e as Error).message); }
+  }
+  let sent = 0;
+  for (const c of chats) {
+    try {
+      await sendTo(c.chat_id, lines.join('\n'));
+      const pics = blobs.filter((b) => b.photo);
+      for (let i = 0; i < pics.length; i += 10) {
+        const group = pics.slice(i, i + 10);
+        const form = new FormData();
+        form.append('chat_id', String(c.chat_id));
+        if (group.length === 1) { form.append('photo', group[0].blob, group[0].name); form.append('caption', group[0].cap); await callForm('sendPhoto', form); continue; }
+        form.append('media', JSON.stringify(group.map((g, k) => ({ type: 'photo', media: `attach://p${k}`, caption: g.cap }))));
+        group.forEach((g, k) => form.append(`p${k}`, g.blob, g.name));
+        await callForm('sendMediaGroup', form);
+      }
+      for (const d of blobs.filter((b) => !b.photo)) {
+        const form = new FormData(); form.append('chat_id', String(c.chat_id)); form.append('document', d.blob, d.name); form.append('caption', d.cap);
+        await callForm('sendDocument', form);
+      }
+      sent++;
+    } catch (e) { console.error('[telegram] check', (e as Error).message); }
+  }
+  return sent;
 }
