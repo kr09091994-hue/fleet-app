@@ -51,6 +51,8 @@ export const config = {
 
   telegram: {
     botToken: env.TELEGRAM_BOT_TOKEN || '',
+    // Separate bot for check-in / check-out photos (Railway variable TELEGRAM_CHECKIN_BOT_TOKEN, or Check_in_check_out).
+    checkinToken: env.TELEGRAM_CHECKIN_BOT_TOKEN || env.Check_in_check_out || env.CHECK_IN_CHECK_OUT || '',
   },
 
   email: {
