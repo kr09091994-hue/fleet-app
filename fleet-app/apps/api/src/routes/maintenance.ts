@@ -39,6 +39,52 @@ export function registerMaintenance(r: Router) {
       ORDER BY CASE ps.status WHEN 'overdue' THEN 0 WHEN 'due_soon' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END, e.unit_number, s.name`);
   });
 
+  /** Mileage of a unit on a given day (last reading that day, else the closest one) — fills the oil change form. */
+  r.get('/api/equipment/:id/odometer-at', perm('pm.view'), async (ctx) => {
+    const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).parse(ctx.query.date);
+    const tz = (await import('../lib/config.js')).config.timezone;
+    const row = await one(`SELECT reading, source, recorded_at FROM odometer_readings WHERE equipment_id = $1
+        ORDER BY CASE WHEN (recorded_at AT TIME ZONE $3)::date <= $2::date THEN 0 ELSE 1 END,
+                 abs(extract(epoch FROM (recorded_at - (($2::date + 1)::timestamp AT TIME ZONE $3)))) LIMIT 1`, [ctx.params.id, day, tz]);
+    return row ?? { reading: null };
+  });
+
+  /** Record (or correct) an oil change: date, mileage, where it was done. Updates the PM and tells the Telegram group. */
+  r.post('/api/equipment/:id/oil-change', perm('pm.inspect'), async (ctx) => {
+    const b = z.object({
+      done_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick the date'),
+      odometer: z.number().int().min(0).max(5_000_000).nullable().optional(),
+      where: z.enum(['shop', 'road_service', 'yard', 'other']).optional(),
+      location: zOptStr, notes: zOptStr, edit: z.boolean().optional(),
+    }).parse(ctx.body);
+    const tz = (await import('../lib/config.js')).config.timezone;
+    if (b.done_on > new Date().toLocaleDateString('en-CA', { timeZone: tz })) throw badRequest('The date can\'t be in the future.');
+    const res = await tx(async (db) => {
+      const ps = await one(`SELECT ps.*, s.name FROM equipment_pm_status ps JOIN pm_schedules s ON s.id = ps.pm_schedule_id AND s.active AND s.deleted_at IS NULL
+        WHERE ps.equipment_id = $1 AND s.name ILIKE 'oil%' ORDER BY s.notify_telegram DESC LIMIT 1`, [ctx.params.id], db);
+      if (!ps) throw badRequest('This unit has no oil change schedule.');
+      let odo = b.odometer ?? null;
+      if (odo === null) {
+        const r0 = await one(`SELECT reading FROM odometer_readings WHERE equipment_id = $1 AND (recorded_at AT TIME ZONE $3)::date <= $2::date ORDER BY recorded_at DESC LIMIT 1`, [ctx.params.id, b.done_on, tz], db);
+        odo = r0?.reading ?? null;
+      }
+      if (odo === null) throw badRequest('Enter the mileage — no mileage reading found for that date.');
+      const whereTxt = { shop: 'Shop', road_service: 'Road service', yard: 'Our yard', other: 'Other' }[b.where || 'other'];
+      const note = [b.where ? whereTxt : null, b.location, b.notes].filter(Boolean).join(' · ') || null;
+      await markPmDone(db, ctx.params.id, ps.pm_schedule_id, new Date(b.done_on + 'T12:00:00Z'), odo, null, null);
+      await db.query(`UPDATE equipment_pm_status SET last_done_note = $3 WHERE equipment_id = $1 AND pm_schedule_id = $2`, [ctx.params.id, ps.pm_schedule_id, note]);
+      const after = await one(`SELECT * FROM equipment_pm_status WHERE equipment_id = $1 AND pm_schedule_id = $2`, [ctx.params.id, ps.pm_schedule_id], db);
+      await audit(db, ctx, 'equipment_pm_status', after.id, 'update', ps, after, b.edit ? 'Oil change corrected' : 'Oil change recorded');
+      return { after, odo, note };
+    });
+    let telegram = 0;
+    try {
+      const { notifyOilChangeDone } = await import('../integrations/telegram.js');
+      telegram = await notifyOilChangeDone(ctx.params.id, { done_on: b.done_on, odometer: res.odo, note: res.note, edit: !!b.edit, by: ctx.user?.name ?? null });
+    } catch (e) { console.error('[oil change telegram]', (e as Error).message); }
+    return { ...res.after, telegram };
+  });
+
   /** Record when a PM was last done (for units coming from paper/spreadsheet records). */
   r.post('/api/pm/baseline', perm('pm.inspect'), async (ctx) => {
     const b = z.object({ equipment_id: z.string().uuid(), pm_schedule_id: z.string().uuid(), done_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), odometer: zOptInt, engine_hours: zOptNum, note: zOptStr }).parse(ctx.body);
