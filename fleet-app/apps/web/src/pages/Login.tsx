@@ -30,8 +30,8 @@ export function Login() {
     <div className="flex min-h-screen items-center justify-center bg-[#0f1f3a] px-4 py-10">
       <div className="w-full max-w-sm">
         <div className="mb-6 flex flex-col items-center text-center text-white">
-          <img src="/icon.svg" alt="" className="mb-3 h-16 w-16" />
-          <h1 className="text-2xl font-bold">Atlantic Union Fleet</h1>
+          <img src="/logo-light.png" alt="Atlantic Union Inc" className="mb-3 h-auto w-72 max-w-full" />
+          <h1 className="text-xl font-bold">Fleet App</h1>
           <p className="text-sm text-blue-200">Sign in to continue</p>
         </div>
         <form onSubmit={submit} className="space-y-4 rounded-2xl bg-white p-6 shadow-xl">
@@ -112,7 +112,8 @@ export function Join() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4">
       <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-6 shadow">
-        <h1 className="text-xl font-bold text-slate-900">Atlantic Union Fleet App</h1>
+        <img src="/logo.png" alt="Atlantic Union Inc" className="mx-auto h-auto w-60" />
+        <h1 className="text-center text-xl font-bold text-slate-900">Fleet App</h1>
         {bad ? <><ErrorBox error={bad} /><a href="/" className="block text-center text-sm font-semibold text-blue-700">Go to sign in</a></>
           : !info ? <p className="text-sm text-slate-500">Checking your invitation…</p> : <>
             <p className="text-sm text-slate-600">Welcome, <b>{info.name}</b>. Choose a password for <b>{info.email}</b>. You'll use this email and password to sign in.</p>
