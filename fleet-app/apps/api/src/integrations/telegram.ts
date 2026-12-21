@@ -310,7 +310,7 @@ export async function sendCheckToTelegram(eventId: string, force = false) {
   if (!own && !telegramEnabled()) return 0;
   const token = own ? config.telegram.checkinToken : config.telegram.botToken;
   const text = own ? sendCheckinText : sendTo;
-  const ev = await one(`SELECT c.*, e.unit_number, d.name AS driver_name, t.unit_number AS trailer_unit, u.name AS recorded_by
+  const ev = await one(`SELECT c.*, e.unit_number, e.make, e.model, e.company, e.last_location, d.name AS driver_name, d.phone AS driver_phone, t.unit_number AS trailer_unit, u.name AS recorded_by
     FROM check_events c JOIN equipment e ON e.id = c.equipment_id JOIN drivers d ON d.id = c.driver_id
     LEFT JOIN equipment t ON t.id = c.trailer_id LEFT JOIN users u ON u.id = c.created_by WHERE c.id = $1`, [eventId]);
   if (!ev || (ev.telegram_sent_at && !force)) return 0;
@@ -323,23 +323,34 @@ export async function sendCheckToTelegram(eventId: string, force = false) {
   const dmgPhotos = damage.length ? await q(`SELECT f.id, f.storage_key, f.mime_type, f.linked_id FROM files f
     WHERE f.linked_type = 'defect' AND f.linked_id = ANY($1::uuid[]) AND f.deleted_at IS NULL AND f.status = 'uploaded' ORDER BY f.uploaded_at`, [damage.map((x: any) => x.id)]) : [];
   const out = ev.type === 'out';
-  const when = new Date(ev.occurred_at).toLocaleString('en-US', { timeZone: config.timezone, month: '2-digit', day: '2-digit', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const at = new Date(ev.occurred_at);
+  const day = at.toLocaleDateString('en-US', { timeZone: config.timezone, weekday: 'short', month: '2-digit', day: '2-digit', year: 'numeric' });
+  const time = at.toLocaleTimeString('en-US', { timeZone: config.timezone, hour: 'numeric', minute: '2-digit' });
+  const shortWhen = at.toLocaleString('en-US', { timeZone: config.timezone, month: '2-digit', day: '2-digit', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const what = out ? 'CHECK-OUT' : 'CHECK-IN';
   const sev = (s: string) => (s === 'critical' ? '🔴 UNSAFE' : s === 'major' ? '🟠 Major' : '🟡 Minor');
+  const where = ev.lat && ev.lng ? `<a href="https://maps.google.com/?q=${ev.lat},${ev.lng}">${esc(ev.last_location || 'Open map')}</a>` : ev.last_location ? esc(ev.last_location) : '—';
   const lines = [
-    `${out ? '🟦 <b>CHECK-OUT</b>' : '🟩 <b>CHECK-IN</b>'} · Unit <b>${esc(ev.unit_number)}</b>`,
-    `👤 Driver: ${esc(ev.driver_name)}`,
-    `🚛 Trailer: ${ev.trailer_unit ? esc(ev.trailer_unit) : 'Bobtail'}`,
-    `🛣 Odometer: ${ev.odometer ? `${mi(ev.odometer)} mi` : '—'}`,
-    `⛽ Fuel: ${FUEL_TXT(ev.fuel_pct)}`,
-    `🕒 ${when}`,
-    ...(ev.recorded_by && ev.recorded_by !== ev.driver_name ? [`✍️ Recorded by ${esc(ev.recorded_by)}`] : []),
+    `${out ? '🟦' : '🟩'} <b>${what} — UNIT ${esc(ev.unit_number)}</b>`,
+    out ? '<i>Truck is leaving the yard with the driver</i>' : '<i>Truck is back in the yard</i>',
+    '',
+    `📅 <b>Date:</b> ${day}`,
+    `🕒 <b>Time:</b> ${time}`,
+    `🚚 <b>Unit:</b> ${esc(ev.unit_number)}${ev.make || ev.model ? ` (${esc([ev.make, ev.model].filter(Boolean).join(' '))})` : ''}`,
+    ...(ev.company ? [`🏢 <b>Company:</b> ${esc(ev.company)}`] : []),
+    `👤 <b>Driver:</b> ${esc(ev.driver_name)}${ev.driver_phone ? ` · ${esc(ev.driver_phone)}` : ''}`,
+    `🚛 <b>Trailer:</b> ${ev.trailer_unit ? esc(ev.trailer_unit) : 'Bobtail (no trailer)'}`,
+    `🛣 <b>Odometer:</b> ${ev.odometer ? `${mi(ev.odometer)} mi` : '—'}`,
+    `⛽ <b>Fuel:</b> ${FUEL_TXT(ev.fuel_pct)}`,
+    `📍 <b>Location:</b> ${where}`,
+    ...(ev.recorded_by && ev.recorded_by !== ev.driver_name ? [`✍️ <b>Recorded by:</b> ${esc(ev.recorded_by)}`] : []),
     damage.length ? `\n⚠️ <b>DAMAGE / PROBLEMS (${damage.length})</b>\n${damage.map((x: any) => `${sev(x.severity)} — ${esc(x.description)}`).join('\n')}` : '\n✅ No damage reported',
     ...(ev.notes ? [`📝 ${esc(ev.notes)}`] : []),
     `📷 ${photos.length} truck photo${photos.length === 1 ? '' : 's'}${dmgPhotos.length ? ` + ${dmgPhotos.length} damage photo${dmgPhotos.length === 1 ? '' : 's'}` : ''}`,
   ];
   const items = [
-    ...photos.map((p: any) => ({ ...p, cap: `Unit ${ev.unit_number} · ${p.caption}` })),
-    ...dmgPhotos.map((p: any) => ({ ...p, cap: `⚠️ Unit ${ev.unit_number} · DAMAGE: ${damage.find((x: any) => x.id === p.linked_id)?.description || ''}`.slice(0, 1000) })),
+    ...photos.map((p: any) => ({ ...p, cap: `${what} · Unit ${ev.unit_number} · ${shortWhen} · ${p.caption}` })),
+    ...dmgPhotos.map((p: any) => ({ ...p, cap: `⚠️ ${what} · Unit ${ev.unit_number} · ${shortWhen} · DAMAGE: ${damage.find((x: any) => x.id === p.linked_id)?.description || ''}`.slice(0, 1000) })),
   ];
   // Load each photo once; Telegram albums take up to 10 photos.
   const blobs: { cap: string; blob: Blob; name: string; photo: boolean }[] = [];
