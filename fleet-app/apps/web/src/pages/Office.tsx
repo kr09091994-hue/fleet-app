@@ -226,6 +226,22 @@ export function Alerts() {
   );
 }
 
+/** Dashcam video of a safety event, played right here (road camera, plus driver camera when there is one). */
+function AlertVideo({ id }: { id: string }) {
+  const { data, loading } = useApi<{ forward: string | null; inward: string | null }>(`/api/alerts/${id}/video`);
+  const [cam, setCam] = useState<'forward' | 'inward'>('forward');
+  if (loading && !data) return <div className="flex aspect-video items-center justify-center rounded-lg bg-slate-900 text-sm text-slate-300">Loading video…</div>;
+  if (!data?.forward && !data?.inward) return <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-500"><LuVideo className="mr-1 inline" /> No video for this event (Samsara only records video for some event types).</p>;
+  const src = (cam === 'inward' ? data.inward : data.forward) || data.forward || data.inward!;
+  return (
+    <div className="space-y-2">
+      {data.forward && data.inward && <Chips value={cam} onChange={(v) => setCam(v as any)} options={[{ value: 'forward', label: '🛣 Road camera' }, { value: 'inward', label: '👤 Driver camera' }]} />}
+      <video key={src} src={src} controls playsInline autoPlay muted className="aspect-video w-full rounded-lg bg-black" />
+      <a href={src} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm font-semibold text-blue-700"><LuVideo /> Open video in a new tab / download</a>
+    </div>
+  );
+}
+
 export function AlertModal({ alert: a, onClose, onDone }: { alert: any; onClose: () => void; onDone: () => void }) {
   const { can } = useAuth();
   const toast = useToast();
@@ -247,7 +263,7 @@ export function AlertModal({ alert: a, onClose, onDone }: { alert: any; onClose:
         <KV items={[['When', dateTime(a.occurred_at)], ['Unit', a.unit_number ? <Link className="text-blue-700" to={`/equipment/${a.equipment_id}`}>{a.unit_number}</Link> : '—'], ['Driver', a.driver_id ? <Link className="text-blue-700" to={`/drivers/${a.driver_id}`}>{a.driver_name}</Link> : '—'],
           ['Location', map ? <a className="inline-flex items-center gap-1 text-blue-700" href={map} target="_blank" rel="noreferrer">{a.address || 'Map'} <LuExternalLink /></a> : a.address || '—']]} />
         {a.description && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">{a.description}</p>}
-        {a.video_url && <a href={a.video_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 text-sm font-semibold text-blue-700"><LuVideo /> Watch video</a>}
+        {(a.video_url || a.category === 'safety') && <AlertVideo id={a.id} />}
         {a.status !== 'new' ? (
           <p className="text-sm text-slate-600">Reviewed by <b>{a.reviewed_by_name}</b> {ago(a.reviewed_at)} — {label(a.action)}{a.action_note && `: ${a.action_note}`}{a.work_order_id && <> · <Link className="text-blue-700" to={`/work-orders/${a.work_order_id}`}>work order</Link></>}{a.defect_id && <> · <Link className="text-blue-700" to={`/defects/${a.defect_id}`}>defect</Link></>}</p>
         ) : (
