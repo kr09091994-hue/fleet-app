@@ -8,8 +8,8 @@ import { useSearchParam } from '../lib/router';
 import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, KV, Loadable, Modal, PageHeader, Segmented, Select, Spinner, StatusBadge, Table, Tabs, Textarea, useToast } from '../components/ui';
 import { VendorModal } from './Office';
 
-const ROLES = ['driver', 'yard', 'fleet_assistant', 'dispatcher', 'mechanic', 'manager', 'admin'];
-const ROLE_HELP: Record<string, string> = { driver: 'Check in/out, report problems', yard: 'Yard checks, check-in/out for drivers', fleet_assistant: 'All fleet work: trucks, trailers, drivers, oil changes & PM, shop tracking, defects, work orders, invoices, documents', dispatcher: 'Board, alerts, check-ins', mechanic: 'Defects, work orders, PM, invoices', manager: 'Everything + approvals, reports', admin: 'Users, settings, integrations' };
+const ROLES = ['owner', 'driver', 'yard', 'fleet_assistant', 'dispatcher', 'mechanic', 'manager', 'admin'];
+const ROLE_HELP: Record<string, string> = { owner: 'Business owner: sees and can do everything — all companies, reports, costs, users, settings', driver: 'Check in/out, report problems', yard: 'Yard checks, check-in/out for drivers', fleet_assistant: 'All fleet work: trucks, trailers, drivers, oil changes & PM, shop tracking, defects, work orders, invoices, documents', dispatcher: 'Board, alerts, check-ins', mechanic: 'Defects, work orders, PM, invoices', manager: 'Everything + approvals, reports', admin: 'Users, settings, integrations' };
 
 export function Settings() {
   const { can } = useAuth();
@@ -54,7 +54,7 @@ function Users() {
       <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
         <Table rows={data!} onRow={setEdit} cols={[
           { key: 'name', header: 'Name', mobile: 'title', render: (r: any) => <span className="font-semibold">{r.name}</span> }, { key: 'login', header: 'Login', render: (r: any) => r.email || r.phone || '—' },
-          { key: 'roles', header: 'Roles', render: (r: any) => <div className="flex flex-wrap gap-1">{r.roles.map((x: string) => <Badge key={x} tone={x === 'admin' ? 'purple' : x === 'manager' ? 'blue' : 'gray'}>{label(x)}</Badge>)}</div> },
+          { key: 'roles', header: 'Roles', render: (r: any) => <div className="flex flex-wrap gap-1">{r.roles.map((x: string) => <Badge key={x} tone={x === 'owner' ? 'green' : x === 'admin' ? 'purple' : x === 'manager' ? 'blue' : 'gray'}>{label(x)}</Badge>)}</div> },
           { key: 'status', header: 'Status', render: (r: any) => <>{<StatusBadge value={r.status} />}{r.locked_until && new Date(r.locked_until) > new Date() && <Badge tone="red" className="ml-1">Locked</Badge>}</> },
           { key: 'last_login_at', header: 'Last login', render: (r: any) => (r.last_login_at ? ago(r.last_login_at) : r.invite_pending_since ? <Badge tone="blue">Invited {ago(r.invite_pending_since)}</Badge> : r.must_change_password ? <Badge tone="yellow">Waiting for first sign-in</Badge> : r.email && !r.has_password ? <Badge tone="yellow">Invitation expired</Badge> : 'Never') }]} />
       )}</Loadable>
@@ -154,7 +154,7 @@ function UserModal({ user, onClose, onSaved, onTemp }: { user: any; onClose: () 
       <div className="space-y-3">
         <Field label="Full name" required error={err?.fields?.name}><Input value={f.name || ''} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
         <Field label="Roles" required>
-          <div className="grid grid-cols-2 gap-2">{ROLES.filter((r) => (can('users.manage') || !['admin', 'manager'].includes(r)) && (r !== 'driver' || driverLogin || f.roles?.includes('driver'))).map((r) => (
+          <div className="grid grid-cols-2 gap-2">{ROLES.filter((r) => (can('users.manage') || !['admin', 'manager', 'owner'].includes(r)) && (r !== 'driver' || driverLogin || f.roles?.includes('driver'))).map((r) => (
             <label key={r} className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm"><input type="checkbox" className="mt-0.5 h-4 w-4 accent-blue-600" checked={f.roles?.includes(r)} onChange={() => toggle(r)} /><span><b>{label(r)}</b><br /><span className="text-xs text-slate-500">{ROLE_HELP[r]}</span></span></label>
           ))}</div>
         </Field>
