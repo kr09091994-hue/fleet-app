@@ -6,12 +6,13 @@ import { Layout } from './components/Layout';
 import { Empty, LinkButton, Spinner } from './components/ui';
 import { FirstPassword, Join, Login } from './pages/Login';
 import { ShopPage } from './pages/Shop';
+import { AlertsByUnit } from './pages/AlertsByUnit';
 import { Dashboard, Notifications } from './pages/Dashboard';
 import { CheckInOut, ReportDefect } from './pages/CheckIn';
 import { Board, DriverDetail, Drivers, EquipmentDetail, EquipmentList } from './pages/Equipment';
 import { DefectDetail, DefectsList, WorkOrderDetail, WorkOrderNew, WorkOrdersList } from './pages/Repairs';
 import { InspectionForm, PmBoard, YardCheckNew, YardDetail, YardHistory } from './pages/Inspections';
-import { Alerts, Documents, InvoiceDetail, InvoiceForm, InvoicesList, Reports } from './pages/Office';
+import { Documents, InvoiceDetail, InvoiceForm, InvoicesList, Reports } from './pages/Office';
 import { Account, Settings } from './pages/Settings';
 import { MedicalCardsPage } from './pages/MedicalCards';
 import { YardMapPage } from './pages/YardMap';
@@ -43,7 +44,8 @@ const ROUTES: R[] = [
   ['/invoices/new', () => <InvoiceForm />, 'invoices.enter'],
   ['/invoices/:id/edit', (p) => <InvoiceForm key={p.id} id={p.id} />, 'invoices.enter'],
   ['/invoices/:id', (p) => <InvoiceDetail key={p.id} id={p.id} />, 'invoices.view'],
-  ['/alerts', () => <Alerts />, 'alerts.view'],
+  ['/alerts', () => <AlertsByUnit kind="driving" />, 'alerts.view'],
+  ['/faults', () => <AlertsByUnit kind="fault" />, 'alerts.view'],
   ['/documents', () => <Documents />, 'documents.view'],
   ['/reports', () => <Reports />],
   ['/settings', () => <Settings />],
