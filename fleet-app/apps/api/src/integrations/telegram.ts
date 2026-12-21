@@ -20,6 +20,54 @@ async function call(method: string, body: Record<string, unknown>) {
   return j.result;
 }
 
+// ── Check-in / check-out bot (its own token and its own linked chats; falls back to the main bot) ──
+export const checkinBotEnabled = () => !!config.telegram.checkinToken;
+async function callCheckin(method: string, body: Record<string, unknown>) {
+  const r = await fetch(`https://api.telegram.org/bot${config.telegram.checkinToken}/${method}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const j: any = await r.json().catch(() => ({}));
+  if (!j.ok) throw new Error(`Telegram (check-in bot) ${method}: ${j.description || r.status}`);
+  return j.result;
+}
+async function sendCheckinText(chatId: number | string, text: string) {
+  for (let i = 0; i < text.length; i += 3900) await callCheckin('sendMessage', { chat_id: chatId, text: text.slice(i, i + 3900), parse_mode: 'HTML', disable_web_page_preview: true });
+}
+let checkinBotName: string | null = null;
+export async function checkinBotUsername() {
+  if (!checkinBotEnabled()) return null;
+  if (!checkinBotName) checkinBotName = (await callCheckin('getMe', {}).catch(() => null))?.username ?? null;
+  return checkinBotName;
+}
+let checkinOffset = 0;
+/** The check-in bot only needs to understand "/start CODE" (link this chat) and /help. */
+export async function pollCheckinUpdates() {
+  if (!checkinBotEnabled()) return;
+  const off = Number((await one(`SELECT value FROM settings WHERE key = 'telegram_checkin_offset'`))?.value ?? 0) || checkinOffset;
+  const updates: any[] = await callCheckin('getUpdates', { offset: off, timeout: 0, allowed_updates: ['message'] });
+  for (const u of updates) {
+    checkinOffset = u.update_id + 1;
+    await q(`INSERT INTO settings (key, value) VALUES ('telegram_checkin_offset', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [JSON.stringify(checkinOffset)]);
+    const m = u.message;
+    if (!m?.text || !m.chat || (m.date && Date.now() / 1000 - m.date > 120)) continue;
+    const chatId: number = m.chat.id;
+    const [cmdRaw, ...args] = m.text.trim().split(/\s+/);
+    const cmd = cmdRaw.toLowerCase().replace(/@\w+$/, '');
+    const name = m.chat.title || [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ') || String(chatId);
+    const linked = await one(`SELECT 1 FROM telegram_checkin_chats WHERE chat_id = $1 AND active`, [chatId]);
+    try {
+      if (cmd === '/start') {
+        if (linked) { await sendCheckinText(chatId, '✅ This chat is already linked. Check-in and check-out photos come here.'); continue; }
+        const code = (await one(`SELECT value FROM settings WHERE key = 'telegram_link_code'`))?.value;
+        if (!code || args[0] !== code) { await sendCheckinText(chatId, '🔒 This bot is private to Atlantic Union.\nTo link this chat, send:\n<code>/start CODE</code>\nThe code is in the Fleet App under <b>Settings → Telegram</b>.'); continue; }
+        await q(`INSERT INTO telegram_checkin_chats (chat_id, name) VALUES ($1, $2) ON CONFLICT (chat_id) DO UPDATE SET active = true, name = EXCLUDED.name, linked_at = now()`, [chatId, name]);
+        await audit(pool, { user: null, ip: 'telegram' }, 'telegram_checkin_chats', null, 'create', null, { chat_id: chatId, name });
+        await sendCheckinText(chatId, '✅ Linked! Every truck check-out and check-in (photos, miles, fuel, damage) will be sent here automatically.');
+      } else if (cmd === '/help' && linked) await sendCheckinText(chatId, '📷 This bot sends every truck check-out and check-in from the Fleet App: photos, miles, fuel and damage.');
+    } catch (e) { console.error('[telegram checkin]', (e as Error).message); }
+  }
+}
+
 let botName: string | null = null;
 /** The bot's @username (asked from Telegram once). */
 export async function botUsername() {
@@ -244,8 +292,8 @@ export async function dailyOilSummary() {
 }
 
 // ── Check-in / check-out photos to the group ──
-async function callForm(method: string, form: FormData) {
-  const r = await fetch(`https://api.telegram.org/bot${config.telegram.botToken}/${method}`, { method: 'POST', body: form });
+async function callForm(method: string, form: FormData, token = config.telegram.botToken) {
+  const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', body: form });
   const j: any = await r.json().catch(() => ({}));
   if (!j.ok) throw new Error(`Telegram ${method}: ${j.description || r.status}`);
   return j.result;
@@ -257,12 +305,16 @@ const FUEL_TXT = (p: number | null) => (p == null ? '—' : p >= 88 ? 'Full' : p
  * (labelled Front, Engine, Tire…) and every damage photo. Runs once per event unless `force`.
  */
 export async function sendCheckToTelegram(eventId: string, force = false) {
-  if (!telegramEnabled()) return 0;
+  // Use the check-in bot when it is set up; otherwise the main (oil change) bot.
+  const own = checkinBotEnabled();
+  if (!own && !telegramEnabled()) return 0;
+  const token = own ? config.telegram.checkinToken : config.telegram.botToken;
+  const text = own ? sendCheckinText : sendTo;
   const ev = await one(`SELECT c.*, e.unit_number, d.name AS driver_name, t.unit_number AS trailer_unit, u.name AS recorded_by
     FROM check_events c JOIN equipment e ON e.id = c.equipment_id JOIN drivers d ON d.id = c.driver_id
     LEFT JOIN equipment t ON t.id = c.trailer_id LEFT JOIN users u ON u.id = c.created_by WHERE c.id = $1`, [eventId]);
   if (!ev || (ev.telegram_sent_at && !force)) return 0;
-  const chats = await q(`SELECT chat_id FROM telegram_chats WHERE active`);
+  const chats = await q(`SELECT chat_id FROM ${own ? 'telegram_checkin_chats' : 'telegram_chats'} WHERE active`);
   if (!chats.length) return 0;
   await q(`UPDATE check_events SET telegram_sent_at = now() WHERE id = $1`, [eventId]);
   const photos = await q(`SELECT id, storage_key, mime_type, COALESCE(caption, 'Photo') AS caption FROM files
@@ -301,20 +353,20 @@ export async function sendCheckToTelegram(eventId: string, force = false) {
   let sent = 0;
   for (const c of chats) {
     try {
-      await sendTo(c.chat_id, lines.join('\n'));
+      await text(c.chat_id, lines.join('\n'));
       const pics = blobs.filter((b) => b.photo);
       for (let i = 0; i < pics.length; i += 10) {
         const group = pics.slice(i, i + 10);
         const form = new FormData();
         form.append('chat_id', String(c.chat_id));
-        if (group.length === 1) { form.append('photo', group[0].blob, group[0].name); form.append('caption', group[0].cap); await callForm('sendPhoto', form); continue; }
+        if (group.length === 1) { form.append('photo', group[0].blob, group[0].name); form.append('caption', group[0].cap); await callForm('sendPhoto', form, token); continue; }
         form.append('media', JSON.stringify(group.map((g, k) => ({ type: 'photo', media: `attach://p${k}`, caption: g.cap }))));
         group.forEach((g, k) => form.append(`p${k}`, g.blob, g.name));
-        await callForm('sendMediaGroup', form);
+        await callForm('sendMediaGroup', form, token);
       }
       for (const d of blobs.filter((b) => !b.photo)) {
         const form = new FormData(); form.append('chat_id', String(c.chat_id)); form.append('document', d.blob, d.name); form.append('caption', d.cap);
-        await callForm('sendDocument', form);
+        await callForm('sendDocument', form, token);
       }
       sent++;
     } catch (e) { console.error('[telegram] check', (e as Error).message); }
