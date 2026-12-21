@@ -3,13 +3,14 @@ import { audit } from '../lib/audit.js';
 import { perm } from '../lib/auth.js';
 import { one, q } from '../lib/db.js';
 import { Router, badRequest } from '../lib/http.js';
-import { botUsername, broadcast, newLinkCode, oilStatus, summaryMessage, telegramEnabled } from '../integrations/telegram.js';
+import { botUsername, checkinBotEnabled, checkinBotUsername, broadcast, newLinkCode, oilStatus, summaryMessage, telegramEnabled } from '../integrations/telegram.js';
 
 export function registerTelegram(r: Router) {
   r.get('/api/telegram', perm('settings.manage'), async () => {
     let code = (await one(`SELECT value FROM settings WHERE key = 'telegram_link_code'`))?.value;
     if (!code) code = await newLinkCode();
-    return { enabled: telegramEnabled(), bot: await botUsername(), linkCode: code, chats: await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_chats ORDER BY linked_at`) };
+    return { enabled: telegramEnabled(), bot: await botUsername(), linkCode: code, chats: await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_chats ORDER BY linked_at`),
+      checkin: { enabled: checkinBotEnabled(), bot: await checkinBotUsername(), chats: checkinBotEnabled() ? await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_checkin_chats ORDER BY linked_at`) : [] } };
   });
   r.post('/api/telegram/code', perm('settings.manage'), async () => ({ linkCode: await newLinkCode() }));
   r.post('/api/telegram/test', perm('settings.manage'), async () => {
@@ -20,7 +21,7 @@ export function registerTelegram(r: Router) {
   });
   r.post('/api/telegram/chats/:id/remove', perm('settings.manage'), async (ctx) => {
     const id = z.string().regex(/^-?\d+$/).parse(ctx.params.id);
-    await q(`UPDATE telegram_chats SET active = false WHERE chat_id = $1::bigint`, [id]);
+    await q(`UPDATE ${ctx.query.bot === 'checkin' ? 'telegram_checkin_chats' : 'telegram_chats'} SET active = false WHERE chat_id = $1::bigint`, [id]);
     await audit(await import('../lib/db.js').then((m) => m.pool), ctx, 'telegram_chats', null, 'update', { chat_id: id, active: true }, { chat_id: id, active: false });
     return { ok: true };
   });
