@@ -20,6 +20,14 @@ async function call(method: string, body: Record<string, unknown>) {
   return j.result;
 }
 
+let botName: string | null = null;
+/** The bot's @username (asked from Telegram once). */
+export async function botUsername() {
+  if (!telegramEnabled()) return null;
+  if (!botName) botName = (await call('getMe', {}).catch(() => null))?.username ?? null;
+  return botName;
+}
+
 export async function sendTo(chatId: number | string, text: string) {
   // Telegram limit is 4096 chars per message
   for (let i = 0; i < text.length; i += 3900) {
