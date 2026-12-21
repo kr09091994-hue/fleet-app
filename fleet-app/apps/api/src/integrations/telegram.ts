@@ -174,7 +174,8 @@ export function summaryMessage(rows: any[], all = false) {
 
 /** Called when a unit's PM status changes (from recalcPm). */
 export async function notifyPmTransition(db: Db, equipmentId: string, pmScheduleId: string) {
-  if (!telegramEnabled()) return;
+  // Oil reminders are now sent by oilMileageUpdates (3,000 / 2,000 / 1,000 mi) and the daily reminder under 1,000 mi.
+  if (telegramEnabled()) return;
   const s = await one(`SELECT notify_telegram FROM pm_schedules WHERE id = $1`, [pmScheduleId], db);
   if (!s?.notify_telegram) return;
   const rows = (await oilStatus(db)).filter((r) => r.equipment_id === equipmentId && r.pm_schedule_id === pmScheduleId);
@@ -300,32 +301,50 @@ export async function newLinkCode() {
   return code;
 }
 
-/**
- * Mileage updates once a truck is within its warning window (3,000 mi): a message every 500 miles it gets closer,
- * and every 500 miles while overdue, with the fresh Samsara mileage. The first step is covered by the "due soon" alert.
- */
-export async function oilMileageUpdates(db: Db = pool) {
-  if (!telegramEnabled()) return;
-  const STEP = 500;
-  const rows = (await oilStatus(db)).filter((r: any) => r.miles_left !== null && r.next_due_odometer !== null && r.miles_left <= r.due_soon_miles);
-  const fresh: any[] = [];
-  for (const r of rows) {
-    const cycle = `oilmi:${r.equipment_id}:${r.next_due_odometer}`;
-    const bucket = r.miles_left >= 0 ? `left${Math.floor(r.miles_left / STEP)}` : `over${Math.floor(-r.miles_left / STEP)}`;
-    const seen = await q(`INSERT INTO reminder_log (key) VALUES ($1) ON CONFLICT DO NOTHING RETURNING key`, [`${cycle}:seen`], db);
-    const got = await q(`INSERT INTO reminder_log (key) VALUES ($1) ON CONFLICT DO NOTHING RETURNING key`, [`${cycle}:${bucket}`], db);
-    if (got.length && !seen.length) fresh.push(r); // a new 500-mile step since the last message for this oil change
-  }
-  if (!fresh.length) return;
-  const lines = fresh.map((r) => `${r.miles_left < 0 ? '🔴' : '🟡'} <b>Unit ${esc(r.unit_number)}</b> — ${r.miles_left < 0 ? `OVERDUE by ${mi(-r.miles_left)} mi` : `${mi(r.miles_left)} mi left`}\n   now ${mi(r.current_odometer)} · due at ${mi(r.next_due_odometer)}`);
-  await broadcast(`🛢 <b>Oil change mileage update</b>\n${lines.join('\n')}`, db);
+// Oil change reminders:
+//   1st note at 3,000 mi left, 2nd at 2,000 mi, 3rd at 1,000 mi,
+//   then one note EVERY DAY (morning) with the live Samsara mileage until the oil change is recorded.
+const OIL_NOTES = [
+  { at: 3000, head: '🟢 1st reminder' },
+  { at: 2000, head: '🟡 2nd reminder' },
+  { at: 1000, head: '🟠 3rd reminder' },
+];
+const localDay = () => new Date().toLocaleDateString('en-CA', { timeZone: config.timezone });
+function oilNote(r: any, head: string) {
+  const left = r.miles_left;
+  const title = left < 0
+    ? `🔴 <b>${head}: Unit ${esc(r.unit_number)} — oil change OVERDUE by ${mi(-left)} mi</b>`
+    : `${head}: <b>Unit ${esc(r.unit_number)} — oil change in ${mi(left)} mi</b>`;
+  return unitMessage(r, title) + `\n\n👉 Please schedule the oil change.${left <= 1000 ? ' You will get this reminder every day until it is done.' : ''}`;
 }
 
-/** Morning summary (only sent when something is due). */
+/** Runs every 10 min: sends the 3,000 / 2,000 / 1,000-mile notes once each per oil change. */
+export async function oilMileageUpdates(db: Db = pool) {
+  if (!telegramEnabled()) return;
+  const rows = (await oilStatus(db)).filter((r: any) => r.miles_left !== null && r.next_due_odometer !== null && r.miles_left <= 3000);
+  for (const r of rows) {
+    const cycle = `oilnote:${r.equipment_id}:${r.next_due_odometer}`;
+    const level = [...OIL_NOTES].reverse().find((n) => r.miles_left <= n.at)!; // lowest threshold reached
+    // Mark every threshold already passed, so a truck that jumps straight to 900 mi only gets the 3rd note.
+    let isNew = false;
+    for (const n of OIL_NOTES.filter((n) => n.at >= level.at)) {
+      const got = await q(`INSERT INTO reminder_log (key) VALUES ($1) ON CONFLICT DO NOTHING RETURNING key`, [`${cycle}:${n.at}`], db);
+      if (n === level && got.length) isNew = true;
+    }
+    if (!isNew) continue;
+    if (level.at === 1000) await q(`INSERT INTO reminder_log (key) VALUES ($1) ON CONFLICT DO NOTHING`, [`${cycle}:day:${localDay()}`], db); // counts as today's daily note
+    await broadcast(oilNote(r, level.head), db);
+  }
+}
+
+/** Every morning: a reminder for each truck at 1,000 mi or less (or overdue), with the live mileage. */
 export async function dailyOilSummary() {
   if (!telegramEnabled()) return;
-  const rows = await oilStatus();
-  if (rows.some((r) => r.miles_left !== null && r.miles_left <= r.due_soon_miles)) await broadcast(summaryMessage(rows));
+  const rows = (await oilStatus()).filter((r: any) => r.miles_left !== null && r.next_due_odometer !== null && r.miles_left <= 1000);
+  for (const r of rows) {
+    const got = await q(`INSERT INTO reminder_log (key) VALUES ($1) ON CONFLICT DO NOTHING RETURNING key`, [`oilnote:${r.equipment_id}:${r.next_due_odometer}:day:${localDay()}`]);
+    if (got.length) await broadcast(oilNote(r, '⏰ Daily reminder'));
+  }
 }
 
 // ── Check-in / check-out photos to the group ──
