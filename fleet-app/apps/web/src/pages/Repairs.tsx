@@ -284,13 +284,13 @@ export function WorkOrderDetail({ id }: { id: string }) {
   );
 }
 
-// ── Totals: parts + labor, then taxes / fees / discounts (% or $), and a total you can type in by hand ──
+// ── Totals: parts + labor, then taxes / fees / discounts (dollar amounts), and a total you can type in by hand ──
 function TotalsCard({ w, canEdit, onSaved, extra }: { w: any; canEdit: boolean; onSaved: () => void; extra?: React.ReactNode }) {
   const toastErr = (e: any) => setErr(e);
   const [err, setErr] = useState<any>(null);
   const [f, setF] = useState<any>({});
   const [over, setOver] = useState<{ amount: string; reason: string } | null>(null);
-  useEffect(() => setF({ tax_mode: w.tax_mode || 'pct', tax_value: String(Number(w.tax_value || 0)), fee_mode: w.fee_mode || 'amt', fee_value: String(Number(w.fee_value || 0)), discount_mode: w.discount_mode || 'amt', discount_value: String(Number(w.discount_value || 0)) }),
+  useEffect(() => setF({ tax_mode: w.tax_mode || 'amt', tax_value: String(Number(w.tax_value || 0)), fee_mode: w.fee_mode || 'amt', fee_value: String(Number(w.fee_value || 0)), discount_mode: w.discount_mode || 'amt', discount_value: String(Number(w.discount_value || 0)) }),
     [w.id, w.tax_mode, w.tax_value, w.fee_mode, w.fee_value, w.discount_mode, w.discount_value]);
   const save = async (body: any) => { setErr(null); try { await patch(`/api/work-orders/${w.id}/totals`, body); onSaved(); } catch (e) { toastErr(e); } };
   const row = (k: 'tax' | 'fee' | 'discount', name: string) => {
@@ -301,14 +301,11 @@ function TotalsCard({ w, canEdit, onSaved, extra }: { w: any; canEdit: boolean; 
         <span className="text-sm font-semibold text-slate-700">{name}</span>
         {canEdit ? (
           <div className="flex items-center gap-1">
-            <div className="flex overflow-hidden rounded-lg border border-slate-300 text-xs font-bold">
-              {(['pct', 'amt'] as const).map((m) => <button key={m} type="button" onClick={() => { setF({ ...f, [`${k}_mode`]: m }); save({ [`${k}_mode`]: m, [`${k}_value`]: Number(value) || 0 }); }}
-                className={cx('px-2 py-1.5', mode === m ? 'bg-blue-600 text-white' : 'bg-white text-slate-600')}>{m === 'pct' ? '%' : '$'}</button>)}
-            </div>
-            <Input inputMode="decimal" className="w-24" value={value} onChange={(e) => setF({ ...f, [`${k}_value`]: e.target.value.replace(/[^\d.]/g, '') })}
-              onBlur={() => Number(value || 0) !== Number(w[`${k}_value`] || 0) && save({ [`${k}_value`]: Number(value) || 0 })} />
+            <span className="text-sm font-bold text-slate-500">$</span>
+            <Input inputMode="decimal" className="w-28" value={value} placeholder="0.00" onChange={(e) => setF({ ...f, [`${k}_value`]: e.target.value.replace(/[^\d.]/g, '') })}
+              onBlur={() => (Number(value || 0) !== Number(w[`${k}_value`] || 0) || mode !== 'amt') && save({ [`${k}_mode`]: 'amt', [`${k}_value`]: Number(value) || 0 })} />
           </div>
-        ) : <span className="text-sm text-slate-500">{mode === 'pct' ? `${Number(w[`${k}_value`] || 0)}%` : ''}</span>}
+        ) : <span />}
         <span className={cx('text-right font-semibold', k === 'discount' && cents ? 'text-emerald-700' : 'text-slate-900')}>{k === 'discount' && cents ? '−' : ''}{money(cents)}</span>
       </div>
     );
