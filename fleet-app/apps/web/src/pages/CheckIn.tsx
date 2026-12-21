@@ -55,9 +55,15 @@ export function CheckInOut() {
   // Step 2: which unit?
   const out = mode === 'out';
   const all = (units || []).filter((u) => !['sold', 'inactive'].includes(u.status));
-  const fits = all.filter((u) => (out ? !u.current_driver : !!u.current_driver));
-  const shown = fits.filter((u) => !filter || u.unit_number.toLowerCase().includes(filter.toLowerCase()))
-    .sort((a, b) => Number(b.current_driver_id === user?.driverId) - Number(a.current_driver_id === user?.driverId) || a.unit_number.localeCompare(b.unit_number, undefined, { numeric: true }));
+  // Every unit is listed so the driver can always find his truck: the ones that fit (in the yard for Check OUT,
+  // out on the road for Check IN) come first, then all the others.
+  const fitsFn = (u: any) => (out ? !u.current_driver : !!u.current_driver);
+  const norm = (x: string) => x.toLowerCase().replace(/^0+/, '');
+  const q = norm(filter.trim());
+  const match = (u: any) => !q || norm(u.unit_number).includes(q) || (u.current_driver || '').toLowerCase().includes(filter.trim().toLowerCase());
+  const order = (a: any, b: any) => Number(b.current_driver_id === user?.driverId) - Number(a.current_driver_id === user?.driverId) || a.unit_number.localeCompare(b.unit_number, undefined, { numeric: true });
+  const shown = all.filter((u) => fitsFn(u) && match(u)).sort(order);
+  const others = all.filter((u) => !fitsFn(u) && match(u)).sort(order);
   return (
     <>
       <button onClick={() => { setMode(''); setFilter(''); }} className="mb-2 text-sm font-medium text-blue-700">← Check in or out</button>
@@ -83,11 +89,22 @@ export function CheckInOut() {
               </button>
             );
           })}
-          {!shown.length && <p className="col-span-full py-8 text-center text-sm text-slate-500">{filter ? 'No units match.' : out ? 'No trucks available to check out.' : 'No trucks are checked out right now.'}</p>}
+          {!shown.length && !others.length && <p className="col-span-full py-8 text-center text-sm text-slate-500">No unit matches "{filter}".</p>}
         </div>
       )}
-      {filter && !shown.length && all.some((u) => u.unit_number.toLowerCase().includes(filter.toLowerCase())) && (
-        <p className="mt-2 text-center text-sm text-amber-700">That unit is {out ? 'already checked out — choose Check IN instead' : 'not checked out — choose Check OUT instead'}. <button className="font-semibold underline" onClick={() => setMode(out ? 'in' : 'out')}>Switch</button></p>
+      {!loading && others.length > 0 && (
+        <>
+          <div className="mb-2 mt-6 text-sm font-semibold text-slate-600">{out ? 'Other units — the app shows them as already out on the road' : 'Other units — the app shows them as in the yard'} ({others.length})</div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+            {others.map((u) => (
+              <button key={u.id} onClick={() => setUnitId(u.id)} className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-left transition active:scale-[0.98]">
+                <div className="flex items-center justify-between"><span className="text-2xl font-bold text-slate-700">{u.unit_number}</span><LuTruck className="text-xl text-slate-300" /></div>
+                <div className="mt-1 text-xs text-slate-500">{[u.make, u.model].filter(Boolean).join(' ') || label(u.type)}</div>
+                <div className="mt-2">{u.current_driver ? <Badge tone="gray">Out · {u.current_driver}</Badge> : <Badge tone="green">In the yard</Badge>}</div>
+              </button>
+            ))}
+          </div>
+        </>
       )}
     </>
   );
