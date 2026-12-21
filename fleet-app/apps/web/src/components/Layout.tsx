@@ -57,9 +57,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
     <div className="min-h-screen md:flex">
       {/* Desktop sidebar */}
       <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col bg-[#0f1f3a] text-slate-200 md:flex">
-        <div className="flex items-center gap-2.5 px-5 py-5">
-          <img src="/icon.svg" alt="" className="h-9 w-9" />
-          <div><div className="font-bold leading-tight text-white">Atlantic Union</div><div className="text-xs text-blue-300">Fleet</div></div>
+        <div className="px-5 pb-4 pt-5">
+          <img src="/logo-light.png" alt="Atlantic Union Inc" className="h-auto w-full max-w-[200px]" />
+          <div className="mt-1.5 text-xs font-semibold uppercase tracking-wider text-[#b39a3f]">Fleet App</div>
         </div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-4">
           {nav.map((n) => (
@@ -77,7 +77,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top bar */}
         <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-slate-200 bg-white/95 px-4 py-2.5 backdrop-blur pt-[max(0.625rem,env(safe-area-inset-top))]">
-          <Link to="/" className="flex shrink-0 items-center gap-2 md:hidden"><img src="/icon.svg" alt="" className="h-8 w-8" /></Link>
+          <Link to="/" className="flex shrink-0 items-center gap-2 md:hidden"><img src="/logo.png" alt="Atlantic Union Inc" className="h-8 w-auto" /></Link>
           {can('equipment.view') ? <QuickSearch /> : <div className="flex-1" />}
           {!online && <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-900"><LuWifiOff /> Offline</span>}
           {queued > 0 && <button onClick={() => flushQueue()} className="rounded-full bg-blue-100 px-2.5 py-1 text-xs font-semibold text-blue-800">Pending sync ({queued})</button>}
