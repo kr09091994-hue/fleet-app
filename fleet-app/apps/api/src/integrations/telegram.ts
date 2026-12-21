@@ -347,6 +347,29 @@ export async function dailyOilSummary() {
   }
 }
 
+// ── Photo page links (one link in Telegram opens every photo of a check-in / check-out) ──
+let linkSecret: string | null = null;
+async function photoSecret() {
+  if (linkSecret) return linkSecret;
+  const row = await one(`SELECT value FROM settings WHERE key = 'photo_link_secret'`);
+  if (row?.value) return (linkSecret = String(row.value));
+  const fresh = crypto.randomBytes(32).toString('hex');
+  await q(`INSERT INTO settings (key, value) VALUES ('photo_link_secret', $1::jsonb) ON CONFLICT (key) DO NOTHING`, [JSON.stringify(fresh)]);
+  return (linkSecret = String((await one(`SELECT value FROM settings WHERE key = 'photo_link_secret'`))!.value));
+}
+/** Signature for a check-event photo page; the link works without logging in but can't be guessed. */
+export async function photoSig(eventId: string) {
+  return crypto.createHmac('sha256', await photoSecret()).update(`check:${eventId}`).digest('base64url').slice(0, 32);
+}
+export function publicBase() {
+  if (config.appUrl && !/localhost|127\.0\.0\.1/.test(config.appUrl)) return config.appUrl.replace(/\/$/, '');
+  if (process.env.RAILWAY_PUBLIC_DOMAIN) return `https://${process.env.RAILWAY_PUBLIC_DOMAIN}`;
+  return 'https://fleet-app-production-a4fd6871.up.railway.app';
+}
+export async function checkPhotosLink(eventId: string) {
+  return `${publicBase()}/api/p/check/${eventId}?k=${await photoSig(eventId)}`;
+}
+
 // ── Check-in / check-out photos to the group ──
 async function callForm(method: string, form: FormData, token = config.telegram.botToken) {
   const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', body: form });
@@ -364,8 +387,6 @@ export async function sendCheckToTelegram(eventId: string, force = false) {
   // Use the check-in bot when it is set up; otherwise the main (oil change) bot.
   const own = checkinBotEnabled();
   if (!own && !telegramEnabled()) return 0;
-  const token = own ? config.telegram.checkinToken : config.telegram.botToken;
-  const text = own ? sendCheckinText : sendTo;
   const ev = await one(`SELECT c.*, e.unit_number, e.make, e.model, e.company, e.last_location, d.name AS driver_name, d.phone AS driver_phone, t.unit_number AS trailer_unit, u.name AS recorded_by
     FROM check_events c JOIN equipment e ON e.id = c.equipment_id JOIN drivers d ON d.id = c.driver_id
     LEFT JOIN equipment t ON t.id = c.trailer_id LEFT JOIN users u ON u.id = c.created_by WHERE c.id = $1`, [eventId]);
@@ -382,7 +403,6 @@ export async function sendCheckToTelegram(eventId: string, force = false) {
   const at = new Date(ev.occurred_at);
   const day = at.toLocaleDateString('en-US', { timeZone: config.timezone, weekday: 'short', month: '2-digit', day: '2-digit', year: 'numeric' });
   const time = at.toLocaleTimeString('en-US', { timeZone: config.timezone, hour: 'numeric', minute: '2-digit' });
-  const shortWhen = at.toLocaleString('en-US', { timeZone: config.timezone, month: '2-digit', day: '2-digit', year: 'numeric', hour: 'numeric', minute: '2-digit' });
   const what = out ? 'CHECK-OUT' : 'CHECK-IN';
   const sev = (s: string) => (s === 'critical' ? '🔴 UNSAFE' : s === 'major' ? '🟠 Major' : '🟡 Minor');
   const where = ev.lat && ev.lng ? `<a href="https://maps.google.com/?q=${ev.lat},${ev.lng}">${esc(ev.last_location || 'Open map')}</a>` : ev.last_location ? esc(ev.last_location) : '—';
@@ -404,39 +424,18 @@ export async function sendCheckToTelegram(eventId: string, force = false) {
     ...(ev.notes ? [`📝 ${esc(ev.notes)}`] : []),
     `📷 ${photos.length} truck photo${photos.length === 1 ? '' : 's'}${dmgPhotos.length ? ` + ${dmgPhotos.length} damage photo${dmgPhotos.length === 1 ? '' : 's'}` : ''}`,
   ];
-  const items = [
-    ...photos.map((p: any) => ({ ...p, cap: `${what} · Unit ${ev.unit_number} · ${shortWhen} · ${p.caption}` })),
-    ...dmgPhotos.map((p: any) => ({ ...p, cap: `⚠️ ${what} · Unit ${ev.unit_number} · ${shortWhen} · DAMAGE: ${damage.find((x: any) => x.id === p.linked_id)?.description || ''}`.slice(0, 1000) })),
-  ];
-  // Load each photo once; Telegram albums take up to 10 photos.
-  const blobs: { cap: string; blob: Blob; name: string; photo: boolean }[] = [];
-  for (const p of items) {
-    try {
-      const buf = await readStored(p.storage_key);
-      const photo = ['image/jpeg', 'image/png', 'image/webp'].includes(p.mime_type) && buf.length < 10_000_000;
-      blobs.push({ cap: p.cap, blob: new Blob([buf], { type: p.mime_type }), name: `${p.id}.${p.mime_type.split('/')[1] || 'jpg'}`, photo });
-    } catch (e) { console.error('[telegram] photo', p.id, (e as Error).message); }
-  }
+  // One message with a link to a page that shows every photo, labelled and in order (no photo albums in the chat).
+  const link = await checkPhotosLink(eventId);
+  const total = photos.length + dmgPhotos.length;
+  lines.push('', `🔗 <a href="${link}">Open all ${total} photo${total === 1 ? '' : 's'}</a>`);
+  const body = {
+    text: lines.join('\n'), parse_mode: 'HTML', disable_web_page_preview: true,
+    reply_markup: { inline_keyboard: [[{ text: `📷 View ${total} photo${total === 1 ? '' : 's'} — Unit ${ev.unit_number}`, url: link }]] },
+  };
   let sent = 0;
   for (const c of chats) {
-    try {
-      await text(c.chat_id, lines.join('\n'));
-      const pics = blobs.filter((b) => b.photo);
-      for (let i = 0; i < pics.length; i += 10) {
-        const group = pics.slice(i, i + 10);
-        const form = new FormData();
-        form.append('chat_id', String(c.chat_id));
-        if (group.length === 1) { form.append('photo', group[0].blob, group[0].name); form.append('caption', group[0].cap); await callForm('sendPhoto', form, token); continue; }
-        form.append('media', JSON.stringify(group.map((g, k) => ({ type: 'photo', media: `attach://p${k}`, caption: g.cap }))));
-        group.forEach((g, k) => form.append(`p${k}`, g.blob, g.name));
-        await callForm('sendMediaGroup', form, token);
-      }
-      for (const d of blobs.filter((b) => !b.photo)) {
-        const form = new FormData(); form.append('chat_id', String(c.chat_id)); form.append('document', d.blob, d.name); form.append('caption', d.cap);
-        await callForm('sendDocument', form, token);
-      }
-      sent++;
-    } catch (e) { console.error('[telegram] check', (e as Error).message); }
+    try { await (own ? callCheckin : call)('sendMessage', { chat_id: c.chat_id, ...body }); sent++; }
+    catch (e) { console.error('[telegram] check', (e as Error).message); }
   }
   return sent;
 }
