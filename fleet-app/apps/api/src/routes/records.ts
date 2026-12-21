@@ -8,7 +8,7 @@ import { getForUpdate, insertRow, softDelete, updateRow, zOptDate, zOptStr } fro
 import { one, pool, q, tx } from '../lib/db.js';
 import { HttpError, Router, badRequest, conflict, forbidden, notFound, rateLimit } from '../lib/http.js';
 import { ALLOWED_MIME, downloadUrl, newStorageKey, readLocal, uploadUrl, writeLocal } from '../lib/storage.js';
-import { handleWebhook, runFullSync, samsaraEnabled, verifyWebhook } from '../integrations/samsara.js';
+import { freshSafetyVideo, handleWebhook, runFullSync, samsaraEnabled, verifyWebhook } from '../integrations/samsara.js';
 import { createDefect } from '../services/defects.js';
 import { createWorkOrder } from '../services/workorders.js';
 import { DEFAULT_SETTINGS, getSettings } from '../services/settings.js';
@@ -36,6 +36,16 @@ export function registerRecords(r: Router) {
       s.work_order_id, s.defect_id, s.driver_id, s.equipment_id, d.name AS driver_name, e.unit_number, u.name AS reviewed_by_name
       FROM samsara_events s LEFT JOIN drivers d ON d.id = s.driver_id LEFT JOIN equipment e ON e.id = s.equipment_id LEFT JOIN users u ON u.id = s.reviewed_by
       WHERE ${where.join(' AND ')} ORDER BY s.occurred_at DESC LIMIT ${limit}`, p);
+  });
+
+  // Dashcam video for a safety event (speeding, harsh brake, rolling stop…). Samsara links expire, so get fresh ones.
+  r.get('/api/alerts/:id/video', perm('alerts.view'), async (ctx) => {
+    const ev = await one(`SELECT id, video_url, raw FROM samsara_events WHERE id = $1`, [ctx.params.id]);
+    if (!ev) throw notFound();
+    let fresh: { forward: string | null; inward: string | null } | null = null;
+    if (samsaraEnabled()) fresh = await freshSafetyVideo(ev.raw).catch(() => null);
+    if (fresh?.forward && fresh.forward !== ev.video_url) await q(`UPDATE samsara_events SET video_url = $2 WHERE id = $1`, [ev.id, fresh.forward]).catch(() => {});
+    return { forward: fresh?.forward ?? ev.video_url ?? ev.raw?.downloadForwardVideoUrl ?? null, inward: fresh?.inward ?? ev.raw?.downloadInwardVideoUrl ?? null, fresh: !!fresh };
   });
 
   r.get('/api/alerts/count', async (ctx) => {
