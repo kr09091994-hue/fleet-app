@@ -39,6 +39,17 @@ export function registerMaintenance(r: Router) {
       ORDER BY CASE ps.status WHEN 'overdue' THEN 0 WHEN 'due_soon' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END, e.unit_number, s.name`);
   });
 
+  /** After any oil change is marked done, tell the PM service bot group right away (mileage + miles to the next one). */
+  const oilDoneToTelegram = async (equipmentId: string, scheduleId: string | null, doneOn: string, odometer: number | null, note: string | null, by: string | null) => {
+    if (!scheduleId) return 0;
+    try {
+      const s = await one(`SELECT name FROM pm_schedules WHERE id = $1`, [scheduleId]);
+      if (!/^oil/i.test(s?.name || '')) return 0;
+      const { notifyOilChangeDone } = await import('../integrations/telegram.js');
+      return await notifyOilChangeDone(equipmentId, { done_on: doneOn, odometer, note, edit: false, by });
+    } catch (e) { console.error('[oil change telegram]', (e as Error).message); return 0; }
+  };
+
   /** Mileage of a unit on a given day (last reading that day, else the closest one) — fills the oil change form. */
   r.get('/api/equipment/:id/odometer-at', perm('pm.view'), async (ctx) => {
     const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).parse(ctx.query.date);
@@ -94,6 +105,9 @@ export function registerMaintenance(r: Router) {
       await db.query(`UPDATE equipment_pm_status SET last_done_note = $3 WHERE equipment_id = $1 AND pm_schedule_id = $2`, [b.equipment_id, b.pm_schedule_id, b.note ?? null]);
       const after = await one(`SELECT * FROM equipment_pm_status WHERE equipment_id = $1 AND pm_schedule_id = $2`, [b.equipment_id, b.pm_schedule_id], db);
       await audit(db, ctx, 'equipment_pm_status', after.id, 'update', before, after, 'PM baseline entered');
+      return after;
+    }).then(async (after) => {
+      await oilDoneToTelegram(b.equipment_id, b.pm_schedule_id, b.done_on, after.last_done_odometer ?? b.odometer ?? null, b.note ?? null, ctx.user?.name ?? null);
       return after;
     });
   });
@@ -200,7 +214,11 @@ export function registerMaintenance(r: Router) {
       const signed = await updateRow(db, ctx, 'inspections', insp.id, { status: 'signed', result: fails.length ? 'fail' : 'pass', signature_name: b.signature_name,
         signature_file_id: b.signature_file_id ?? null, signed_at: new Date(), locked_at: new Date(), performed_at: new Date() }, { action: 'sign', before: insp });
       if (insp.pm_schedule_id) await markPmDone(db, insp.equipment_id, insp.pm_schedule_id, new Date(), insp.odometer, insp.engine_hours, insp.id);
-      return { ...signed, defects_created: fails.length };
+      return { ...signed, defects_created: fails.length, _insp: insp };
+    }).then(async ({ _insp, ...res }: any) => {
+      const today = new Date().toLocaleDateString('en-CA', { timeZone: (await import('../lib/config.js')).config.timezone });
+      await oilDoneToTelegram(_insp.equipment_id, _insp.pm_schedule_id, today, _insp.odometer ?? null, 'PM inspection signed', ctx.user?.name ?? null);
+      return res;
     });
   });
 
