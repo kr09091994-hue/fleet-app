@@ -6,7 +6,7 @@ import { one, pool, q, tx } from '../lib/db.js';
 import { Router, badRequest, forbidden, notFound } from '../lib/http.js';
 import { checkoutBlockers, submitCheck } from '../services/checkin.js';
 import { assignDefect, changeSeverity, closeDefect, createDefect, markNoRepairNeeded, markRepaired } from '../services/defects.js';
-import { addPart, completeWorkOrder, createWorkOrder, removePart, reopenWorkOrder, updateWorkOrder } from '../services/workorders.js';
+import { addPart, completeWorkOrder, createWorkOrder, recalcTotals, removePart, reopenWorkOrder, updateWorkOrder } from '../services/workorders.js';
 import { getSettings } from '../services/settings.js';
 import { sendCheckToTelegram } from '../integrations/telegram.js';
 
@@ -48,7 +48,8 @@ const WO_SELECT = (costs: boolean) => `SELECT w.id, w.wo_number, w.equipment_id,
   w.invoice_id, w.created_at, w.created_by, w.updated_at,
   (SELECT string_agg(COALESCE(NULLIF(p.part_number, ''), p.description), ', ' ORDER BY p.created_at) FROM work_order_parts p WHERE p.work_order_id = w.id AND p.deleted_at IS NULL) AS part_numbers,
   (SELECT count(*)::int FROM work_order_parts p WHERE p.work_order_id = w.id AND p.deleted_at IS NULL AND (p.warranty_months IS NOT NULL OR p.warranty_miles IS NOT NULL)) AS parts_with_warranty,
-  ${costs ? 'w.labor_rate_cents, w.parts_cost_cents, w.total_cost_cents,' : ''}
+  ${costs ? `w.labor_rate_cents, w.parts_cost_cents, w.total_cost_cents, w.subtotal_cents, w.tax_mode, w.tax_value, w.tax_cents, w.fee_mode, w.fee_value, w.fee_cents,
+    w.discount_mode, w.discount_value, w.discount_cents, w.calculated_total_cents, w.total_override_cents, w.total_override_reason,` : ''}
   e.unit_number, e.type AS equipment_type, u.name AS assigned_to_name, s.name AS signed_by_name, c.name AS created_by_name
   FROM work_orders w JOIN equipment e ON e.id = w.equipment_id LEFT JOIN users u ON u.id = w.assigned_to
   LEFT JOIN users s ON s.id = w.signed_by LEFT JOIN users c ON c.id = w.created_by`;
@@ -269,6 +270,21 @@ export function registerOperations(r: Router) {
     const b = z.object({ part_number: zOptStr, description: z.string().trim().min(1), qty: z.number().positive().default(1), unit_cost_cents: z.number().int().min(0).default(0),
       serial_number: zOptStr, supplier: zOptStr, warranty_months: zOptInt, warranty_miles: zOptInt }).parse(ctx.body);
     return tx((db) => addPart(db, ctx, ctx.params.id, b));
+  });
+  // Taxes, fees, discounts and a hand-typed total. Allowed even after the work order is completed (bills come in later).
+  r.patch('/api/work-orders/:id/totals', perm('workorders.edit'), async (ctx) => {
+    if (!hasPerm(ctx, 'costs.view')) throw forbidden('You cannot see or change costs.');
+    const mode = z.enum(['pct', 'amt']).optional();
+    const val = z.number().min(0).max(10_000_000).optional();
+    const b = z.object({ tax_mode: mode, tax_value: val, fee_mode: mode, fee_value: val, discount_mode: mode, discount_value: val,
+      total_override_cents: z.number().int().min(0).optional().nullable(), total_override_reason: zOptStr }).parse(ctx.body);
+    if (b.total_override_cents != null && !(b.total_override_reason || '').trim()) throw badRequest('Write why the total was changed.');
+    if (b.total_override_cents === null) b.total_override_reason = null;
+    return tx(async (db) => {
+      const row = await updateRow(db, ctx, 'work_orders', ctx.params.id, b, { reason: b.total_override_cents != null ? `Total changed by hand: ${b.total_override_reason}` : 'Taxes / fees / discounts updated' });
+      await recalcTotals(db, ctx.params.id);
+      return row;
+    });
   });
   // Warranty claim: can be updated even after the work order is completed and locked (claims are paid later).
   r.patch('/api/work-orders/:id/warranty', perm('workorders.edit'), async (ctx) => {
