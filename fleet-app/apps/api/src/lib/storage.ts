@@ -69,3 +69,12 @@ export async function writeLocal(key: string, data: Buffer) {
 export async function readLocal(key: string) {
   return fs.readFile(localPath(key));
 }
+/** Read a stored file's bytes from whichever storage is in use. */
+export async function readStored(key: string): Promise<Buffer> {
+  if (config.storage.driver === 's3') {
+    const r = await fetch(presignS3('GET', key, 300));
+    if (!r.ok) throw new Error(`storage ${r.status}`);
+    return Buffer.from(await r.arrayBuffer());
+  }
+  return readLocal(key);
+}
