@@ -104,6 +104,26 @@ export function registerOperations(r: Router) {
   });
   r.post('/api/checkin/:id/telegram', perm('checkin.viewAll'), async (ctx) => ({ sent: await sendCheckToTelegram(ctx.params.id, true) }));
 
+  // Office fix: a check-out that should have been a check-in (or the other way round). Kept in the audit log.
+  r.post('/api/checkin/:id/type', perm('checkin.viewAll'), async (ctx) => {
+    const b = z.object({ type: z.enum(['in', 'out']), reason: z.string().trim().min(3, 'Give a reason') }).parse(ctx.body);
+    return tx(async (db) => {
+      const ev = await one(`SELECT * FROM check_events WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [ctx.params.id], db);
+      if (!ev) throw notFound();
+      if (ev.type === b.type) return ev;
+      await q(`SELECT id FROM equipment WHERE id = $1 FOR UPDATE`, [ev.equipment_id], db);
+      if (b.type === 'in') {
+        await db.query(`DELETE FROM open_trips WHERE check_out_id = $1`, [ev.id]);
+      } else {
+        const open = await one(`SELECT 1 FROM open_trips WHERE equipment_id = $1`, [ev.equipment_id], db);
+        if (open) throw badRequest('This unit already has an open check-out. Check it in first.');
+        await db.query(`INSERT INTO open_trips (equipment_id, check_out_id, driver_id, trailer_id, out_at) VALUES ($1,$2,$3,$4,$5)`, [ev.equipment_id, ev.id, ev.driver_id, ev.trailer_id, ev.occurred_at]);
+      }
+      const flags = [...(Array.isArray(ev.flagged_reasons) ? ev.flagged_reasons : []), `type_changed_to_${b.type}`];
+      return updateRow(db, ctx, 'check_events', ev.id, { type: b.type, flagged_reasons: JSON.stringify(flags) }, { reason: b.reason, before: ev });
+    });
+  });
+
   // Correct the time of a check-in / check-out that was entered late (e.g. a truck set up in the app long after it went out).
   // An open trip that this check-out started gets the same time, so "out since" stays right. The change is kept in the audit log.
   r.post('/api/checkin/:id/time', perm('checkin.viewAll'), async (ctx) => {
