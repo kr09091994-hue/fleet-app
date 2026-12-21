@@ -81,7 +81,9 @@ export function InvoiceForm({ id }: { id?: string }) {
       due_date: f.due_date || null, warranty_claim: !!f.warranty_claim, work_order_id: f.work_order_id || null, file_ids: files.map((x) => x.id), duplicate_override_reason: dup && override ? override : null };
     if (!Number.isFinite(body.total_cents) || body.total_cents <= 0) { setErr(new Error('Enter the invoice total.')); setBusy(false); return; }
     if (!body.equipment_id && body.service_type !== 'other') { setErr(new Error('Pick the unit this invoice is for.')); setBusy(false); return; }
-    if (!id && (body.work_description || '').trim().length < 3) { setErr(new Error('Write what was done on the truck.')); setBusy(false); return; }
+    if (!body.invoice_date) { setErr(new Error('Pick the date it was done.')); setBusy(false); return; }
+    if ((body.service_location || '').trim().length < 2) { setErr(new Error('Write where it was done (shop name / city, or highway for road service).')); setBusy(false); return; }
+    if ((body.work_description || '').trim().length < 3) { setErr(new Error('Write what was done on the truck (and why).')); setBusy(false); return; }
     try {
       const r = id ? await patch(`/api/invoices/${id}`, body) : await post('/api/invoices', body);
       toast(id ? 'Invoice updated' : r.status === 'approved' ? 'Invoice saved (auto-approved)' : 'Invoice submitted for approval');
@@ -98,7 +100,7 @@ export function InvoiceForm({ id }: { id?: string }) {
             <button key={k} type="button" onClick={() => setF({ ...f, service_type: k })}
               className={cx('rounded-lg border p-3 text-left', f.service_type === k ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-500' : 'border-slate-200 bg-white hover:bg-slate-50')}>
               <div className="font-semibold text-slate-900">{t}</div><div className="text-xs text-slate-500">{sub}</div></button>))}</div>
-          <Field label={f.service_type === 'road_service' ? 'Where did it happen? (city / highway / mile marker)' : 'Where (shop name / city)'} className="mt-3"><Input value={f.service_location || ''} onChange={set('service_location')} placeholder={f.service_type === 'road_service' ? 'e.g. I-80 MM 142, Joliet IL' : "e.g. Rush Truck Center, Chicago IL"} /></Field>
+          <Field label={f.service_type === 'road_service' ? 'Where did it happen? (city / highway / mile marker)' : 'Where (shop name / city)'} required className="mt-3"><Input value={f.service_location || ''} onChange={set('service_location')} placeholder={f.service_type === 'road_service' ? 'e.g. I-80 MM 142, Joliet IL' : "e.g. Rush Truck Center, Chicago IL"} /></Field>
         </Card>
         {!id && <Card title="Invoice photo / PDF"><PhotoPicker value={files} onChange={setFiles} accept="image/*,application/pdf" label="Add file" capture={false} /></Card>}
         <Card>
@@ -114,7 +116,7 @@ export function InvoiceForm({ id }: { id?: string }) {
             <Field label="Unit" required={f.service_type !== 'other'}><UnitSelect value={f.equipment_id || ''} onChange={(v) => setF({ ...f, equipment_id: v, work_order_id: null })} placeholder="No unit / shop supplies" /></Field>
             <Field label="Odometer on invoice"><Input inputMode="numeric" value={f.odometer || ''} onChange={(e) => setF({ ...f, odometer: e.target.value.replace(/\D/g, '') })} /></Field>
             {f.equipment_id && <Field label="Linked work order" className="sm:col-span-2"><Select value={f.work_order_id || ''} onChange={set('work_order_id')}><option value="">None</option>{(wos || []).map((w) => <option key={w.id} value={w.id}>#{w.wo_number} — {w.description} ({label(w.status)})</option>)}</Select></Field>}
-            <Field label="What was done on the truck" required={!id} className="sm:col-span-2"><Textarea rows={4} value={f.work_description || ''} onChange={set('work_description')} placeholder={f.service_type === 'road_service' ? 'e.g. Tire blowout — replaced steer tire, service call + 1 tire' : 'e.g. Replaced DEF sensor, oil change, 2 brake chambers'} /></Field>
+            <Field label="What was done on the truck" required className="sm:col-span-2"><Textarea rows={4} value={f.work_description || ''} onChange={set('work_description')} placeholder={f.service_type === 'road_service' ? 'e.g. Tire blowout — replaced steer tire, service call + 1 tire' : 'e.g. Replaced DEF sensor, oil change, 2 brake chambers'} /></Field>
             <Field label="Parts used" className="sm:col-span-2" hint="Part names / numbers — helps when the same thing breaks again"><Textarea rows={2} value={f.parts_description || ''} onChange={set('parts_description')} placeholder="e.g. 1× DEF sensor 4326861, 2× brake chamber 30/30, oil filter LF9080" /></Field>
             <Field label="Why / notes" className="sm:col-span-2"><Textarea rows={2} value={f.notes || ''} onChange={set('notes')} placeholder="e.g. Check engine light, driver reported low power; warranty claim pending…" /></Field>
           </div>
