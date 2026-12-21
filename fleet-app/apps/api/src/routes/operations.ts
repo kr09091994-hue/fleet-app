@@ -8,6 +8,7 @@ import { checkoutBlockers, submitCheck } from '../services/checkin.js';
 import { assignDefect, changeSeverity, closeDefect, createDefect, markNoRepairNeeded, markRepaired } from '../services/defects.js';
 import { addPart, completeWorkOrder, createWorkOrder, removePart, reopenWorkOrder, updateWorkOrder } from '../services/workorders.js';
 import { getSettings } from '../services/settings.js';
+import { sendCheckToTelegram } from '../integrations/telegram.js';
 
 const SEV = z.enum(['critical', 'major', 'minor']);
 const defectIn = z.object({ description: z.string().trim().min(3, 'Describe the problem'), severity: SEV, category: zOptStr, photo_ids: z.array(z.string().uuid()).optional() });
@@ -28,6 +29,7 @@ const checkSchema = z.object({
   notes: zOptStr,
   defects: z.array(defectIn).optional(),
   photo_ids: z.array(z.string().uuid()).optional(),
+  photo_slots: z.array(z.object({ slot: z.string().trim().min(1).max(80), photo_ids: z.array(z.string().uuid()).max(10) })).max(30).optional(),
   client_id: z.string().uuid().optional().nullable(),
   occurred_at: z.string().datetime({ offset: true }).optional().nullable(),
 });
@@ -84,8 +86,22 @@ export function registerOperations(r: Router) {
     if (!driverId) throw badRequest('Your login is not linked to a driver profile. Ask a manager to link it.');
     // drivers can only submit for themselves; dispatch/managers can submit on behalf of a driver
     if (driverId !== u.driverId && !hasPerm(ctx, 'checkin.viewAll')) throw forbidden('You can only check in/out for yourself.');
-    return tx((db) => submitCheck(db, ctx, { ...b, driver_id: driverId!, defects: b.defects as any }));
+    const res = await tx((db) => submitCheck(db, ctx, { ...b, driver_id: driverId!, defects: b.defects as any }));
+    // Photos, damage and details go to the Telegram group right away (in the background, so the driver isn't kept waiting).
+    if (res?.event?.id) sendCheckToTelegram(res.event.id).catch((e) => console.error('[telegram] check photos', (e as Error).message));
+    return res;
   });
+
+  // Photos taken at a check-in / check-out (what each one shows is in "caption").
+  r.get('/api/checkin/:id/photos', perm('checkin.viewAll'), async (ctx) => {
+    const files = await q(`SELECT f.id, COALESCE(f.caption, f.filename) AS filename, f.mime_type, f.caption FROM files f
+      WHERE f.linked_type = 'check_event' AND f.linked_id = $1 AND f.deleted_at IS NULL AND f.status = 'uploaded' ORDER BY f.uploaded_at`, [ctx.params.id]);
+    const damage = await q(`SELECT d.id, d.description, d.severity,
+        COALESCE((SELECT json_agg(json_build_object('id', f.id, 'filename', f.filename, 'mime_type', f.mime_type)) FROM files f WHERE f.linked_type = 'defect' AND f.linked_id = d.id AND f.deleted_at IS NULL AND f.status = 'uploaded'), '[]') AS files
+      FROM defects d WHERE d.source_id = $1 ORDER BY d.created_at`, [ctx.params.id]);
+    return { files, damage };
+  });
+  r.post('/api/checkin/:id/telegram', perm('checkin.viewAll'), async (ctx) => ({ sent: await sendCheckToTelegram(ctx.params.id, true) }));
 
   // Correct the time of a check-in / check-out that was entered late (e.g. a truck set up in the app long after it went out).
   // An open trip that this check-out started gets the same time, so "out since" stays right. The change is kept in the audit log.
