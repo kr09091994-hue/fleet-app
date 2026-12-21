@@ -3,13 +3,15 @@ import { audit } from '../lib/audit.js';
 import { perm } from '../lib/auth.js';
 import { one, q } from '../lib/db.js';
 import { Router, badRequest } from '../lib/http.js';
-import { botUsername, checkinBotEnabled, checkinBotUsername, broadcast, newLinkCode, oilStatus, summaryMessage, telegramEnabled } from '../integrations/telegram.js';
+import { botUsername, checkinBotEnabled, checkinBotUsername, broadcast, chatHealth, newLinkCode, probeChats, oilStatus, summaryMessage, telegramEnabled } from '../integrations/telegram.js';
 
 export function registerTelegram(r: Router) {
-  r.get('/api/telegram', perm('settings.manage'), async () => {
+  r.get('/api/telegram', perm('settings.manage'), async (ctx) => {
     let code = (await one(`SELECT value FROM settings WHERE key = 'telegram_link_code'`))?.value;
     if (!code) code = await newLinkCode();
-    return { enabled: telegramEnabled(), bot: await botUsername(), linkCode: code, chats: await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_chats ORDER BY linked_at`),
+    if (ctx.query.probe && telegramEnabled()) await probeChats();
+    const chats = (await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_chats ORDER BY linked_at`)).map((c: any) => ({ ...c, health: chatHealth.get(c.chat_id) ?? null }));
+    return { enabled: telegramEnabled(), bot: await botUsername(), linkCode: code, chats,
       checkin: { enabled: checkinBotEnabled(), bot: await checkinBotUsername(), chats: checkinBotEnabled() ? await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_checkin_chats ORDER BY linked_at`) : [] } };
   });
   r.post('/api/telegram/code', perm('settings.manage'), async () => ({ linkCode: await newLinkCode() }));
