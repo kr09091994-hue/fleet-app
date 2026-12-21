@@ -193,7 +193,8 @@ export function EquipmentDetail({ id }: { id: string }) {
               sub={<>{e.oil_miles_left == null ? (e.oil_status === 'unknown' ? 'No oil change recorded yet' : 'Waiting for mileage') : e.oil_miles_left < 0 ? 'OVERDUE — change oil now' : e.oil_status === 'due_soon' ? 'left — due soon' : 'left until oil change'}
                 {can('pm.inspect') && <span className="mt-1 block font-semibold text-blue-700">🛢 Tap to record / edit oil change</span>}</>} />
               : <Stat label="PM" value={<StatusBadge value={e.pm_status} />} />}
-            {cost ? <Stat label="Maintenance cost" value={<span className="text-2xl">{money(cost.total)}</span>} sub={cost.cents_per_mile ? `${money(Math.round(cost.cents_per_mile))} / mile` : undefined} /> : <Stat label="Fuel" value={e.fuel_pct != null ? `${e.fuel_pct}%` : '—'} />}
+            {cost ? <Stat label="Maintenance cost" onClick={() => setTab('cost')} value={<span className="text-2xl">{money(cost.total)}</span>}
+              sub={<>{cost.cents_per_mile ? `${money(Math.round(cost.cents_per_mile))} / mile · ` : ''}{invoices.length} record{invoices.length === 1 ? '' : 's'}<span className="mt-1 block font-semibold text-blue-700">💵 Tap to see every repair</span></>} /> : <Stat label="Fuel" value={e.fuel_pct != null ? `${e.fuel_pct}%` : '—'} />}
           </div>
           <Tabs value={tab} onChange={setTab} tabs={[
             { value: 'overview', label: 'Overview' }, { value: 'defects', label: 'Defects', count: openDefects.length }, { value: 'work', label: 'Work orders', count: openWos.length },
@@ -286,16 +287,24 @@ export function EquipmentDetail({ id }: { id: string }) {
           {checkPhotos && <CheckPhotosModal ev={checkPhotos} unit={e.unit_number} onClose={() => setCheckPhotos(null)} />}
           {tab === 'cost' && cost && (
             <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4"><Stat label="Outside shops" value={money(cost.invoices)} /><Stat label="Internal repairs" value={money(cost.internal)} /><Stat label="Total" value={money(cost.total)} /><Stat label="Cost per mile" value={cost.cents_per_mile ? money(Math.round(cost.cents_per_mile)) : '—'} sub={cost.miles ? `${num(cost.miles)} miles tracked` : undefined} /></div>
-              <Card title={`Invoices — what was done on this ${['trailer', 'reefer'].includes(e.type) ? 'trailer' : 'truck'}`} pad={false}
-                actions={can('invoices.enter') && <div className="flex gap-2"><LinkButton size="sm" to={`/invoices/new?unit=${e.id}&type=shop`} icon={<LuPlus />}>🔧 Shop invoice</LinkButton><LinkButton size="sm" variant="secondary" to={`/invoices/new?unit=${e.id}&type=road_service`} icon={<LuPlus />}>🛻 Road service</LinkButton></div>}>
-                <Table rows={invoices} onRow={(r: any) => navigate(`/invoices/${r.id}`)} empty="No invoices yet. Add one every time the truck is at a shop or gets road service." cols={[
-                  { key: 'invoice_date', header: 'Date', mobile: 'title', render: (r: any) => <div><div className="font-semibold">{date(r.invoice_date)}</div><div className="text-xs text-slate-500">{serviceTypeText(r.service_type)}</div></div> },
-                  { key: 'work_description', header: 'What was done', render: (r: any) => <div className="max-w-md"><div className="whitespace-pre-wrap text-sm text-slate-800">{r.work_description || '—'}</div>{r.service_location && <div className="text-xs text-slate-500">📍 {r.service_location}</div>}</div> },
-                  { key: 'vendor_name', header: 'Shop / vendor', render: (r: any) => <div><div>{r.vendor_name}</div><div className="text-xs text-slate-500">#{r.invoice_number}</div></div> },
-                  { key: 'odometer', header: 'Odometer', render: (r: any) => r.odometer ? num(r.odometer) : '—' },
-                  { key: 'total_cents', header: 'Amount', render: (r: any) => <b>{money(r.total_cents)}</b> },
-                  { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }]} /></Card>
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <Stat label="Total spent (all time)" value={money(cost.total)} sub={`${invoices.length} record${invoices.length === 1 ? '' : 's'}`} />
+                <Stat label={`This year (${new Date().getFullYear()})`} value={money(cost.this_year)} />
+                <Stat label="Outside shops / road service" value={money(cost.invoices)} sub={cost.pending ? `${money(cost.pending)} waiting for approval` : undefined} />
+                <Stat label="Cost per mile" value={cost.cents_per_mile ? money(Math.round(cost.cents_per_mile)) : '—'} sub={cost.miles ? `${num(cost.miles)} miles tracked` : `In-house repairs: ${money(cost.internal)}`} />
+              </div>
+              <Card title={`Maintenance history — every cost on this ${['trailer', 'reefer'].includes(e.type) ? 'trailer' : 'truck'}`} pad={false}
+                actions={can('invoices.enter') && <div className="flex flex-wrap gap-2"><LinkButton size="sm" to={`/invoices/new?unit=${e.id}&type=shop`} icon={<LuPlus />}>🔧 Shop invoice</LinkButton><LinkButton size="sm" variant="secondary" to={`/invoices/new?unit=${e.id}&type=road_service`} icon={<LuPlus />}>🛻 Road service</LinkButton></div>}>
+                <p className="border-b border-slate-100 px-4 py-2 text-xs text-slate-500">Tap a row to open it, see the invoice photos and <b>edit</b> it. Records stay here for good — also after the truck is sold or made inactive.</p>
+                <Table rows={invoices} onRow={(r: any) => navigate(r.kind === 'invoice' ? `/invoices/${r.id}` : `/work-orders/${r.id}`)} empty="No maintenance costs yet. Add an invoice every time the truck is at a shop or gets road service." cols={[
+                  { key: 'day', header: 'When', mobile: 'title', render: (r: any) => <div><div className="font-semibold">{date(r.day)}</div><div className="text-xs text-slate-500">{r.kind === 'invoice' ? serviceTypeText(r.service_type) : '🛠 In-house work order'}</div>{r.odometer ? <div className="text-xs text-slate-500">{num(r.odometer)} mi</div> : null}</div> },
+                  { key: 'work_description', header: 'Why / what was done', render: (r: any) => <div className="max-w-md text-sm">
+                      <div className="whitespace-pre-wrap text-slate-800">{r.work_description || '—'}</div>
+                      {r.parts_description && <div className="mt-1 text-xs text-slate-600"><b>Parts:</b> {r.parts_description}</div>}
+                      {r.notes && <div className="mt-1 text-xs text-slate-500"><b>Notes:</b> {r.notes}</div>}</div> },
+                  { key: 'vendor_name', header: 'Where', render: (r: any) => <div className="text-sm"><div className="font-medium">{r.vendor_name}</div>{r.service_location && <div className="text-xs text-slate-500">📍 {r.service_location}</div>}<div className="text-xs text-slate-400">{r.kind === 'invoice' ? `Invoice #${r.ref}` : `WO ${r.ref}`}{r.wo_number && r.kind === 'invoice' ? ` · WO #${r.wo_number}` : ''}</div></div> },
+                  { key: 'total_cents', header: 'Amount', render: (r: any) => <div><b className="text-base">{money(r.total_cents)}</b>{r.kind === 'invoice' && (r.parts_cents || r.labor_cents) ? <div className="text-xs text-slate-500">Parts {money(r.parts_cents)} · Labor {money(r.labor_cents)}</div> : null}</div> },
+                  { key: 'status', header: 'Status', render: (r: any) => <div className="flex flex-col items-start gap-1"><StatusBadge value={r.status} />{r.kind === 'invoice' && <button className="text-xs font-semibold text-blue-700" onClick={(ev) => { ev.stopPropagation(); navigate(`/invoices/${r.id}/edit`); }}>✏️ Edit</button>}</div> }]} /></Card>
             </div>
           )}
           {tab === 'docs' && <Card pad={false} actions={can('documents.edit') && <LinkButton size="sm" to={`/documents?new=equipment:${e.id}`}>Add document</LinkButton>} title="Documents"><Table rows={documents} empty="No documents yet." cols={[

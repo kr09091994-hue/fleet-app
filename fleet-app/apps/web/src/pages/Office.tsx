@@ -76,7 +76,7 @@ export function InvoiceForm({ id }: { id?: string }) {
   const save = async () => {
     setBusy(true); setErr(null);
     const body: any = { vendor_id: f.vendor_id, invoice_number: f.invoice_number, invoice_date: f.invoice_date, equipment_id: f.equipment_id || null, odometer: f.odometer || null, work_description: f.work_description || null,
-      service_type: f.service_type || 'shop', service_location: f.service_type === 'road_service' ? (f.service_location || null) : null,
+      service_type: f.service_type || 'shop', service_location: f.service_location || null, parts_description: f.parts_description || null, notes: f.notes || null,
       parts_cents: toCents(f.parts) || 0, labor_cents: toCents(f.labor) || 0, tax_cents: toCents(f.tax) || 0, other_cents: toCents(f.other) || 0, total_cents: toCents(f.total),
       due_date: f.due_date || null, warranty_claim: !!f.warranty_claim, work_order_id: f.work_order_id || null, file_ids: files.map((x) => x.id), duplicate_override_reason: dup && override ? override : null };
     if (!Number.isFinite(body.total_cents) || body.total_cents <= 0) { setErr(new Error('Enter the invoice total.')); setBusy(false); return; }
@@ -98,7 +98,7 @@ export function InvoiceForm({ id }: { id?: string }) {
             <button key={k} type="button" onClick={() => setF({ ...f, service_type: k })}
               className={cx('rounded-lg border p-3 text-left', f.service_type === k ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-500' : 'border-slate-200 bg-white hover:bg-slate-50')}>
               <div className="font-semibold text-slate-900">{t}</div><div className="text-xs text-slate-500">{sub}</div></button>))}</div>
-          {f.service_type === 'road_service' && <Field label="Where did it happen? (city / highway / mile marker)" className="mt-3"><Input value={f.service_location || ''} onChange={set('service_location')} placeholder="e.g. I-80 MM 142, Joliet IL" /></Field>}
+          <Field label={f.service_type === 'road_service' ? 'Where did it happen? (city / highway / mile marker)' : 'Where (shop name / city)'} className="mt-3"><Input value={f.service_location || ''} onChange={set('service_location')} placeholder={f.service_type === 'road_service' ? 'e.g. I-80 MM 142, Joliet IL' : "e.g. Rush Truck Center, Chicago IL"} /></Field>
         </Card>
         {!id && <Card title="Invoice photo / PDF"><PhotoPicker value={files} onChange={setFiles} accept="image/*,application/pdf" label="Add file" capture={false} /></Card>}
         <Card>
@@ -115,6 +115,8 @@ export function InvoiceForm({ id }: { id?: string }) {
             <Field label="Odometer on invoice"><Input inputMode="numeric" value={f.odometer || ''} onChange={(e) => setF({ ...f, odometer: e.target.value.replace(/\D/g, '') })} /></Field>
             {f.equipment_id && <Field label="Linked work order" className="sm:col-span-2"><Select value={f.work_order_id || ''} onChange={set('work_order_id')}><option value="">None</option>{(wos || []).map((w) => <option key={w.id} value={w.id}>#{w.wo_number} — {w.description} ({label(w.status)})</option>)}</Select></Field>}
             <Field label="What was done on the truck" required={!id} className="sm:col-span-2"><Textarea rows={4} value={f.work_description || ''} onChange={set('work_description')} placeholder={f.service_type === 'road_service' ? 'e.g. Tire blowout — replaced steer tire, service call + 1 tire' : 'e.g. Replaced DEF sensor, oil change, 2 brake chambers'} /></Field>
+            <Field label="Parts used" className="sm:col-span-2" hint="Part names / numbers — helps when the same thing breaks again"><Textarea rows={2} value={f.parts_description || ''} onChange={set('parts_description')} placeholder="e.g. 1× DEF sensor 4326861, 2× brake chamber 30/30, oil filter LF9080" /></Field>
+            <Field label="Why / notes" className="sm:col-span-2"><Textarea rows={2} value={f.notes || ''} onChange={set('notes')} placeholder="e.g. Check engine light, driver reported low power; warranty claim pending…" /></Field>
           </div>
         </Card>
         <Card title="Amounts">
@@ -164,7 +166,7 @@ export function InvoiceDetail({ id }: { id: string }) {
           actions={<>
             {i.status === 'submitted' && can('invoices.approve') && <><Button variant="success" icon={<LuCheck />} onClick={async () => { setErr(null); try { await post(`/api/invoices/${id}/approve`); reload(); toast('Approved'); } catch (e) { setErr(e); } }}>Approve</Button><Button variant="danger" onClick={() => setReject(true)}>Reject</Button></>}
             {i.status === 'approved' && can('invoices.approve') && <Button variant="success" onClick={() => setPay(true)}>Mark paid</Button>}
-            {['submitted', 'rejected'].includes(i.status) && can('invoices.enter') && <Button variant="secondary" onClick={() => navigate(`/invoices/${id}/edit`)}>Edit</Button>}
+            {(['submitted', 'rejected'].includes(i.status) ? can('invoices.enter') : can('invoices.approve')) && <Button variant="secondary" onClick={() => navigate(`/invoices/${id}/edit`)}>Edit</Button>}
             {i.status !== 'paid' && can('invoices.approve') && <Button variant="ghost" onClick={() => setDel(true)}>Delete</Button>}
           </>} />
         <ErrorBox error={err} />
@@ -172,7 +174,9 @@ export function InvoiceDetail({ id }: { id: string }) {
         <div className="mt-2 grid gap-4 lg:grid-cols-3">
           <div className="space-y-4 lg:col-span-2">
             <Card title="Invoice file"><FileThumbs files={i.files} /></Card>
-            <Card title={`What was done · ${serviceTypeText(i.service_type)}`}>{i.service_location && <p className="mb-2 text-sm text-slate-500">📍 {i.service_location}</p>}<p className="whitespace-pre-wrap text-slate-800">{i.work_description || '—'}</p></Card>
+            <Card title={`What was done · ${serviceTypeText(i.service_type)}`}>{i.service_location && <p className="mb-2 text-sm text-slate-500">📍 {i.service_location}</p>}<p className="whitespace-pre-wrap text-slate-800">{i.work_description || '—'}</p>
+              {i.parts_description && <p className="mt-3 whitespace-pre-wrap text-sm"><b>Parts:</b> {i.parts_description}</p>}
+              {i.notes && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600"><b>Notes:</b> {i.notes}</p>}</Card>
             <History table="invoices" id={i.id} />
           </div>
           <div className="space-y-4">
