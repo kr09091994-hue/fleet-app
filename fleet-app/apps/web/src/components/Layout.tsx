@@ -2,7 +2,7 @@ import { QuickSearch } from './QuickSearch';
 import React, { useEffect, useState } from 'react';
 import {
   LuBell, LuChartColumn, LuClipboardCheck, LuClipboardList, LuContainer, LuEllipsis, LuFileText, LuHouse, LuLayoutDashboard, LuLogOut, LuMapPin,
-  LuReceipt, LuSettings, LuTriangleAlert, LuTruck, LuUser, LuUsers, LuWifiOff, LuWrench, LuSiren, LuX, LuHeartPulse, LuMap,
+  LuReceipt, LuSettings, LuTriangleAlert, LuTruck, LuUser, LuUsers, LuWifiOff, LuWrench, LuSiren, LuX, LuHeartPulse, LuMap, LuCpu,
 } from 'react-icons/lu';
 import { useAuth } from '../lib/auth';
 import { useApi, useOnline } from '../lib/hooks';
@@ -19,7 +19,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [queued, setQueued] = useState(pendingItems().length);
   useEffect(() => onQueueChange(() => setQueued(pendingItems().length)), []);
-  const { data: alertCount } = useApi<{ new: number; high: number }>(can('alerts.view') ? '/api/alerts/count' : null, { poll: 60_000 });
+  const { data: alertCount } = useApi<{ new: number; high: number; fault_units?: number }>(can('alerts.view') ? '/api/alerts/count' : null, { poll: 60_000 });
   const { data: notes } = useApi<{ unread: number }>('/api/notifications', { poll: 60_000 });
   const { data: dash } = useApi<any>(!isDriverOnly ? '/api/dashboard' : null, { poll: 120_000 });
   const c = dash?.cards;
@@ -39,7 +39,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/pm', label: 'PM & Inspections', icon: <LuClipboardCheck />, perm: 'pm.view', badge: c?.pm_overdue, badgeTone: 'red' },
     { to: '/yard', label: 'Yard Check', icon: <LuClipboardList />, any: ['yard.submit', 'yard.view'], badge: c && !c.yard_done_today ? 1 : 0, badgeTone: 'red' },
     { to: '/invoices', label: 'Invoices', icon: <LuReceipt />, perm: 'invoices.view', badge: can('invoices.approve') ? c?.invoices_to_approve : 0, badgeTone: 'blue' },
-    { to: '/alerts', label: 'Alerts', icon: <LuBell />, perm: 'alerts.view', badge: alertCount?.new, badgeTone: alertCount?.high ? 'red' : 'blue' },
+    { to: '/alerts', label: 'Driving alerts', icon: <LuBell />, perm: 'alerts.view', badge: alertCount?.new, badgeTone: alertCount?.high ? 'red' : 'blue' },
+    { to: '/faults', label: 'Fault codes', icon: <LuCpu />, perm: 'alerts.view', badge: alertCount?.fault_units, badgeTone: 'red' },
     { to: '/documents', label: 'Documents', icon: <LuFileText />, perm: 'documents.view', badge: (c?.docs_expired || 0) + (c?.driver_docs_expiring || 0) || c?.docs_expiring, badgeTone: c?.docs_expired ? 'red' : 'blue' },
     { to: '/reports', label: 'Reports', icon: <LuChartColumn />, any: ['reports.ops', 'reports.maintenance'] },
     { to: '/settings', label: 'Settings', icon: <LuSettings />, any: ['settings.manage', 'users.managePartial', 'pm.configure'] },
