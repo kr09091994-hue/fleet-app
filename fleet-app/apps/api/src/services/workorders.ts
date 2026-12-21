@@ -39,13 +39,27 @@ async function assertEditable(db: Db, id: string) {
   return wo;
 }
 
+/**
+ * Totals: subtotal = parts + labor; then + taxes + fees − discounts (each a % of the subtotal or a $ amount).
+ * If someone typed in the total by hand (total_override_cents), that is the total.
+ */
 export async function recalcTotals(db: Db, id: string) {
   await q(
-    `UPDATE work_orders w SET
-        parts_cost_cents = COALESCE((SELECT round(sum(qty * unit_cost_cents))::int FROM work_order_parts p WHERE p.work_order_id = w.id AND p.deleted_at IS NULL), 0),
-        total_cost_cents = COALESCE((SELECT round(sum(qty * unit_cost_cents))::int FROM work_order_parts p WHERE p.work_order_id = w.id AND p.deleted_at IS NULL), 0)
-                           + round(w.labor_hours * w.labor_rate_cents)::int
-      WHERE w.id = $1`, [id], db);
+    `WITH s AS (
+        SELECT w.id,
+          COALESCE((SELECT round(sum(qty * unit_cost_cents))::int FROM work_order_parts p WHERE p.work_order_id = w.id AND p.deleted_at IS NULL), 0) AS parts,
+          round(w.labor_hours * w.labor_rate_cents)::int AS labor
+        FROM work_orders w WHERE w.id = $1),
+      c AS (
+        SELECT s.id, s.parts, s.parts + s.labor AS sub,
+          CASE WHEN w.tax_mode = 'pct' THEN round((s.parts + s.labor) * w.tax_value / 100) ELSE round(w.tax_value * 100) END::int AS tax,
+          CASE WHEN w.fee_mode = 'pct' THEN round((s.parts + s.labor) * w.fee_value / 100) ELSE round(w.fee_value * 100) END::int AS fee,
+          CASE WHEN w.discount_mode = 'pct' THEN round((s.parts + s.labor) * w.discount_value / 100) ELSE round(w.discount_value * 100) END::int AS disc
+        FROM s JOIN work_orders w ON w.id = s.id)
+     UPDATE work_orders w SET parts_cost_cents = c.parts, subtotal_cents = c.sub, tax_cents = c.tax, fee_cents = c.fee, discount_cents = c.disc,
+        calculated_total_cents = GREATEST(c.sub + c.tax + c.fee - c.disc, 0),
+        total_cost_cents = COALESCE(w.total_override_cents, GREATEST(c.sub + c.tax + c.fee - c.disc, 0))
+     FROM c WHERE w.id = c.id`, [id], db);
 }
 
 export async function updateWorkOrder(db: Db, ctx: C, id: string, patch: any) {
