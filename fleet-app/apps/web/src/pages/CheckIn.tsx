@@ -94,7 +94,7 @@ export function CheckInOut() {
       )}
       {!loading && others.length > 0 && (
         <>
-          <div className="mb-2 mt-6 text-sm font-semibold text-slate-600">{out ? 'Other units — the app shows them as already out on the road' : 'Other units — the app shows them as in the yard'} ({others.length})</div>
+          <div className="mb-2 mt-6 text-sm font-semibold text-slate-600">{out ? 'Other units (the app shows them out on the road) — you can still check them OUT' : 'Other units (the app shows them in the yard) — you can still check them IN'} ({others.length})</div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
             {others.map((u) => (
               <button key={u.id} onClick={() => setUnitId(u.id)} className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-left transition active:scale-[0.98]">
@@ -155,16 +155,12 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
   if (loadErr) return <><PageHeader title="Check In / Out" /><ErrorBox error={loadErr} /><Button variant="secondary" className="mt-3" onClick={onBack}>Back</Button></>;
   if (!info) return <Spinner />;
   const eq = info.equipment;
-  const type: 'out' | 'in' = info.checkedOut ? 'in' : 'out';
-  const outByOther = info.checkedOut && eq.out_driver_id !== user?.driverId && !onBehalf;
-  if (want && want !== type && !done) return (
-    <div className="mx-auto max-w-md py-8 text-center">
-      <div className="text-5xl">⚠️</div>
-      <h1 className="mt-3 text-xl font-bold">Unit {eq.unit_number} {want === 'in' ? 'is not checked out' : 'is already checked out'}</h1>
-      <p className="mt-2 text-slate-600">{want === 'in' ? 'It is in the yard, so it can only be checked OUT.' : 'It is out on the road, so it can only be checked IN.'}</p>
-      <div className="mt-6 flex flex-col gap-2"><Button size="lg" variant={type === 'out' ? 'primary' : 'success'} onClick={() => onSwitch?.(type)}>{type === 'out' ? `Check OUT unit ${eq.unit_number}` : `Check IN unit ${eq.unit_number}`}</Button><Button variant="secondary" size="lg" onClick={onBack}>Pick another unit</Button></div>
-    </div>
-  );
+  // The person decides Check IN or Check OUT; the app's own idea of where the truck is only shows as a note.
+  const type: 'out' | 'in' = want ?? (info.checkedOut ? 'in' : 'out');
+  const outByOther = type === 'in' && info.checkedOut && eq.out_driver_id !== user?.driverId && !onBehalf;
+  const mismatch = want && want !== (info.checkedOut ? 'in' : 'out')
+    ? (want === 'in' ? `The app had unit ${eq.unit_number} in the yard. It will now be recorded as checked IN.` : `The app had unit ${eq.unit_number} out on the road. That old trip will be closed and this check-out recorded.`)
+    : '';
   const samsaraOdo = eq.current_odometer;
   const odoNum = odo ? Number(odo.replace(/[,\s]/g, '')) : null;
   const unanswered = Object.values(checks).filter((c) => c.ok === null).length;
@@ -237,6 +233,7 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
           <Button variant="secondary" className="mt-3" onClick={onBack}>Pick another unit</Button>
         </div>
       )}
+      {mismatch && <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">ℹ️ {mismatch}</div>}
       {outByOther && <ErrorBox error={{ message: 'This unit is checked out by another driver. Ask dispatch if you need to check it in.' }} />}
 
       {!blocked && !outByOther && (
