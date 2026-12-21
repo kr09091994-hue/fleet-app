@@ -27,8 +27,11 @@ export function registerRecords(r: Router) {
     if (ctx.query.equipment_id) { p.push(ctx.query.equipment_id); where.push(`s.equipment_id = $${p.length}`); }
     if (ctx.query.from) { p.push(ctx.query.from); where.push(`s.occurred_at >= $${p.length}::date`); }
     if (ctx.query.to) { p.push(ctx.query.to); where.push(`s.occurred_at < $${p.length}::date + 1`); }
+    if (ctx.query.kind === 'fault') where.push(`s.category = 'fault'`);
+    else if (ctx.query.kind === 'driving') where.push(`s.category <> 'fault'`);
+    if (ctx.query.search) { p.push(`%${ctx.query.search.trim()}%`); where.push(`(e.unit_number ILIKE $${p.length} OR d.name ILIKE $${p.length} OR s.event_type ILIKE $${p.length} OR s.description ILIKE $${p.length})`); }
     if (ctx.query.id) { p.push(ctx.query.id); where.splice(0, where.length, `s.id = $${p.length}`); }
-    const limit = Math.min(Number(ctx.query.limit) || 200, 500);
+    const limit = Math.min(Number(ctx.query.limit) || 200, ctx.query.equipment_id ? 3000 : 500);
     return q(`SELECT s.id, s.event_type, s.category, s.severity, s.occurred_at, s.lat, s.lng, s.address, s.description, s.video_url, s.status, s.reviewed_at, s.action, s.action_note,
       s.work_order_id, s.defect_id, s.driver_id, s.equipment_id, d.name AS driver_name, e.unit_number, u.name AS reviewed_by_name
       FROM samsara_events s LEFT JOIN drivers d ON d.id = s.driver_id LEFT JOIN equipment e ON e.id = s.equipment_id LEFT JOIN users u ON u.id = s.reviewed_by
@@ -37,7 +40,48 @@ export function registerRecords(r: Router) {
 
   r.get('/api/alerts/count', async (ctx) => {
     if (!hasPerm(ctx, 'alerts.view')) return { new: 0 };
-    return one(`SELECT count(*)::int AS new, count(*) FILTER (WHERE severity = 'high')::int AS high FROM samsara_events WHERE status = 'new'`);
+    // "new"/"high" = driving & safety alerts; fault codes are counted on their own.
+    return one(`SELECT count(*) FILTER (WHERE category <> 'fault')::int AS new, count(*) FILTER (WHERE category <> 'fault' AND severity = 'high')::int AS high,
+      count(*) FILTER (WHERE category = 'fault')::int AS fault_new, count(DISTINCT equipment_id) FILTER (WHERE category = 'fault')::int AS fault_units
+      FROM samsara_events WHERE status = 'new'`);
+  });
+
+  // Alerts grouped by unit: engine fault codes (kind=fault) or driving & safety events (kind=driving).
+  // With equipment_id (or "none" for events with no unit) it returns that one unit: totals per type and every event.
+  r.get('/api/alerts/units', perm('alerts.view'), async (ctx) => {
+    const kind = ctx.query.kind === 'fault' ? 'fault' : 'driving';
+    const p: unknown[] = []; const where = [kind === 'fault' ? `s.category = 'fault'` : `s.category <> 'fault'`];
+    const days = Number(ctx.query.days) || 0;
+    if (days > 0) { p.push(days); where.push(`s.occurred_at > now() - ($${p.length} || ' days')::interval`); }
+    if (ctx.query.status && ctx.query.status !== 'all') { p.push(ctx.query.status.split(',')); where.push(`s.status = ANY($${p.length}::text[])`); }
+    const one_ = ctx.query.equipment_id;
+    if (one_ === 'none') where.push('s.equipment_id IS NULL');
+    else if (one_) { p.push(one_); where.push(`s.equipment_id = $${p.length}`); }
+    if (ctx.query.search) { p.push(`%${ctx.query.search.trim()}%`); where.push(`(e.unit_number ILIKE $${p.length} OR d.name ILIKE $${p.length} OR s.event_type ILIKE $${p.length} OR s.description ILIKE $${p.length})`); }
+    const rows = await q(`SELECT s.id, s.equipment_id, e.unit_number, e.make, e.model, d.name AS driver_name, s.event_type, s.category, s.description, s.severity, s.status, s.occurred_at, s.address, s.lat, s.lng, s.video_url
+      FROM samsara_events s LEFT JOIN equipment e ON e.id = s.equipment_id LEFT JOIN drivers d ON d.id = s.driver_id
+      WHERE ${where.join(' AND ')} ORDER BY s.occurred_at DESC LIMIT 20000`, p);
+    // Fault codes are grouped by the code itself (description, e.g. "SPN 412 FMI 2 — ..."); driving events by their type (Speeding, Rolling Stop...).
+    const typeOf = (x: any) => (kind === 'fault' ? (x.description || x.event_type) : x.event_type);
+    const groups = new Map<string, any>();
+    for (const x of rows) {
+      const key = x.equipment_id || 'none';
+      let g = groups.get(key);
+      if (!g) groups.set(key, (g = { equipment_id: x.equipment_id, unit_number: x.unit_number, make: x.make, model: x.model, total: 0, new_count: 0, high: 0, last_at: x.occurred_at, first_at: x.occurred_at, last_driver: null, drivers: new Set<string>(), types: new Map<string, any>() }));
+      g.total++; if (x.status === 'new') g.new_count++; if (x.severity === 'high') g.high++;
+      if (x.occurred_at < g.first_at) g.first_at = x.occurred_at;
+      if (x.driver_name) { g.drivers.add(x.driver_name); if (!g.last_driver) g.last_driver = x.driver_name; }
+      const t = typeOf(x);
+      const tt = g.types.get(t) || { name: t, count: 0, new_count: 0, last_at: x.occurred_at, first_at: x.occurred_at, severity: x.severity };
+      tt.count++; if (x.status === 'new') tt.new_count++; if (x.occurred_at < tt.first_at) tt.first_at = x.occurred_at;
+      g.types.set(t, tt);
+    }
+    const units = [...groups.values()].map((g) => ({ ...g, drivers: [...g.drivers], types: [...g.types.values()].sort((a, b) => b.count - a.count) }))
+      .sort((a, b) => +new Date(b.last_at) - +new Date(a.last_at));
+    const totals = new Map<string, number>();
+    for (const x of rows) { const t = kind === 'fault' ? 'Fault codes' : x.event_type; totals.set(t, (totals.get(t) || 0) + 1); }
+    return { kind, units, total: rows.length, by_type: [...totals.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+      events: one_ ? rows.slice(0, 3000) : undefined };
   });
 
   r.post('/api/alerts/:id/review', perm('alerts.view'), async (ctx) => {
