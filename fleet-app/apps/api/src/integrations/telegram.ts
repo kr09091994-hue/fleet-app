@@ -12,13 +12,27 @@ import { readStored } from '../lib/storage.js';
 export const telegramEnabled = () => !!config.telegram.botToken;
 
 async function call(method: string, body: Record<string, unknown>) {
-  const r = await fetch(`https://api.telegram.org/bot${config.telegram.botToken}/${method}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  });
-  const j: any = await r.json().catch(() => ({}));
-  if (!j.ok) throw new Error(`Telegram ${method}: ${j.description || r.status}`);
+  let r: Response | undefined;
+  // Railway's network sometimes drops one request ("fetch failed"): try up to 3 times before giving up.
+  for (let i = 0; i < 3; i++) {
+    try {
+      r = await fetch(`https://api.telegram.org/bot${config.telegram.botToken}/${method}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
+      });
+      break;
+    } catch (e) { if (i === 2) throw e; await new Promise((res) => setTimeout(res, 1500 * (i + 1))); }
+  }
+  const j: any = await r!.json().catch(() => ({}));
+  if (!j.ok) {
+    const err: any = new Error(`Telegram ${method}: ${j.description || r!.status}`);
+    err.migrateTo = j.parameters?.migrate_to_chat_id; // a group became a supergroup and got a new id
+    throw err;
+  }
   return j.result;
 }
+
+/** Last send result per linked chat (shown in Settings → Telegram). */
+export const chatHealth = new Map<string, { ok: boolean; error?: string; at: string }>();
 
 // ── Check-in / check-out bot (its own token and its own linked chats; falls back to the main bot) ──
 export const checkinBotEnabled = () => !!config.telegram.checkinToken;
@@ -76,7 +90,17 @@ export async function botUsername() {
   return botName;
 }
 
-export async function sendTo(chatId: number | string, text: string) {
+export async function sendTo(chatId: number | string, text: string): Promise<void> {
+  try { await sendToOnce(chatId, text); }
+  catch (e: any) {
+    if (!e.migrateTo) throw e;
+    // The group was upgraded to a supergroup: move the link to the new id and send again.
+    await q(`UPDATE telegram_chats SET chat_id = $2 WHERE chat_id = $1`, [chatId, e.migrateTo]).catch(() => {});
+    console.log(`[telegram] chat …${String(chatId).slice(-4)} moved to supergroup …${String(e.migrateTo).slice(-4)}`);
+    await sendToOnce(e.migrateTo, text);
+  }
+}
+async function sendToOnce(chatId: number | string, text: string) {
   // Telegram limit is 4096 chars per message
   for (let i = 0; i < text.length; i += 3900) {
     await call('sendMessage', { chat_id: chatId, text: text.slice(i, i + 3900), parse_mode: 'HTML', disable_web_page_preview: true });
@@ -89,7 +113,11 @@ export async function broadcast(text: string, db: Db = pool) {
   const chats = await q(`SELECT chat_id FROM telegram_chats WHERE active`, [], db);
   let sent = 0;
   for (const c of chats) {
-    try { await sendTo(c.chat_id, text); sent++; } catch (e) { console.error('[telegram]', (e as Error).message); }
+    try { await sendTo(c.chat_id, text); sent++; chatHealth.set(String(c.chat_id), { ok: true, at: new Date().toISOString() }); }
+    catch (e) {
+      chatHealth.set(String(c.chat_id), { ok: false, error: (e as Error).message, at: new Date().toISOString() });
+      console.error(`[telegram] chat …${String(c.chat_id).slice(-4)}:`, (e as Error).message);
+    }
   }
   return sent;
 }
@@ -254,6 +282,15 @@ export async function pollUpdates() {
   if (updates.length) {
     const check = Number((await one(`SELECT value FROM settings WHERE key = 'telegram_offset'`))?.value ?? 0);
     if (check !== lastOffset) console.error(`[telegram] offset did not save: wanted ${lastOffset}, database has ${check}`);
+  }
+}
+
+/** Check every linked chat without posting a message (shows "typing…" for a moment). */
+export async function probeChats() {
+  const chats = await q(`SELECT chat_id::text FROM telegram_chats WHERE active`);
+  for (const c of chats) {
+    try { await call('sendChatAction', { chat_id: c.chat_id, action: 'typing' }); chatHealth.set(c.chat_id, { ok: true, at: new Date().toISOString() }); }
+    catch (e: any) { chatHealth.set(c.chat_id, { ok: false, error: e.message + (e.migrateTo ? ` (new id ${e.migrateTo})` : ''), at: new Date().toISOString() }); }
   }
 }
 
