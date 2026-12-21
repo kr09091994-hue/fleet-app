@@ -30,6 +30,8 @@ export type CheckInput = {
   notes?: string | null;
   defects?: { description: string; severity: 'critical' | 'major' | 'minor'; category?: string; photo_ids?: string[] }[];
   photo_ids?: string[];
+  /** Required truck photos, grouped by what they show (Front, Engine, Tire — left steer...). */
+  photo_slots?: { slot: string; photo_ids: string[] }[];
   client_id?: string | null;
   occurred_at?: string | null; // offline submissions carry the original time
 };
@@ -135,6 +137,9 @@ export async function submitCheck(db: Db, ctx: C, d: CheckInput) {
     flagged_reasons: JSON.stringify(flags), client_id: d.client_id ?? null,
   });
   if (d.photo_ids?.length) await q(`UPDATE files SET linked_type = 'check_event', linked_id = $1 WHERE id = ANY($2::uuid[]) AND linked_id IS NULL`, [event.id, d.photo_ids], db);
+  for (const s of d.photo_slots || []) {
+    if (s.photo_ids?.length) await q(`UPDATE files SET linked_type = 'check_event', linked_id = $1, caption = $3 WHERE id = ANY($2::uuid[]) AND (linked_id IS NULL OR linked_id = $1)`, [event.id, s.photo_ids, s.slot.slice(0, 80)], db);
+  }
 
   if (d.type === 'out' && !criticalOnPretrip) {
     await q(`INSERT INTO open_trips (equipment_id, check_out_id, driver_id, trailer_id, out_at) VALUES ($1,$2,$3,$4,$5)`,
