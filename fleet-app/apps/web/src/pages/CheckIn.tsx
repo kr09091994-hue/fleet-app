@@ -34,14 +34,38 @@ const FUEL = [{ v: 100, l: 'Full' }, { v: 75, l: '¾' }, { v: 50, l: '½' }, { v
 export function CheckInOut() {
   const { user, can } = useAuth();
   const [unitId, setUnitId] = useSearchParam('unit');
+  const [mode, setMode] = useSearchParam('mode');
   const { data: units, loading } = useApi<any[]>('/api/equipment?type=tractor,straight_truck,other');
   const [filter, setFilter] = useState('');
-  const shown = (units || []).filter((u) => !['sold', 'inactive'].includes(u.status) && (!filter || u.unit_number.toLowerCase().includes(filter.toLowerCase())));
-  if (unitId) return <CheckForm unitId={unitId} onBack={() => setUnitId('')} />;
+  if (unitId) return <CheckForm unitId={unitId} want={mode === 'in' || mode === 'out' ? mode : undefined} onBack={() => setUnitId('')} onSwitch={(m) => setMode(m)} />;
+  // Step 1: what is the driver doing?
+  if (mode !== 'in' && mode !== 'out') return (
+    <div className="mx-auto max-w-xl">
+      <PageHeader title="Check In / Out" subtitle="What are you doing?" />
+      <div className="grid gap-4">
+        <button onClick={() => setMode('out')} className="rounded-2xl bg-blue-600 p-6 text-left text-white shadow active:scale-[0.99]">
+          <div className="text-3xl font-bold">🚛 Check OUT</div><div className="mt-1 text-blue-100">I'm taking a truck out of the yard</div></button>
+        <button onClick={() => setMode('in')} className="rounded-2xl bg-emerald-600 p-6 text-left text-white shadow active:scale-[0.99]">
+          <div className="text-3xl font-bold">🅿️ Check IN</div><div className="mt-1 text-emerald-100">I'm bringing a truck back to the yard</div></button>
+      </div>
+      <p className="mt-4 text-center text-sm text-slate-500">You'll take photos of the truck. They go to the Telegram group automatically.</p>
+      {!can('checkin.submit') && <p className="mt-4 text-sm text-slate-500">You don't have permission to check units in or out.</p>}
+    </div>
+  );
+  // Step 2: which unit?
+  const out = mode === 'out';
+  const all = (units || []).filter((u) => !['sold', 'inactive'].includes(u.status));
+  const fits = all.filter((u) => (out ? !u.current_driver : !!u.current_driver));
+  const shown = fits.filter((u) => !filter || u.unit_number.toLowerCase().includes(filter.toLowerCase()))
+    .sort((a, b) => Number(b.current_driver_id === user?.driverId) - Number(a.current_driver_id === user?.driverId) || a.unit_number.localeCompare(b.unit_number, undefined, { numeric: true }));
   return (
     <>
-      <PageHeader title="Check In / Out" subtitle="Pick the truck" />
-      <Input placeholder="Search unit number…" value={filter} onChange={(e) => setFilter(e.target.value)} className="mb-3" inputMode="search" />
+      <button onClick={() => { setMode(''); setFilter(''); }} className="mb-2 text-sm font-medium text-blue-700">← Check in or out</button>
+      <div className={cx('mb-3 rounded-2xl p-4 text-white shadow', out ? 'bg-blue-600' : 'bg-emerald-600')}>
+        <div className="text-2xl font-bold">{out ? '🚛 Check OUT' : '🅿️ Check IN'}</div>
+        <div className="text-sm opacity-90">{out ? 'Which unit are you taking?' : 'Which unit are you bringing back?'}</div>
+      </div>
+      <Input placeholder="Type the unit number…" value={filter} onChange={(e) => setFilter(e.target.value)} className="mb-3 text-lg" inputMode="search" />
       {loading ? <Spinner /> : (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
           {shown.map((u) => {
@@ -59,15 +83,17 @@ export function CheckInOut() {
               </button>
             );
           })}
-          {!shown.length && <p className="col-span-full py-8 text-center text-sm text-slate-500">No units match.</p>}
+          {!shown.length && <p className="col-span-full py-8 text-center text-sm text-slate-500">{filter ? 'No units match.' : out ? 'No trucks available to check out.' : 'No trucks are checked out right now.'}</p>}
         </div>
       )}
-      {!can('checkin.submit') && <p className="mt-4 text-sm text-slate-500">You don't have permission to check units in or out.</p>}
+      {filter && !shown.length && all.some((u) => u.unit_number.toLowerCase().includes(filter.toLowerCase())) && (
+        <p className="mt-2 text-center text-sm text-amber-700">That unit is {out ? 'already checked out — choose Check IN instead' : 'not checked out — choose Check OUT instead'}. <button className="font-semibold underline" onClick={() => setMode(out ? 'in' : 'out')}>Switch</button></p>
+      )}
     </>
   );
 }
 
-function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
+function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 'in' | 'out'; onBack: () => void; onSwitch?: (m: 'in' | 'out') => void }) {
   const { user, can } = useAuth();
   const geo = useGeo();
   const [info, setInfo] = useState<any>(null);
@@ -114,6 +140,14 @@ function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
   const eq = info.equipment;
   const type: 'out' | 'in' = info.checkedOut ? 'in' : 'out';
   const outByOther = info.checkedOut && eq.out_driver_id !== user?.driverId && !onBehalf;
+  if (want && want !== type && !done) return (
+    <div className="mx-auto max-w-md py-8 text-center">
+      <div className="text-5xl">⚠️</div>
+      <h1 className="mt-3 text-xl font-bold">Unit {eq.unit_number} {want === 'in' ? 'is not checked out' : 'is already checked out'}</h1>
+      <p className="mt-2 text-slate-600">{want === 'in' ? 'It is in the yard, so it can only be checked OUT.' : 'It is out on the road, so it can only be checked IN.'}</p>
+      <div className="mt-6 flex flex-col gap-2"><Button size="lg" variant={type === 'out' ? 'primary' : 'success'} onClick={() => onSwitch?.(type)}>{type === 'out' ? `Check OUT unit ${eq.unit_number}` : `Check IN unit ${eq.unit_number}`}</Button><Button variant="secondary" size="lg" onClick={onBack}>Pick another unit</Button></div>
+    </div>
+  );
   const samsaraOdo = eq.current_odometer;
   const odoNum = odo ? Number(odo.replace(/[,\s]/g, '')) : null;
   const unanswered = Object.values(checks).filter((c) => c.ok === null).length;

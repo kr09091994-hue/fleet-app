@@ -330,9 +330,9 @@ function Telegram() {
   if (loading || !data) return <Spinner />;
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      <Card title="Telegram oil change bot">
+      <Card title="Telegram bot — oil changes & check-in photos">
         <div className="space-y-3 text-sm">
-          <KV items={[['Bot token', data.enabled ? <Badge tone="green">Connected</Badge> : <Badge tone="red">Not set</Badge>], ['Linked chats', data.chats.filter((c: any) => c.active).length]]} />
+          <KV items={[['Bot token', data.enabled ? <Badge tone="green">Connected</Badge> : <Badge tone="red">Not set</Badge>], ['Bot', data.bot ? <a className="font-semibold text-blue-700" href={`https://t.me/${data.bot}`} target="_blank" rel="noreferrer">@{data.bot}</a> : '—'], ['Linked chats', data.chats.filter((c: any) => c.active).length]]} />
           {!data.enabled && <p className="rounded-lg bg-slate-50 p-3 text-slate-600">In Telegram, message <b>@BotFather</b> → <code>/newbot</code> → pick a name. Copy the token it gives you into Railway as <code>TELEGRAM_BOT_TOKEN</code> (fleet-app → Variables), then redeploy.</p>}
           <div className="rounded-lg border border-blue-200 bg-blue-50 p-3">
             <div className="text-slate-700">To link your Telegram, open your bot and send:</div>
@@ -340,6 +340,7 @@ function Telegram() {
             <button className="mt-1 text-xs font-semibold text-blue-700" onClick={async () => { await post('/api/telegram/code'); reload(); }}>Make a new code</button>
           </div>
           <p className="text-slate-600">The bot messages linked chats when a truck is <b>3,000 miles</b> from its oil change, again if it goes <b>overdue</b>, and every morning while anything is due. Commands: <code>/oil</code>, <code>/all</code>, <code>/unit 103</code>, <code>/done 103</code>.</p>
+          <p className="text-slate-600">It also sends every <b>check-out and check-in</b> right away: unit, driver, miles, fuel, damage, and all the truck photos. To get them in a group: add the bot to the group, then send the <code>/start</code> code above in the group.</p>
           <ErrorBox error={err} />
           <Button disabled={!data.enabled} onClick={async () => { setErr(null); try { const r = await post('/api/telegram/test'); toast(`Sent to ${r.sent} chat(s)`); } catch (e) { setErr(e); } }}>Send oil change summary now</Button>
         </div>
