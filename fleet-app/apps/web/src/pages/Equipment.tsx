@@ -166,6 +166,7 @@ export function EquipmentDetail({ id }: { id: string }) {
   useEffect(() => { if (statusModal === 'inactive' || statusModal === 'sold') setEffDate(new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' })); }, [statusModal]);
   const [odoModal, setOdoModal] = useState(false);
   const [baseline, setBaseline] = useState<any>(null);
+  const [oilModal, setOilModal] = useState<'' | 'new' | 'edit'>('');
   return (
     <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => {
       const { equipment: e, defects, workOrders, pm, checks, documents, alerts, inspections, invoices, downtime, odometer, cost } = data;
@@ -187,9 +188,10 @@ export function EquipmentDetail({ id }: { id: string }) {
             <Stat label="Odometer" value={<span className="text-2xl">{num(e.current_odometer)}</span>} sub={e.odometer_updated_at ? `updated ${ago(e.odometer_updated_at)}` : undefined} />
             <Stat label="Driver" value={<span className="text-lg">{e.current_driver || (e.status === 'parked' ? 'Parked' : ['inactive', 'sold'].includes(e.status) ? label(e.status) : 'In yard')}</span>} sub={e.current_driver_phone ? <a href={`tel:${e.current_driver_phone}`} className="text-blue-700">{phone(e.current_driver_phone)}</a> : e.out_at ? `out since ${dateTime(e.out_at)}` : inYard(e) ? <YardReady e={e} /> : undefined} />
             <Stat label="Open defects" value={openDefects.length} tone={e.critical_defects ? 'red' : openDefects.length ? 'yellow' : 'green'} />
-            {!['trailer', 'reefer'].includes(e.type) && e.oil_status ? <Stat label="Oil change" tone={e.oil_status === 'overdue' ? 'red' : e.oil_status === 'due_soon' ? 'yellow' : undefined}
+            {!['trailer', 'reefer'].includes(e.type) && e.oil_status ? <Stat label="Oil change" onClick={can('pm.inspect') ? () => setOilModal('new') : undefined} tone={e.oil_status === 'overdue' ? 'red' : e.oil_status === 'due_soon' ? 'yellow' : undefined}
               value={<span className="text-2xl">{e.oil_miles_left == null ? '—' : e.oil_miles_left < 0 ? `${num(-e.oil_miles_left)} over` : `${num(e.oil_miles_left)} mi`}</span>}
-              sub={e.oil_miles_left == null ? (e.oil_status === 'unknown' ? 'Set last oil change (PM tab)' : 'Waiting for mileage') : e.oil_miles_left < 0 ? 'OVERDUE — change oil now' : e.oil_status === 'due_soon' ? 'left — due soon' : 'left until oil change'} />
+              sub={<>{e.oil_miles_left == null ? (e.oil_status === 'unknown' ? 'No oil change recorded yet' : 'Waiting for mileage') : e.oil_miles_left < 0 ? 'OVERDUE — change oil now' : e.oil_status === 'due_soon' ? 'left — due soon' : 'left until oil change'}
+                {can('pm.inspect') && <span className="mt-1 block font-semibold text-blue-700">🛢 Tap to record / edit oil change</span>}</>} />
               : <Stat label="PM" value={<StatusBadge value={e.pm_status} />} />}
             {cost ? <Stat label="Maintenance cost" value={<span className="text-2xl">{money(cost.total)}</span>} sub={cost.cents_per_mile ? `${money(Math.round(cost.cents_per_mile))} / mile` : undefined} /> : <Stat label="Fuel" value={e.fuel_pct != null ? `${e.fuel_pct}%` : '—'} />}
           </div>
@@ -279,6 +281,8 @@ export function EquipmentDetail({ id }: { id: string }) {
             { key: 'driver_name', header: 'Driver' }, { key: 'odometer', header: 'Odometer', render: (r: any) => miles(r.odometer) }, { key: 'fuel_pct', header: 'Fuel', render: (r: any) => r.fuel_pct != null ? `${r.fuel_pct}%` : '—' },
             { key: 'flag', header: 'Flags', render: (r: any) => r.flagged_reasons?.length ? <Badge tone="yellow">{r.flagged_reasons.map((f: string) => label(f.replace(/_\d+$/, ''))).join(', ')}</Badge> : '' }, { key: 'notes', header: 'Notes' },
             { key: 'photos', header: 'Photos', render: (r: any) => <span className="whitespace-nowrap text-sm font-semibold text-blue-700">{r.photo_count ? `📷 ${r.photo_count}` : <span className="font-normal text-slate-400">No photos</span>}{r.damage_count ? <span className="ml-2 text-red-700">⚠️ {r.damage_count} damage</span> : null}</span> }]} /></Card>}
+          {oilModal && <OilChangeModal unit={e} oil={(pm || []).find((p: any) => /^oil/i.test(p.name || ''))} mode={oilModal} setMode={setOilModal}
+            onClose={() => setOilModal('')} onSaved={(r: any) => { setOilModal(''); toast(`Oil change saved${r.telegram ? ' and sent to Telegram' : ''}.`); reload(); }} />}
           {checkPhotos && <CheckPhotosModal ev={checkPhotos} unit={e.unit_number} onClose={() => setCheckPhotos(null)} />}
           {tab === 'cost' && cost && (
             <div className="space-y-4">
@@ -593,6 +597,85 @@ export function DriverDetail({ id }: { id: string }) {
 }
 
 /** Photos and damage from one check-in / check-out. */
+const OIL_WHERE = [
+  { value: 'shop', label: '🔧 Shop' }, { value: 'road_service', label: '🚐 Road service' },
+  { value: 'yard', label: '🏠 Our yard' }, { value: 'other', label: 'Other' },
+] as const;
+
+/** Record a new oil change, or correct the last one: date, mileage (filled from Samsara for that day), where, notes. */
+function OilChangeModal({ unit, oil, mode, setMode, onClose, onSaved }: { unit: any; oil: any; mode: 'new' | 'edit'; setMode: (m: 'new' | 'edit') => void; onClose: () => void; onSaved: (r: any) => void }) {
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  const lastDay = oil?.last_done_at ? new Date(oil.last_done_at).toISOString().slice(0, 10) : '';
+  const parseNote = (n: string | null) => {
+    const parts = (n || '').split(' · ');
+    const w = ({ 'Shop': 'shop', 'Road service': 'road_service', 'Our yard': 'yard', 'Other': 'other' } as any)[parts[0]];
+    return w ? { where: w, location: parts[1] || '', notes: parts.slice(2).join(' · ') } : { where: '', location: '', notes: n || '' };
+  };
+  const [day, setDay] = useState(today);
+  const [odo, setOdo] = useState('');
+  const [odoHint, setOdoHint] = useState('');
+  const [where, setWhere] = useState<string>('');
+  const [location, setLocation] = useState('');
+  const [notes, setNotes] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  useEffect(() => {
+    if (mode === 'edit' && oil?.last_done_at) {
+      const p = parseNote(oil.last_done_note);
+      setDay(lastDay); setOdo(oil.last_done_odometer != null ? String(oil.last_done_odometer) : ''); setWhere(p.where); setLocation(p.location); setNotes(p.notes); setOdoHint('');
+    } else { setDay(today); setOdo(''); setWhere(''); setLocation(''); setNotes(''); }
+  }, [mode]);
+  // Fill the mileage from Samsara / last reading for the chosen day.
+  useEffect(() => {
+    if (!day || (mode === 'edit' && day === lastDay)) return;
+    let stop = false;
+    import('../lib/api').then(({ get }) => get(`/api/equipment/${unit.id}/odometer-at?date=${day}`)).then((r: any) => {
+      if (stop) return;
+      if (r?.reading != null) { setOdo(String(r.reading)); setOdoHint(`Filled from ${r.source === 'samsara' ? 'Samsara' : 'the last reading'} on ${date(r.recorded_at)}. Change it if the invoice shows different.`); }
+      else { setOdoHint('No mileage reading for that day — type it from the invoice or dash.'); }
+    }).catch(() => {});
+    return () => { stop = true; };
+  }, [day]);
+  const save = async () => {
+    setErr(null);
+    const n = odo ? Number(odo.replace(/[,\s]/g, '')) : null;
+    if (!day) { setErr(new Error('Pick the date.')); return; }
+    if (n === null || !Number.isInteger(n)) { setErr(new Error('Enter the mileage.')); return; }
+    if (!where) { setErr(new Error('Choose where it was done.')); return; }
+    setBusy(true);
+    try { onSaved(await post(`/api/equipment/${unit.id}/oil-change`, { done_on: day, odometer: n, where, location: location.trim() || null, notes: notes.trim() || null, edit: mode === 'edit' })); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal open onClose={onClose} title={`${mode === 'edit' ? 'Edit last oil change' : 'Record oil change'} — Unit ${unit.unit_number}`}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save & send to Telegram'}</Button></>}>
+      <div className="space-y-4">
+        {oil?.last_done_at && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm">
+            <span>Last: <b>{num(oil.last_done_odometer)} mi</b> on <b>{date(oil.last_done_at)}</b>{oil.last_done_note ? ` — ${oil.last_done_note}` : ''}</span>
+            {mode === 'new' ? <button className="font-semibold text-blue-700" onClick={() => setMode('edit')}>✏️ Edit this one</button>
+              : <button className="font-semibold text-blue-700" onClick={() => setMode('new')}>+ New oil change instead</button>}
+          </div>
+        )}
+        <ErrorBox error={err} />
+        <Field label="Date it was done" required><Input type="date" value={day} max={today} onChange={(ev) => setDay(ev.target.value)} /></Field>
+        <Field label="Mileage when it was done" required hint={odoHint || undefined}>
+          <Input inputMode="numeric" value={odo} onChange={(ev) => setOdo(ev.target.value.replace(/[^\d]/g, ''))} className="text-lg font-semibold" placeholder="e.g. 412350" />
+        </Field>
+        <Field label="Where was it done" required>
+          <div className="flex flex-wrap gap-2">{OIL_WHERE.map((o) => (
+            <button key={o.value} type="button" onClick={() => setWhere(o.value)}
+              className={cx('rounded-lg border px-3 py-2 text-sm font-semibold', where === o.value ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-300 bg-white text-slate-700')}>{o.label}</button>
+          ))}</div>
+        </Field>
+        <Field label="Shop name / location" hint="e.g. Love's Joliet IL, TA Gary IN, Speedco…"><Input value={location} onChange={(ev) => setLocation(ev.target.value)} /></Field>
+        <Field label="Notes" hint="Filters changed, invoice #, anything else"><Textarea rows={2} value={notes} onChange={(ev) => setNotes(ev.target.value)} /></Field>
+        <p className="text-xs text-slate-500">Saving resets the oil change countdown from this mileage and posts it to the Telegram group.</p>
+      </div>
+    </Modal>
+  );
+}
+
 function CheckPhotosModal({ ev, unit, onClose }: { ev: any; unit: string; onClose: () => void }) {
   const toast = useToast();
   const { data, loading, error } = useApi<any>(`/api/checkin/${ev.id}/photos`);
