@@ -11,7 +11,7 @@ import { DRIVER_TYPES, ago, date, dateTime, duration, label, miles, money, num, 
 import { useApi, useDebounced } from '../lib/hooks';
 import { Link, navigate, useSearchParam } from '../lib/router';
 import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, LinkButton, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Select, Stat, StatusBadge, Table, Tabs, Textarea, cx, useToast } from '../components/ui';
-import { History } from '../components/widgets';
+import { FileThumbs, History } from '../components/widgets';
 import { DriverContactModal } from '../components/DriverContact';
 import { AttachTrailerModal, TrailerMovesCard, UnattachTrailerModal, trailerWhere } from '../components/TrailerMoves';
 
@@ -157,6 +157,7 @@ export function EquipmentDetail({ id }: { id: string }) {
   const { can } = useAuth();
   const toast = useToast();
   const [tab, setTab] = useSearchParam('tab', 'overview');
+  const [checkPhotos, setCheckPhotos] = useState<any>(null);
   const { data, loading, error, reload } = useApi<any>(`/api/equipment/${id}`);
   const [edit, setEdit] = useState(false);
   const [statusModal, setStatusModal] = useState<string | null>(null);
@@ -273,10 +274,12 @@ export function EquipmentDetail({ id }: { id: string }) {
                 { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }, { key: 'result', header: 'Result', render: (r: any) => <StatusBadge value={r.result} /> }, { key: 'inspector_name', header: 'Inspector' }]} /></Card>
             </div>
           )}
-          {tab === 'checks' && <Card pad={false}><Table rows={checks} empty="No check-ins yet." cols={[
+          {tab === 'checks' && <Card pad={false}><Table rows={checks} empty="No check-ins yet." onRow={(r: any) => setCheckPhotos(r)} cols={[
             { key: 'occurred_at', header: 'When', render: (r: any) => dateTime(r.occurred_at), mobile: 'title' }, { key: 'type', header: '', render: (r: any) => <StatusBadge value={r.type} text={r.type === 'out' ? 'Out' : 'In'} /> },
             { key: 'driver_name', header: 'Driver' }, { key: 'odometer', header: 'Odometer', render: (r: any) => miles(r.odometer) }, { key: 'fuel_pct', header: 'Fuel', render: (r: any) => r.fuel_pct != null ? `${r.fuel_pct}%` : '—' },
-            { key: 'flag', header: 'Flags', render: (r: any) => r.flagged_reasons?.length ? <Badge tone="yellow">{r.flagged_reasons.map((f: string) => label(f.replace(/_\d+$/, ''))).join(', ')}</Badge> : '' }, { key: 'notes', header: 'Notes' }]} /></Card>}
+            { key: 'flag', header: 'Flags', render: (r: any) => r.flagged_reasons?.length ? <Badge tone="yellow">{r.flagged_reasons.map((f: string) => label(f.replace(/_\d+$/, ''))).join(', ')}</Badge> : '' }, { key: 'notes', header: 'Notes' },
+            { key: 'photos', header: 'Photos', render: (r: any) => <span className="whitespace-nowrap text-sm font-semibold text-blue-700">{r.photo_count ? `📷 ${r.photo_count}` : <span className="font-normal text-slate-400">No photos</span>}{r.damage_count ? <span className="ml-2 text-red-700">⚠️ {r.damage_count} damage</span> : null}</span> }]} /></Card>}
+          {checkPhotos && <CheckPhotosModal ev={checkPhotos} unit={e.unit_number} onClose={() => setCheckPhotos(null)} />}
           {tab === 'cost' && cost && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4"><Stat label="Outside shops" value={money(cost.invoices)} /><Stat label="Internal repairs" value={money(cost.internal)} /><Stat label="Total" value={money(cost.total)} /><Stat label="Cost per mile" value={cost.cents_per_mile ? money(Math.round(cost.cents_per_mile)) : '—'} sub={cost.miles ? `${num(cost.miles)} miles tracked` : undefined} /></div>
@@ -573,5 +576,25 @@ export function DriverDetail({ id }: { id: string }) {
         </>
       );
     }}</Loadable>
+  );
+}
+
+/** Photos and damage from one check-in / check-out. */
+function CheckPhotosModal({ ev, unit, onClose }: { ev: any; unit: string; onClose: () => void }) {
+  const toast = useToast();
+  const { data, loading, error } = useApi<any>(`/api/checkin/${ev.id}/photos`);
+  const [busy, setBusy] = useState(false);
+  return (
+    <Modal open onClose={onClose} title={`Unit ${unit} · ${ev.type === 'out' ? 'Check-out' : 'Check-in'} · ${dateTime(ev.occurred_at)}`}
+      footer={<><Button variant="secondary" loading={busy} onClick={async () => { setBusy(true); try { const r = await post(`/api/checkin/${ev.id}/telegram`); toast(r.sent ? 'Sent to Telegram' : 'Telegram is not connected'); } catch (x) { toast((x as Error).message); } finally { setBusy(false); } }}>Send to Telegram again</Button><Button onClick={onClose}>Close</Button></>}>
+      <Loadable loading={loading && !data} error={error}>{() => (
+        <div className="space-y-4">
+          <div className="text-sm text-slate-600">{ev.driver_name} · {ev.odometer ? `${num(ev.odometer)} mi` : 'no odometer'}{ev.telegram_sent_at ? ` · sent to Telegram ${dateTime(ev.telegram_sent_at)}` : ''}</div>
+          {data.damage.length ? <div className="space-y-2">{data.damage.map((d: any) => <div key={d.id} className="rounded-lg border border-red-200 bg-red-50 p-3"><div className="mb-2 text-sm font-semibold text-red-900">⚠️ {d.description} <StatusBadge value={d.severity} /></div><FileThumbs files={d.files} /></div>)}</div>
+            : <div className="rounded-lg bg-emerald-50 p-2 text-sm font-semibold text-emerald-800">✅ No damage reported</div>}
+          <div><div className="mb-2 text-sm font-semibold text-slate-900">Truck photos ({data.files.length})</div><FileThumbs files={data.files} /></div>
+        </div>
+      )}</Loadable>
+    </Modal>
   );
 }

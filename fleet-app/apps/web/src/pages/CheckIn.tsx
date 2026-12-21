@@ -19,6 +19,16 @@ function useGeo() {
   return pos;
 }
 
+// Every check-in and check-out needs a photo of each of these. They go to the Telegram group as soon as the driver presses the button.
+export const TRUCK_PHOTOS: [string, string][] = [
+  ['Front', 'Whole front of the truck'], ['Driver side', 'Whole left side'], ['Passenger side', 'Whole right side'], ['Back', 'Back of the truck / 5th wheel'],
+  ['Windshield', 'Cracks, chips'], ['Mirrors', 'Both main mirrors'], ['Blind spot mirrors', 'Hood / small mirrors'],
+  ['Engine', 'Open the hood'], ['Odometer / mileage', 'Dash showing the miles'],
+  ['Tire — left steer', 'Front left tire'], ['Tire — right steer', 'Front right tire'],
+  ['Tires — left drive', 'All left rear tires'], ['Tires — right drive', 'All right rear tires'],
+  ['Shocks', 'Front and rear shocks'], ['Service lines', 'Air lines & electric (glad hands)'], ['Mud flaps', 'All mud flaps'], ['Frame', 'Frame / under the truck'],
+];
+
 const FUEL = [{ v: 100, l: 'Full' }, { v: 75, l: '¾' }, { v: 50, l: '½' }, { v: 25, l: '¼' }, { v: 10, l: 'Low' }];
 
 export function CheckInOut() {
@@ -75,6 +85,9 @@ function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
   const [defects, setDefects] = useState<DefectDraft[]>([]);
   const [notes, setNotes] = useState('');
   const [photos, setPhotos] = useState<Photo[]>([]);
+  const [slots, setSlots] = useState<Record<string, Photo[]>>({});
+  const [damage, setDamage] = useState<'' | 'no' | 'yes'>('');
+  const [skipPhotos, setSkipPhotos] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<any>(null);
   const [done, setDone] = useState<any>(null);
@@ -116,7 +129,7 @@ function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
         <p className="mt-2 text-slate-600">
           {done.queued ? 'No signal right now. It will be sent automatically when you are back online.'
             : stopped ? 'You reported a critical defect. The unit is now OUT OF SERVICE and the shop has been notified. Pick another unit or contact dispatch.'
-              : done.result?.defects?.length ? `${done.result.defects.length} problem(s) reported to the shop.` : 'Thanks — all recorded.'}
+              : `${done.result?.defects?.length ? `${done.result.defects.length} damage / problem(s) reported to the shop. ` : 'Thanks — all recorded. '}📷 Photos are being sent to the Telegram group.`}
         </p>
         {done.result?.flags?.some((f: string) => f.startsWith('odometer_jump')) && <p className="mt-2 text-sm text-amber-700">The odometer looked much higher than last time. Dispatch may double-check it.</p>}
         <div className="mt-6 flex flex-col gap-2"><LinkButton to="/" size="lg">Done</LinkButton>{stopped && <Button variant="secondary" size="lg" onClick={onBack}>Pick another unit</Button>}</div>
@@ -131,7 +144,12 @@ function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
     if (trailerMode === 'trailer' && (!trailerId || (trailerId === '__new' && !newTrailer.trim()))) { setErr(new Error('Pick the trailer, or type the trailer number.')); return; }
     if (unanswered) { setErr(new Error(`Answer all ${Object.keys(checks).length} checklist items (${unanswered} left).`)); return; }
     if (odoNum !== null && (!Number.isInteger(odoNum) || odoNum < 0)) { setErr(new Error('Odometer must be a whole number.')); return; }
-    for (const d of defects) if (d.description.trim().length < 3) { setErr(new Error('Describe each problem you added (or remove it).')); return; }
+    const missing = TRUCK_PHOTOS.filter(([s]) => !(slots[s] || []).length).map(([s]) => s);
+    if (!skipPhotos && missing.length) { setErr(new Error(`Take all truck photos first — ${missing.length} missing: ${missing.join(', ')}.`)); return; }
+    if (!damage) { setErr(new Error('Answer "Any damage on the truck?"')); return; }
+    if (damage === 'yes' && !defects.length) { setErr(new Error('Add the damage (what and where) with a photo, or choose "No damage".')); return; }
+    for (const d of defects) if (d.description.trim().length < 3) { setErr(new Error('Describe each damage / problem you added (or remove it).')); return; }
+    if (damage === 'yes') for (const d of defects) if (!d.photos.length) { setErr(new Error('Take a photo of each damage.')); return; }
     const allDefects = [
       ...failed.map(([item, c]) => ({ description: `${item}${c.note ? ': ' + c.note : ''}`, severity: 'major' as const, category: 'pretrip' })),
       ...defects.map((d) => ({ description: d.description.trim(), severity: d.severity, photo_ids: d.photos.map((p) => p.id) })),
@@ -142,6 +160,7 @@ function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
       trailer_number: trailerMode === 'trailer' && trailerId === '__new' ? newTrailer.trim() : null,
       odometer: odoNum, odometer_source: odoNum === null ? undefined : samsaraOdo && odoNum === samsaraOdo ? 'samsara' : samsaraOdo ? 'samsara_corrected' : 'driver',
       fuel_pct: fuel, lat: geo?.lat, lng: geo?.lng, notes: notes || null, photo_ids: photos.map((p) => p.id),
+      photo_slots: TRUCK_PHOTOS.filter(([s]) => (slots[s] || []).length).map(([s]) => ({ slot: s, photo_ids: slots[s].map((p) => p.id) })),
       checklist: Object.entries(checks).map(([item, c]) => ({ item, ok: !!c.ok, ...(c.note ? { note: c.note } : {}) })),
       defects: allDefects, client_id: clientId, occurred_at: new Date().toISOString(),
     };
@@ -209,21 +228,41 @@ function CheckForm({ unitId, onBack }: { unitId: string; onBack: () => void }) {
             </ul>
           </Card>
 
-          <Card title="Other problems or damage">
+          <Card title={`📷 Truck photos — ${TRUCK_PHOTOS.filter(([s]) => (slots[s] || []).length).length} of ${TRUCK_PHOTOS.length}`}>
+            <p className="mb-3 text-sm text-slate-600">Take a photo of each one. They are sent to the Telegram group as soon as you press {type === 'out' ? 'Check OUT' : 'Check IN'}.</p>
+            {onBehalf && !user?.driverId && <label className="mb-3 flex items-center gap-2 rounded-lg bg-slate-50 p-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-blue-600" checked={skipPhotos} onChange={(e) => setSkipPhotos(e.target.checked)} /> Office: no photos this time (driver not here)</label>}
+            <div className="grid gap-3 sm:grid-cols-2">
+              {TRUCK_PHOTOS.map(([s, hint]) => {
+                const has = (slots[s] || []).length > 0;
+                return (
+                  <div key={s} className={cx('rounded-lg border p-2', has ? 'border-emerald-300 bg-emerald-50' : 'border-slate-200')}>
+                    <div className="mb-1 flex items-center justify-between gap-2 text-sm"><b className="text-slate-900">{has ? '✅' : '⬜'} {s}</b><span className="text-right text-xs text-slate-500">{hint}</span></div>
+                    <PhotoPicker value={slots[s] || []} onChange={(p) => setSlots((x) => ({ ...x, [s]: p }))} label="Photo" max={s.startsWith('Tires') ? 6 : 3} />
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+
+          <Card title="Any damage on the truck?">
             <div className="space-y-4">
-              {defects.map((d, i) => (
-                <div key={d.key} className="rounded-lg border border-slate-200 p-3">
-                  <div className="mb-2 flex items-center justify-between"><span className="text-sm font-semibold">Problem {i + 1}</span><button type="button" onClick={() => setDefects(defects.filter((x) => x.key !== d.key))} className="text-slate-400 hover:text-red-600"><LuTrash2 /></button></div>
-                  <Textarea placeholder="Describe the problem" value={d.description} onChange={(e) => setDefects(defects.map((x) => (x.key === d.key ? { ...x, description: e.target.value } : x)))} />
-                  <div className="mt-2"><Segmented value={d.severity} onChange={(v) => setDefects(defects.map((x) => (x.key === d.key ? { ...x, severity: v } : x)))}
-                    options={[{ value: 'minor', label: 'Minor' }, { value: 'major', label: 'Major', tone: 'yellow' }, { value: 'critical', label: 'Unsafe', tone: 'red' }] as any} /></div>
-                  {d.severity === 'critical' && <p className="mt-1 text-xs font-medium text-red-700">Unsafe = the unit should not be driven. It will be put out of service.</p>}
-                  <div className="mt-2"><PhotoPicker value={d.photos} onChange={(p) => setDefects(defects.map((x) => (x.key === d.key ? { ...x, photos: p } : x)))} /></div>
-                </div>
-              ))}
-              <Button type="button" variant="secondary" icon={<LuPlus />} onClick={() => setDefects([...defects, { key: uuid(), description: '', severity: 'major', photos: [] }])}>Add a problem</Button>
+              <Segmented value={damage} onChange={(v: any) => { setDamage(v); if (v === 'yes' && !defects.length) setDefects([{ key: uuid(), description: '', severity: 'major', photos: [] }]); if (v === 'no') setDefects([]); }}
+                options={[{ value: 'no', label: '✅ No damage', tone: 'green' }, { value: 'yes', label: '⚠️ Yes — damage', tone: 'red' }] as any} />
+              {damage === 'yes' && <>
+                {defects.map((d, i) => (
+                  <div key={d.key} className="rounded-lg border border-red-200 bg-red-50/40 p-3">
+                    <div className="mb-2 flex items-center justify-between"><span className="text-sm font-semibold">Damage {i + 1}</span><button type="button" onClick={() => setDefects(defects.filter((x) => x.key !== d.key))} className="text-slate-400 hover:text-red-600"><LuTrash2 /></button></div>
+                    <Textarea placeholder="What is damaged and where? e.g. Cracked windshield, passenger side" value={d.description} onChange={(e) => setDefects(defects.map((x) => (x.key === d.key ? { ...x, description: e.target.value } : x)))} />
+                    <div className="mt-2"><Segmented value={d.severity} onChange={(v) => setDefects(defects.map((x) => (x.key === d.key ? { ...x, severity: v } : x)))}
+                      options={[{ value: 'minor', label: 'Minor' }, { value: 'major', label: 'Major', tone: 'yellow' }, { value: 'critical', label: 'Unsafe', tone: 'red' }] as any} /></div>
+                    {d.severity === 'critical' && <p className="mt-1 text-xs font-medium text-red-700">Unsafe = the unit should not be driven. It will be put out of service.</p>}
+                    <div className="mt-2"><div className="mb-1 text-xs font-semibold text-red-800">Photo of the damage (required)</div><PhotoPicker value={d.photos} onChange={(p) => setDefects(defects.map((x) => (x.key === d.key ? { ...x, photos: p } : x)))} /></div>
+                  </div>
+                ))}
+                <Button type="button" variant="secondary" icon={<LuPlus />} onClick={() => setDefects([...defects, { key: uuid(), description: '', severity: 'major', photos: [] }])}>Add more damage</Button>
+              </>}
               <Field label="Notes (optional)"><Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={type === 'in' ? 'Anything dispatch or the shop should know' : ''} /></Field>
-              <Field label="Photos (optional)"><PhotoPicker value={photos} onChange={setPhotos} /></Field>
+              <Field label="Extra photos (optional)"><PhotoPicker value={photos} onChange={setPhotos} /></Field>
             </div>
           </Card>
 
