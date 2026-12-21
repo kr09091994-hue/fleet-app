@@ -337,6 +337,25 @@ export async function oilMileageUpdates(db: Db = pool) {
   }
 }
 
+/** Oil change recorded or corrected in the app: tell the group, with the mileage and the next one due. */
+export async function notifyOilChangeDone(equipmentId: string, d: { done_on: string; odometer: number | null; note: string | null; edit: boolean; by: string | null }) {
+  if (!telegramEnabled()) return 0;
+  const r = (await oilStatus()).find((x: any) => x.equipment_id === equipmentId);
+  if (!r) return 0;
+  const [y, m, dd] = d.done_on.split('-');
+  const lines = [
+    d.edit ? `✏️ <b>OIL CHANGE UPDATED — Unit ${esc(r.unit_number)}</b>` : `✅ <b>OIL CHANGE DONE — Unit ${esc(r.unit_number)}</b>`,
+    `📅 <b>Date:</b> ${m}/${dd}/${y}`,
+    `🛣 <b>Mileage:</b> ${mi(d.odometer)} mi`,
+    ...(d.note ? [`📍 <b>Where / notes:</b> ${esc(d.note)}`] : []),
+    ...(r.oil_type ? [`🛢 <b>Oil:</b> ${esc(r.oil_type)}`] : []),
+    `🔜 <b>Next oil change:</b> at ${mi(r.next_due_odometer)} mi${r.miles_left !== null ? ` (${r.miles_left < 0 ? `already over by ${mi(-r.miles_left)}` : `${mi(r.miles_left)} mi from now`})` : ''}`,
+    `🚚 Now: ${mi(r.current_odometer)} mi · ${esc([r.year, r.make, r.model].filter(Boolean).join(' '))}`,
+    ...(d.by ? [`✍️ Recorded by: ${esc(d.by)}`] : []),
+  ];
+  return broadcast(lines.join('\n'));
+}
+
 /** Every morning: a reminder for each truck at 1,000 mi or less (or overdue), with the live mileage. */
 export async function dailyOilSummary() {
   if (!telegramEnabled()) return;
