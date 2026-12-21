@@ -3,13 +3,13 @@ import { audit } from '../lib/audit.js';
 import { perm } from '../lib/auth.js';
 import { one, q } from '../lib/db.js';
 import { Router, badRequest } from '../lib/http.js';
-import { broadcast, newLinkCode, oilStatus, summaryMessage, telegramEnabled } from '../integrations/telegram.js';
+import { botUsername, broadcast, newLinkCode, oilStatus, summaryMessage, telegramEnabled } from '../integrations/telegram.js';
 
 export function registerTelegram(r: Router) {
   r.get('/api/telegram', perm('settings.manage'), async () => {
     let code = (await one(`SELECT value FROM settings WHERE key = 'telegram_link_code'`))?.value;
     if (!code) code = await newLinkCode();
-    return { enabled: telegramEnabled(), linkCode: code, chats: await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_chats ORDER BY linked_at`) };
+    return { enabled: telegramEnabled(), bot: await botUsername(), linkCode: code, chats: await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_chats ORDER BY linked_at`) };
   });
   r.post('/api/telegram/code', perm('settings.manage'), async () => ({ linkCode: await newLinkCode() }));
   r.post('/api/telegram/test', perm('settings.manage'), async () => {
