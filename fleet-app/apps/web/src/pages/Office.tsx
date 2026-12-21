@@ -226,7 +226,7 @@ export function Alerts() {
   );
 }
 
-function AlertModal({ alert: a, onClose, onDone }: { alert: any; onClose: () => void; onDone: () => void }) {
+export function AlertModal({ alert: a, onClose, onDone }: { alert: any; onClose: () => void; onDone: () => void }) {
   const { can } = useAuth();
   const toast = useToast();
   const [note, setNote] = useState('');

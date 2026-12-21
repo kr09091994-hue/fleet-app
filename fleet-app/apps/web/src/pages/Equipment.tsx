@@ -297,9 +297,22 @@ export function EquipmentDetail({ id }: { id: string }) {
           {tab === 'docs' && <Card pad={false} actions={can('documents.edit') && <LinkButton size="sm" to={`/documents?new=equipment:${e.id}`}>Add document</LinkButton>} title="Documents"><Table rows={documents} empty="No documents yet." cols={[
             { key: 'doc_type', header: 'Document', mobile: 'title' }, { key: 'number', header: 'Number' }, { key: 'expires_at', header: 'Expires', render: (r: any) => date(r.expires_at) },
             { key: 'st', header: 'Status', render: (r: any) => <StatusBadge value={!r.expires_at ? 'no_expiry' : r.expires_at < new Date().toISOString().slice(0, 10) ? 'expired' : (new Date(r.expires_at).getTime() - Date.now()) / 86400_000 <= 30 ? 'expiring' : 'valid'} /> }]} /></Card>}
-          {tab === 'alerts' && <Card pad={false}><Table rows={alerts} onRow={(r: any) => navigate(`/alerts?id=${r.id}`)} empty="No alerts." cols={[
-            { key: 'event_type', header: 'Alert', mobile: 'title' }, { key: 'severity', header: 'Severity', render: (r: any) => <StatusBadge value={r.severity} /> }, { key: 'driver_name', header: 'Driver' },
-            { key: 'occurred_at', header: 'When', render: (r: any) => dateTime(r.occurred_at) }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }]} /></Card>}
+          {tab === 'alerts' && <div className="grid gap-4 lg:grid-cols-2">
+            {([['fault', 'Engine fault codes', '/faults'], ['driving', 'Driving & safety (speeding, rolling stop…)', '/alerts']] as const).map(([k, t, to]) => {
+              const rows = alerts.filter((a: any) => (k === 'fault') === (a.category === 'fault'));
+              const counts: Record<string, number> = {};
+              rows.forEach((a: any) => { const n = k === 'fault' ? (a.description || a.event_type) : a.event_type; counts[n] = (counts[n] || 0) + 1; });
+              return (
+                <Card key={k} title={`${t} (${rows.length})`} pad={false} actions={<Link to={`${to}?unit=${e.id}`} className="text-sm font-semibold text-blue-700">See all →</Link>}>
+                  {rows.length > 0 && <div className="flex flex-wrap gap-1 border-b border-slate-100 px-3 py-2">{Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([n, c]) => <Badge key={n} tone={k === 'fault' ? 'red' : /speed/i.test(n) ? 'red' : 'yellow'}>{n.length > 50 ? n.slice(0, 50) + '…' : n} · {c}</Badge>)}</div>}
+                  <Table rows={rows.slice(0, 15)} onRow={(r: any) => navigate(`${to}?unit=${e.id}`)} empty={k === 'fault' ? 'No fault codes. 👍' : 'No driving alerts. 👍'} cols={[
+                    { key: 'event_type', header: k === 'fault' ? 'Code' : 'Alert', mobile: 'title', render: (r: any) => <span className="text-sm font-semibold">{k === 'fault' ? (r.description || r.event_type) : r.event_type}</span> },
+                    ...(k === 'driving' ? [{ key: 'driver_name', header: 'Driver', render: (r: any) => r.driver_name || '—' }] : []),
+                    { key: 'occurred_at', header: 'When', render: (r: any) => dateTime(r.occurred_at) }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }]} />
+                </Card>
+              );
+            })}
+          </div>}
           {tab === 'history' && <History table="equipment" id={e.id} />}
 
           <EquipmentForm open={edit} initial={e} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); toast('Unit saved'); }} />
