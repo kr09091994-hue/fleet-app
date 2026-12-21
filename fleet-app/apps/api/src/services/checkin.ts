@@ -90,6 +90,9 @@ export async function submitCheck(db: Db, ctx: C, d: CheckInput) {
   }
 
   if (d.type === 'out') {
+    // The person checking out decides: if the app still had this unit out on an older trip, that trip is closed first.
+    const old = await one(`SELECT * FROM open_trips WHERE equipment_id = $1 FOR UPDATE`, [d.equipment_id], db);
+    if (old) { await q(`DELETE FROM open_trips WHERE equipment_id = $1`, [d.equipment_id], db); flags.push('previous_trip_closed_at_checkout'); }
     const blockers = await checkoutBlockers(db, d.equipment_id, d.driver_id);
     if (blockers.length) throw conflict(blockers.join(' '), { blockers });
     if (d.trailer_id) {
@@ -101,7 +104,14 @@ export async function submitCheck(db: Db, ctx: C, d: CheckInput) {
     }
   } else {
     const trip = await one(`SELECT * FROM open_trips WHERE equipment_id = $1 FOR UPDATE`, [d.equipment_id], db);
-    if (!trip) throw conflict('This unit is not checked out, so it cannot be checked in.');
+    // The person checking in decides: a unit the app had in the yard can still be checked in (it is flagged for the office).
+    if (!trip) {
+      flags.push('checked_in_without_checkout');
+      if (d.trailer_id) {
+        const other = await one(`SELECT e.unit_number FROM open_trips t JOIN equipment e ON e.id = t.equipment_id WHERE t.trailer_id = $1 AND t.equipment_id <> $2`, [d.trailer_id, d.equipment_id], db);
+        if (other) throw conflict(`That trailer is hooked to unit ${other.unit_number}. Check that unit in first.`);
+      }
+    } else {
     if (trip.driver_id !== d.driver_id) flags.push('checked_in_by_different_driver');
     linkedOut = trip.check_out_id;
     if (d.trailer_mode === undefined && !d.trailer_id && trip.trailer_id) d.trailer_id = trip.trailer_id;
@@ -113,6 +123,7 @@ export async function submitCheck(db: Db, ctx: C, d: CheckInput) {
       if (!tr || !['trailer', 'reefer'].includes(tr.type)) throw badRequest('Selected trailer is not a trailer.');
     }
     if ((trip.trailer_id || null) !== (d.trailer_id || null)) flags.push(!d.trailer_id ? 'trailer_dropped' : !trip.trailer_id ? 'trailer_picked_up' : 'trailer_swapped');
+    }
   }
 
   const odo = await recordOdometer(db, ctx, d.equipment_id, d.odometer ?? null, d.odometer_source === 'samsara' ? 'samsara' : 'checkin');
