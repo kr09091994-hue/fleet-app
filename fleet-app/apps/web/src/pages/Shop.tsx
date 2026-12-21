@@ -98,6 +98,7 @@ export function ShopVisitPanel({ visitId, unit, onChanged }: { visitId: string; 
   return (
     <Card className="lg:col-span-2" title={<span className="flex items-center gap-2"><LuWrench /> {v.status === 'oos' ? 'Out of service' : 'In shop'} · {daysText(Number(v.days_down))}</span>}
       actions={editable && <div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => setEdit({ ...v, vendor_id: v.vendor_id, estimate: fromCents(v.estimate_cents), expected_ready: v.expected_ready ? String(v.expected_ready).slice(0, 10) : '' })}>Edit shop info</Button>
+        {can('invoices.enter') && <Button size="sm" variant="secondary" onClick={() => navigate(`/invoices/new?unit=${unit.id}&type=${v.shop_type === 'roadside' || v.shop_type === 'mobile' ? 'road_service' : 'shop'}${v.vendor_id ? `&vendor=${v.vendor_id}` : ''}`)}>+ Add invoice</Button>}
         <Button size="sm" variant="success" onClick={() => setBack(true)}>Back in service</Button></div>}>
       <div className="grid gap-4 md:grid-cols-2">
         <div className="space-y-2 text-sm">
@@ -155,7 +156,7 @@ function BackInServiceModal({ open, unit, onClose, onDone }: { open: boolean; un
       }}>Back in service</Button></>}>
       <div className="space-y-3">
         <Field label="What was done" required><Textarea value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Replaced DEF sensor, picked up by driver" /></Field>
-        <p className="text-xs text-slate-500">Don't forget to add the shop invoice under Invoices so the cost is tracked.</p>
+        <p className="text-xs text-slate-500">Got the invoice? <button type="button" className="font-semibold text-blue-700" onClick={() => navigate(`/invoices/new?unit=${unit.id}&type=shop`)}>Add it now</button> so you can always see what was done on this truck.</p>
         <ErrorBox error={err} />
       </div>
     </Modal>
@@ -176,6 +177,7 @@ export function ShopList({ rows, compact }: { rows: any[]; compact?: boolean }) 
         { key: 'days', header: 'Down', render: (r: any) => <div><div>{daysText(Number(r.days_down))}</div><div className="text-xs text-slate-500">since {date(r.started_at)}</div></div> },
         { key: 'eta', header: 'Ready by', render: (r: any) => r.expected_ready ? <span className={r.eta_passed ? 'font-semibold text-red-700' : ''}>{date(r.expected_ready)}{r.eta_passed ? ' (late)' : ''}</span> : <span className="text-slate-400">Not set</span> },
         ...(compact ? [] : [{ key: 'reason', header: 'Reason', render: (r: any) => <span className="line-clamp-2 text-sm">{r.reason}</span> }]),
+        ...(compact ? [] : [{ key: 'inv', header: '', render: (r: any) => <button type="button" className="whitespace-nowrap text-sm font-semibold text-blue-700" onClick={(ev) => { ev.stopPropagation(); navigate(`/invoices/new?unit=${r.equipment_id}&type=${r.shop_type === 'roadside' || r.shop_type === 'mobile' ? 'road_service' : 'shop'}`); }}>+ Invoice</button> }]),
         { key: 'last', header: 'Last update', render: (r: any) => r.last_update ? <div className="max-w-[220px]"><div className="line-clamp-2 text-sm">{r.last_update}</div><div className="text-xs text-slate-500">{ago(r.last_update_at)}{r.last_update_by ? ` · ${r.last_update_by}` : ''}</div></div> : <span className="text-slate-400">—</span> },
       ]} />
   );

@@ -32,6 +32,7 @@ export function InvoicesList() {
             <Table rows={data!} onRow={(r: any) => navigate(`/invoices/${r.id}`)} empty="No invoices." cols={[
               { key: 'inv', header: 'Invoice', mobile: 'title', render: (r: any) => <span className="font-semibold">{r.vendor_name} #{r.invoice_number}</span> },
               { key: 'invoice_date', header: 'Date', render: (r: any) => date(r.invoice_date) }, { key: 'unit_number', header: 'Unit', render: (r: any) => r.unit_number || '—' },
+              { key: 'service_type', header: 'Type', render: (r: any) => <span className="whitespace-nowrap text-sm">{serviceTypeText(r.service_type)}</span> },
               { key: 'work_description', header: 'Work', mobile: false, render: (r: any) => <span className="line-clamp-1">{r.work_description}</span> },
               { key: 'total', header: 'Amount', render: (r: any) => <b>{money(r.total_cents)}</b>, className: 'text-right' },
               { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }]} />
@@ -43,12 +44,18 @@ export function InvoicesList() {
   );
 }
 
+export const SERVICE_TYPES: [string, string, string][] = [['shop', '🔧 Shop repair', 'Truck was at a shop'], ['road_service', '🛻 Road service', 'Called road service to the truck'], ['other', '📄 Other', 'Parts, towing, anything else']];
+export const serviceTypeText = (t?: string) => (SERVICE_TYPES.find((x) => x[0] === t)?.[1] || '🔧 Shop repair');
+
 export function InvoiceForm({ id }: { id?: string }) {
   const toast = useToast();
   const [woParam] = useSearchParam('wo');
+  const [unitParam] = useSearchParam('unit');
+  const [typeParam] = useSearchParam('type');
+  const [vendorParam] = useSearchParam('vendor');
   const { data: existing } = useApi<any>(id ? `/api/invoices/${id}` : null);
   const { data: vendors, reload: reloadVendors } = useApi<any[]>('/api/vendors');
-  const [f, setF] = useState<any>({ invoice_date: today(), parts: '', labor: '', tax: '', other: '', total: '' });
+  const [f, setF] = useState<any>({ invoice_date: today(), parts: '', labor: '', tax: '', other: '', total: '', service_type: ['shop', 'road_service', 'other'].includes(typeParam) ? typeParam : 'shop', equipment_id: unitParam || '', vendor_id: vendorParam || '' });
   const [files, setFiles] = useState<any[]>([]);
   const [dup, setDup] = useState<any>(null);
   const [override, setOverride] = useState('');
@@ -69,9 +76,12 @@ export function InvoiceForm({ id }: { id?: string }) {
   const save = async () => {
     setBusy(true); setErr(null);
     const body: any = { vendor_id: f.vendor_id, invoice_number: f.invoice_number, invoice_date: f.invoice_date, equipment_id: f.equipment_id || null, odometer: f.odometer || null, work_description: f.work_description || null,
+      service_type: f.service_type || 'shop', service_location: f.service_type === 'road_service' ? (f.service_location || null) : null,
       parts_cents: toCents(f.parts) || 0, labor_cents: toCents(f.labor) || 0, tax_cents: toCents(f.tax) || 0, other_cents: toCents(f.other) || 0, total_cents: toCents(f.total),
       due_date: f.due_date || null, warranty_claim: !!f.warranty_claim, work_order_id: f.work_order_id || null, file_ids: files.map((x) => x.id), duplicate_override_reason: dup && override ? override : null };
     if (!Number.isFinite(body.total_cents) || body.total_cents <= 0) { setErr(new Error('Enter the invoice total.')); setBusy(false); return; }
+    if (!body.equipment_id && body.service_type !== 'other') { setErr(new Error('Pick the unit this invoice is for.')); setBusy(false); return; }
+    if (!id && (body.work_description || '').trim().length < 3) { setErr(new Error('Write what was done on the truck.')); setBusy(false); return; }
     try {
       const r = id ? await patch(`/api/invoices/${id}`, body) : await post('/api/invoices', body);
       toast(id ? 'Invoice updated' : r.status === 'approved' ? 'Invoice saved (auto-approved)' : 'Invoice submitted for approval');
@@ -81,8 +91,15 @@ export function InvoiceForm({ id }: { id?: string }) {
   if (id && !existing) return <Spinner />;
   return (
     <div className="mx-auto max-w-3xl">
-      <PageHeader back="/invoices" title={id ? `Edit invoice #${existing?.invoice_number}` : 'Add shop invoice'} subtitle="Snap a photo of the invoice first, then fill in the details" />
+      <PageHeader back={unitParam ? `/equipment/${unitParam}?tab=cost` : '/invoices'} title={id ? `Edit invoice #${existing?.invoice_number}` : f.service_type === 'road_service' ? 'Add road service invoice' : 'Add shop invoice'} subtitle="Snap a photo of the invoice first, then fill in the details" />
       <div className="space-y-4">
+        <Card title="What kind of service?">
+          <div className="grid grid-cols-3 gap-2">{SERVICE_TYPES.map(([k, t, sub]) => (
+            <button key={k} type="button" onClick={() => setF({ ...f, service_type: k })}
+              className={cx('rounded-lg border p-3 text-left', f.service_type === k ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-500' : 'border-slate-200 bg-white hover:bg-slate-50')}>
+              <div className="font-semibold text-slate-900">{t}</div><div className="text-xs text-slate-500">{sub}</div></button>))}</div>
+          {f.service_type === 'road_service' && <Field label="Where did it happen? (city / highway / mile marker)" className="mt-3"><Input value={f.service_location || ''} onChange={set('service_location')} placeholder="e.g. I-80 MM 142, Joliet IL" /></Field>}
+        </Card>
         {!id && <Card title="Invoice photo / PDF"><PhotoPicker value={files} onChange={setFiles} accept="image/*,application/pdf" label="Add file" capture={false} /></Card>}
         <Card>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -94,10 +111,10 @@ export function InvoiceForm({ id }: { id?: string }) {
               <Field label="If this really is a different invoice, say why" className="mt-2"><Input value={override} onChange={(e) => setOverride(e.target.value)} /></Field></div>}
             <Field label="Invoice date" required><Input type="date" value={f.invoice_date || ''} onChange={set('invoice_date')} /></Field>
             <Field label="Due date"><Input type="date" value={f.due_date || ''} onChange={set('due_date')} /></Field>
-            <Field label="Unit"><UnitSelect value={f.equipment_id || ''} onChange={(v) => setF({ ...f, equipment_id: v, work_order_id: null })} placeholder="No unit / shop supplies" /></Field>
+            <Field label="Unit" required={f.service_type !== 'other'}><UnitSelect value={f.equipment_id || ''} onChange={(v) => setF({ ...f, equipment_id: v, work_order_id: null })} placeholder="No unit / shop supplies" /></Field>
             <Field label="Odometer on invoice"><Input inputMode="numeric" value={f.odometer || ''} onChange={(e) => setF({ ...f, odometer: e.target.value.replace(/\D/g, '') })} /></Field>
             {f.equipment_id && <Field label="Linked work order" className="sm:col-span-2"><Select value={f.work_order_id || ''} onChange={set('work_order_id')}><option value="">None</option>{(wos || []).map((w) => <option key={w.id} value={w.id}>#{w.wo_number} — {w.description} ({label(w.status)})</option>)}</Select></Field>}
-            <Field label="Work performed" className="sm:col-span-2"><Textarea value={f.work_description || ''} onChange={set('work_description')} /></Field>
+            <Field label="What was done on the truck" required={!id} className="sm:col-span-2"><Textarea rows={4} value={f.work_description || ''} onChange={set('work_description')} placeholder={f.service_type === 'road_service' ? 'e.g. Tire blowout — replaced steer tire, service call + 1 tire' : 'e.g. Replaced DEF sensor, oil change, 2 brake chambers'} /></Field>
           </div>
         </Card>
         <Card title="Amounts">
@@ -155,7 +172,7 @@ export function InvoiceDetail({ id }: { id: string }) {
         <div className="mt-2 grid gap-4 lg:grid-cols-3">
           <div className="space-y-4 lg:col-span-2">
             <Card title="Invoice file"><FileThumbs files={i.files} /></Card>
-            <Card title="Work performed"><p className="whitespace-pre-wrap text-slate-800">{i.work_description || '—'}</p></Card>
+            <Card title={`What was done · ${serviceTypeText(i.service_type)}`}>{i.service_location && <p className="mb-2 text-sm text-slate-500">📍 {i.service_location}</p>}<p className="whitespace-pre-wrap text-slate-800">{i.work_description || '—'}</p></Card>
             <History table="invoices" id={i.id} />
           </div>
           <div className="space-y-4">

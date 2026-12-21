@@ -1,4 +1,5 @@
 import { SendToShopModal, ShopVisitPanel } from './Shop';
+import { serviceTypeText } from './Office';
 import { noEld } from '../components/FleetOverview';
 
 export const CAT_TEXT: Record<string, string> = { company: 'Company unit (company driver)', investor: 'Investor unit (company driver)', owner_operator: 'Owner-operator', lease: 'Lease' };
@@ -176,6 +177,7 @@ export function EquipmentDetail({ id }: { id: string }) {
             actions={<>
               <LinkButton to={`/report-defect?unit=${e.id}`} variant="secondary" icon={<LuTriangleAlert />}>Report defect</LinkButton>
               {can('workorders.edit') && <LinkButton to={`/work-orders/new?unit=${e.id}`} variant="secondary" icon={<LuWrench />}>New work order</LinkButton>}
+              {can('invoices.enter') && <LinkButton to={`/invoices/new?unit=${e.id}&type=shop`} variant="secondary" icon={<LuPlus />}>Add invoice</LinkButton>}
               {can('pm.view') && <a href={`/api/equipment/${e.id}/audit-pack`} target="_blank" rel="noreferrer" className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 hover:bg-slate-50"><LuPrinter /> DOT audit pack</a>}
               {can('equipment.edit') && <Button variant="secondary" icon={<LuPencil />} onClick={() => setEdit(true)}>Edit</Button>}
             </>} />
@@ -192,7 +194,7 @@ export function EquipmentDetail({ id }: { id: string }) {
           </div>
           <Tabs value={tab} onChange={setTab} tabs={[
             { value: 'overview', label: 'Overview' }, { value: 'defects', label: 'Defects', count: openDefects.length }, { value: 'work', label: 'Work orders', count: openWos.length },
-            { value: 'pm', label: 'PM & inspections' }, { value: 'checks', label: 'Check-ins' }, ...(cost ? [{ value: 'cost', label: 'Invoices & cost' }] : []),
+            { value: 'pm', label: 'PM & inspections' }, { value: 'checks', label: 'Check-ins' }, ...(cost ? [{ value: 'cost', label: 'Invoices & repairs', count: invoices.length || undefined }] : []),
             { value: 'docs', label: 'Documents', count: documents.filter((d: any) => d.expires_at && d.expires_at < new Date().toISOString().slice(0, 10)).length }, { value: 'alerts', label: 'Alerts' }, { value: 'history', label: 'History' },
           ]} />
           {tab === 'overview' && (
@@ -278,7 +280,15 @@ export function EquipmentDetail({ id }: { id: string }) {
           {tab === 'cost' && cost && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4"><Stat label="Outside shops" value={money(cost.invoices)} /><Stat label="Internal repairs" value={money(cost.internal)} /><Stat label="Total" value={money(cost.total)} /><Stat label="Cost per mile" value={cost.cents_per_mile ? money(Math.round(cost.cents_per_mile)) : '—'} sub={cost.miles ? `${num(cost.miles)} miles tracked` : undefined} /></div>
-              <Card title="Invoices" pad={false}><Table rows={invoices} onRow={(r: any) => navigate(`/invoices/${r.id}`)} empty="No invoices." cols={[{ key: 'invoice_number', header: 'Invoice #', mobile: 'title' }, { key: 'vendor_name', header: 'Vendor' }, { key: 'invoice_date', header: 'Date', render: (r: any) => date(r.invoice_date) }, { key: 'total_cents', header: 'Amount', render: (r: any) => money(r.total_cents) }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }]} /></Card>
+              <Card title={`Invoices — what was done on this ${['trailer', 'reefer'].includes(e.type) ? 'trailer' : 'truck'}`} pad={false}
+                actions={can('invoices.enter') && <div className="flex gap-2"><LinkButton size="sm" to={`/invoices/new?unit=${e.id}&type=shop`} icon={<LuPlus />}>🔧 Shop invoice</LinkButton><LinkButton size="sm" variant="secondary" to={`/invoices/new?unit=${e.id}&type=road_service`} icon={<LuPlus />}>🛻 Road service</LinkButton></div>}>
+                <Table rows={invoices} onRow={(r: any) => navigate(`/invoices/${r.id}`)} empty="No invoices yet. Add one every time the truck is at a shop or gets road service." cols={[
+                  { key: 'invoice_date', header: 'Date', mobile: 'title', render: (r: any) => <div><div className="font-semibold">{date(r.invoice_date)}</div><div className="text-xs text-slate-500">{serviceTypeText(r.service_type)}</div></div> },
+                  { key: 'work_description', header: 'What was done', render: (r: any) => <div className="max-w-md"><div className="whitespace-pre-wrap text-sm text-slate-800">{r.work_description || '—'}</div>{r.service_location && <div className="text-xs text-slate-500">📍 {r.service_location}</div>}</div> },
+                  { key: 'vendor_name', header: 'Shop / vendor', render: (r: any) => <div><div>{r.vendor_name}</div><div className="text-xs text-slate-500">#{r.invoice_number}</div></div> },
+                  { key: 'odometer', header: 'Odometer', render: (r: any) => r.odometer ? num(r.odometer) : '—' },
+                  { key: 'total_cents', header: 'Amount', render: (r: any) => <b>{money(r.total_cents)}</b> },
+                  { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }]} /></Card>
             </div>
           )}
           {tab === 'docs' && <Card pad={false} actions={can('documents.edit') && <LinkButton size="sm" to={`/documents?new=equipment:${e.id}`}>Add document</LinkButton>} title="Documents"><Table rows={documents} empty="No documents yet." cols={[
