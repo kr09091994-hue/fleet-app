@@ -30,7 +30,7 @@ const PUBLIC = `u.id, u.name, u.email, u.phone, u.status, u.last_login_at, u.loc
 /** Managers may manage only non-admin, non-manager users. */
 function guardRoles(ctx: any, roles: string[]) {
   if (hasPerm(ctx, 'users.manage')) return;
-  if (roles.some((r) => r === 'admin' || r === 'manager')) throw forbidden('Only an admin can grant manager or admin roles.');
+  if (roles.some((r) => r === 'admin' || r === 'manager' || r === 'owner')) throw forbidden('Only an owner or admin can grant owner, manager or admin roles.');
 }
 
 export function registerUsers(r: Router) {
