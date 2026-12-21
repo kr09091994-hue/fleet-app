@@ -262,6 +262,26 @@ export async function syncSafetyEvents() {
   });
 }
 
+/**
+ * Samsara video links expire after a while. Ask Samsara again for this safety event and get fresh
+ * links to the road-facing (forward) and driver-facing (inward) videos. Tries each connected account.
+ */
+export async function freshSafetyVideo(raw: any): Promise<{ forward: string | null; inward: string | null } | null> {
+  if (!raw?.id || !raw?.time) return null;
+  const t = Date.parse(raw.time);
+  const params = { startTime: new Date(t - 60_000).toISOString(), endTime: new Date(t + 60_000).toISOString(), vehicleIds: raw.vehicle?.id ? String(raw.vehicle.id) : undefined, limit: '50' };
+  for (const org of samsaraOrgs()) {
+    try {
+      const found = await orgCtx.run(org, async () => {
+        const res = await sget('/fleet/safety-events', params);
+        return (res.data ?? []).find((e: any) => String(e.id) === String(raw.id)) ?? null;
+      });
+      if (found) return { forward: found.downloadForwardVideoUrl ?? null, inward: found.downloadInwardVideoUrl ?? null };
+    } catch { /* try the next account */ }
+  }
+  return null;
+}
+
 export async function syncDvirDefects() {
   return run(R('dvir_defects'), async () => {
     const st = await syncState(R('dvir_defects'));
