@@ -1,9 +1,9 @@
 // Permission matrix (design.md §6). Enforced on the server for every API call.
-export type Role = 'driver' | 'yard' | 'fleet_assistant' | 'dispatcher' | 'mechanic' | 'manager' | 'admin';
-export const ROLES: Role[] = ['driver', 'yard', 'fleet_assistant', 'dispatcher', 'mechanic', 'manager', 'admin'];
+export type Role = 'owner' | 'driver' | 'yard' | 'fleet_assistant' | 'dispatcher' | 'mechanic' | 'manager' | 'admin';
+export const ROLES: Role[] = ['owner', 'driver', 'yard', 'fleet_assistant', 'dispatcher', 'mechanic', 'manager', 'admin'];
 
 const ALL: Role[] = [...ROLES];
-const OFFICE: Role[] = ['yard', 'fleet_assistant', 'dispatcher', 'mechanic', 'manager', 'admin'];
+const OFFICE: Role[] = ['owner', 'yard', 'fleet_assistant', 'dispatcher', 'mechanic', 'manager', 'admin'];
 
 export const PERMISSIONS = {
   'checkin.submit': ['driver', 'yard', 'dispatcher', 'manager', 'admin', 'fleet_assistant'],
@@ -48,6 +48,8 @@ export const PERMISSIONS = {
 export type Permission = keyof typeof PERMISSIONS;
 
 export function can(roles: string[], perm: Permission) {
+  // The business owner can see and do everything in the app.
+  if (roles.includes('owner')) return true;
   const allowed = PERMISSIONS[perm] as string[];
   return roles.some((r) => allowed.includes(r));
 }
