@@ -108,7 +108,22 @@ export function registerEquipment(r: Router) {
       q(`SELECT * FROM documents WHERE owner_type = 'equipment' AND owner_id = $1 AND deleted_at IS NULL ORDER BY expires_at NULLS LAST`, [id]),
       q(`SELECT e.*, d.name AS driver_name FROM samsara_events e LEFT JOIN drivers d ON d.id = e.driver_id WHERE e.equipment_id = $1 ORDER BY e.occurred_at DESC LIMIT 300`, [id]),
       q(`SELECT i.id, i.performed_at, i.status, i.result, i.odometer, s.name AS pm_name, u.name AS inspector_name FROM inspections i LEFT JOIN pm_schedules s ON s.id = i.pm_schedule_id JOIN users u ON u.id = i.inspector_id WHERE i.equipment_id = $1 AND i.deleted_at IS NULL ORDER BY i.performed_at DESC LIMIT 100`, [id]),
-      costs ? q(`SELECT i.id, i.invoice_number, i.invoice_date, i.total_cents, i.status, i.service_type, i.service_location, i.work_description, i.odometer, v.name AS vendor_name FROM invoices i JOIN vendors v ON v.id = i.vendor_id WHERE i.equipment_id = $1 AND i.deleted_at IS NULL ORDER BY i.invoice_date DESC`, [id]) : Promise.resolve([]),
+      // Every maintenance cost of this unit, kept for good (also after it is sold / inactive): outside invoices + in-house work orders.
+      costs ? q(`SELECT * FROM (
+          SELECT 'invoice' AS kind, i.id, i.invoice_number AS ref, i.invoice_date AS day, i.total_cents, i.parts_cents, i.labor_cents, i.tax_cents, i.other_cents, i.status,
+                 i.service_type, i.service_location, i.work_description, i.parts_description, i.notes, i.odometer, v.name AS vendor_name,
+                 i.invoice_number, i.invoice_date, i.work_order_id, w.wo_number, u.name AS entered_by
+            FROM invoices i JOIN vendors v ON v.id = i.vendor_id LEFT JOIN work_orders w ON w.id = i.work_order_id LEFT JOIN users u ON u.id = i.created_by
+            WHERE i.equipment_id = $1 AND i.deleted_at IS NULL
+          UNION ALL
+          SELECT 'work_order', w.id, '#' || w.wo_number, COALESCE(w.completed_at, w.opened_at)::date, COALESCE(w.total_cost_cents, 0), NULL, NULL, NULL, NULL, w.status,
+                 'in_house', NULL, w.description,
+                 (SELECT string_agg(p.qty::numeric(10,0) || '× ' || p.description || COALESCE(' (' || p.part_number || ')', ''), ', ') FROM work_order_parts p WHERE p.work_order_id = w.id AND p.deleted_at IS NULL),
+                 w.resolution, w.odometer, 'In-house shop', NULL, NULL, NULL, w.wo_number, u.name
+            FROM work_orders w LEFT JOIN users u ON u.id = w.created_by
+            WHERE w.equipment_id = $1 AND w.deleted_at IS NULL AND w.invoice_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.work_order_id = w.id AND i.deleted_at IS NULL)
+        ) x ORDER BY day DESC NULLS LAST`, [id]) : Promise.resolve([]),
       q(`SELECT dp.*, COALESCE(dp.shop_name, v.name) AS where_name, COALESCE(dp.shop_address, v.address) AS where_address, COALESCE(dp.shop_phone, v.phone) AS where_phone
          FROM downtime_periods dp LEFT JOIN vendors v ON v.id = dp.vendor_id WHERE dp.equipment_id = $1 ORDER BY dp.started_at DESC LIMIT 50`, [id]),
       q(`SELECT reading, source, recorded_at FROM odometer_readings WHERE equipment_id = $1 ORDER BY recorded_at DESC LIMIT 20`, [id]),
@@ -117,11 +132,14 @@ export function registerEquipment(r: Router) {
     if (costs) {
       cost = await one(`
         WITH s AS (
-          SELECT COALESCE((SELECT sum(total_cents) FROM invoices WHERE equipment_id = $1 AND status IN ('approved','paid') AND deleted_at IS NULL),0)::bigint AS invoices,
+          SELECT COALESCE((SELECT sum(total_cents) FROM invoices WHERE equipment_id = $1 AND status <> 'rejected' AND deleted_at IS NULL),0)::bigint AS invoices,
+                 COALESCE((SELECT sum(total_cents) FROM invoices WHERE equipment_id = $1 AND status = 'submitted' AND deleted_at IS NULL),0)::bigint AS pending,
+                 COALESCE((SELECT sum(total_cents) FROM invoices WHERE equipment_id = $1 AND status <> 'rejected' AND deleted_at IS NULL AND invoice_date >= date_trunc('year', now())),0)
+                   + COALESCE((SELECT sum(total_cost_cents) FROM work_orders WHERE equipment_id = $1 AND status = 'completed' AND invoice_id IS NULL AND deleted_at IS NULL AND completed_at >= date_trunc('year', now())),0) AS this_year,
                  COALESCE((SELECT sum(total_cost_cents) FROM work_orders WHERE equipment_id = $1 AND status = 'completed' AND invoice_id IS NULL AND deleted_at IS NULL),0)::bigint AS internal,
                  (SELECT min(reading) FROM odometer_readings WHERE equipment_id = $1) AS first_odo,
                  (SELECT max(reading) FROM odometer_readings WHERE equipment_id = $1) AS last_odo)
-        SELECT invoices, internal, invoices + internal AS total, last_odo - first_odo AS miles,
+        SELECT invoices, internal, pending, this_year::bigint, invoices + internal AS total, last_odo - first_odo AS miles,
                CASE WHEN last_odo - first_odo > 0 THEN round((invoices + internal)::numeric / (last_odo - first_odo), 1) END AS cents_per_mile FROM s`, [id]);
     }
     return { equipment: eq, defects, workOrders, pm, checks, documents: docs, alerts, inspections, invoices, downtime, odometer, cost };

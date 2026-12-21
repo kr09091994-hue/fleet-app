@@ -298,6 +298,7 @@ export function registerMaintenance(r: Router) {
     work_order_id: z.string().uuid().optional().nullable(), file_ids: z.array(z.string().uuid()).optional(),
     duplicate_override_reason: zOptStr,
     service_type: z.enum(['shop', 'road_service', 'other']).optional(), service_location: zOptStr,
+    parts_description: zOptStr, notes: zOptStr,
   });
   const INV = `SELECT i.*, v.name AS vendor_name, e.unit_number, w.wo_number, su.name AS submitted_by_name, au.name AS approved_by_name, pu.name AS paid_by_name
     FROM invoices i JOIN vendors v ON v.id = i.vendor_id LEFT JOIN equipment e ON e.id = i.equipment_id LEFT JOIN work_orders w ON w.id = i.work_order_id
@@ -353,7 +354,7 @@ export function registerMaintenance(r: Router) {
     const b = invSchema.partial().parse(ctx.body);
     return tx(async (db) => {
       const before = await getForUpdate(db, 'invoices', ctx.params.id);
-      if (before.status === 'paid') throw conflict('Paid invoices are locked.');
+      if (before.status === 'paid' && !hasPerm(ctx, 'invoices.approve')) throw conflict('Paid invoices can only be changed by a manager.');
       if (before.status === 'approved' && !hasPerm(ctx, 'invoices.approve')) throw conflict('Approved invoices can only be changed by a manager.');
       const { file_ids, ...data } = b;
       const after = await updateRow(db, ctx, 'invoices', before.id, { ...data, ...(before.status === 'rejected' ? { status: 'submitted', rejected_reason: null } : {}) }, { before });
