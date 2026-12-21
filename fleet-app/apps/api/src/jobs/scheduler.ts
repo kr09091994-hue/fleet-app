@@ -5,10 +5,10 @@ import { notifyRoles, sendEmail, usersWithRoles } from '../lib/notify.js';
 import { demoTick, runFullSync, samsaraEnabled } from '../integrations/samsara.js';
 import { motiveEnabled, runMotiveSync } from '../integrations/motive.js';
 import { recalcPm } from '../services/pm.js';
-import { dailyOilSummary, oilMileageUpdates, pollUpdates, telegramEnabled } from '../integrations/telegram.js';
+import { checkinBotEnabled, dailyOilSummary, oilMileageUpdates, pollCheckinUpdates, pollUpdates, telegramEnabled } from '../integrations/telegram.js';
 import { getSettings } from '../services/settings.js';
 
-const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106, telegram_poll: 9107, telegram_daily: 9108, motive_fast: 9109, motive_full: 9110 };
+const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106, telegram_poll: 9107, telegram_checkin_poll: 9111, telegram_daily: 9108, motive_fast: 9109, motive_full: 9110 };
 
 async function withLock(name: string, fn: () => Promise<void>) {
   const client = await pool.connect();
@@ -144,6 +144,7 @@ export function startScheduler() {
   } else if (config.samsara.demoMode) {
     every(60_000, 'demo', demoTick, 10_000);
   }
+  if (checkinBotEnabled()) every(15_000, 'telegram_checkin_poll', pollCheckinUpdates, 9_000);
   if (telegramEnabled()) {
     every(15_000, 'telegram_poll', pollUpdates, 8_000);
     every(15 * 60_000, 'telegram_daily', async () => {
