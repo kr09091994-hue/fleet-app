@@ -233,6 +233,7 @@ export function registerMaintenance(r: Router) {
     total_cents: z.number().int().min(1, 'Total is required'), due_date: zOptDate, warranty_claim: z.boolean().optional(),
     work_order_id: z.string().uuid().optional().nullable(), file_ids: z.array(z.string().uuid()).optional(),
     duplicate_override_reason: zOptStr,
+    service_type: z.enum(['shop', 'road_service', 'other']).optional(), service_location: zOptStr,
   });
   const INV = `SELECT i.*, v.name AS vendor_name, e.unit_number, w.wo_number, su.name AS submitted_by_name, au.name AS approved_by_name, pu.name AS paid_by_name
     FROM invoices i JOIN vendors v ON v.id = i.vendor_id LEFT JOIN equipment e ON e.id = i.equipment_id LEFT JOIN work_orders w ON w.id = i.work_order_id
