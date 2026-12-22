@@ -2,7 +2,7 @@ import { QuickSearch } from './QuickSearch';
 import React, { useEffect, useState } from 'react';
 import {
   LuBell, LuChartColumn, LuClipboardCheck, LuClipboardList, LuContainer, LuEllipsis, LuFileText, LuHouse, LuLayoutDashboard, LuLogOut, LuMapPin,
-  LuReceipt, LuSettings, LuTriangleAlert, LuTruck, LuUser, LuUsers, LuWifiOff, LuWrench, LuSiren, LuX, LuHeartPulse, LuMap, LuCpu, LuGauge, LuFuel,
+  LuReceipt, LuSettings, LuTriangleAlert, LuTruck, LuUser, LuUsers, LuWifiOff, LuWrench, LuSiren, LuX, LuHeartPulse, LuMap, LuCpu, LuGauge, LuFuel, LuScale,
 } from 'react-icons/lu';
 import { useAuth } from '../lib/auth';
 import { useApi, useOnline } from '../lib/hooks';
@@ -39,6 +39,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/pm', label: 'PM & Inspections', icon: <LuClipboardCheck />, perm: 'pm.view', badge: c?.pm_overdue, badgeTone: 'red' },
     { to: '/yard', label: 'Yard Check', icon: <LuClipboardList />, any: ['yard.submit', 'yard.view'], badge: c && !c.yard_done_today ? 1 : 0, badgeTone: 'red' },
     { to: '/invoices', label: 'Invoices', icon: <LuReceipt />, perm: 'invoices.view', badge: can('invoices.approve') ? c?.invoices_to_approve : 0, badgeTone: 'blue' },
+    { to: '/repair-prices', label: 'Repair prices', icon: <LuScale />, perm: 'costs.view' },
     { to: '/alerts', label: 'Driving alerts', icon: <LuBell />, perm: 'alerts.view', badge: alertCount?.new, badgeTone: alertCount?.high ? 'red' : 'blue' },
     { to: '/performance', label: 'Performance', icon: <LuGauge />, perm: 'alerts.view' },
     { to: '/fuel', label: 'Fuel', icon: <LuFuel />, perm: 'costs.view' },
