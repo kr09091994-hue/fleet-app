@@ -122,7 +122,7 @@ export function PerformancePage() {
               ]} />
             </Card>
           )}
-          <p className="text-xs text-slate-500">Miles come from Samsara odometer readings. Safety events come from Samsara (harsh braking, rolling stops, following distance, speeding when Samsara sends it…). Score: 100 minus points per 1,000 miles — a crash counts 10, speeding / harsh brake / rolling stop 3, camera obstruction 0.5.</p>
+          <p className="text-xs text-slate-500">Miles come from Samsara odometer readings. Safety events come from Samsara (harsh braking, rolling stops, following distance, speeding when Samsara sends it…). Score: 100 minus points per 1,000 miles — a crash counts 10, speeding / harsh brake / rolling stop 3. Camera Obstruction is not collected.</p>
         </div>
       )}</Loadable>
       {open && <UnitHistory unit={open} onClose={() => setOpen(null)} />}
