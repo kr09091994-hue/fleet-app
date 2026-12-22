@@ -169,11 +169,11 @@ export function YardMapPage() {
             <SideList title="📍 Trailers off the lot" empty="All trailers are in the yard." items={dropped} onOpen={setOpen} render={(u) => u.attached_truck_unit ? `On truck ${u.attached_truck_unit}` : u.drop_location || 'Dropped outside'} />
             {noSpot.length > 0 && <SideList title="⚠️ In yard, no free spot" empty="" items={noSpot} onOpen={setOpen} render={() => 'All spots are taken'} />}
             <Card title="Legend"><div className="space-y-1.5 text-xs text-slate-600">
-              <div><span className="mr-2 inline-block h-3 w-5 rounded border-2 border-blue-600 bg-white align-middle" />Truck in yard, ready / not set</div>
-              <div><span className="mr-2 inline-block h-3 w-5 rounded border-2 border-amber-500 bg-amber-50 align-middle" />Truck in yard, not ready</div>
-              <div><span className="mr-2 inline-block h-3 w-5 rounded border-2 border-dashed border-slate-500 bg-slate-200 align-middle" />Inactive truck parked on our spot</div>
-              <div><span className="mr-2 inline-block h-3 w-5 rounded border-2 border-green-600 bg-green-100 align-middle" />Trailer, empty</div>
-              <div><span className="mr-2 inline-block h-3 w-5 rounded border-2 border-amber-600 bg-amber-100 align-middle" />Trailer, loaded</div>
+              <div className="flex items-center"><span className="mr-2 inline-flex h-4 w-8 overflow-hidden rounded border border-slate-300 bg-white"><span className="w-1.5" style={{ background: '#3b82f6' }} /></span>Truck in yard, ready</div>
+              <div className="flex items-center"><span className="mr-2 inline-flex h-4 w-8 overflow-hidden rounded border border-slate-300 bg-white"><span className="w-1.5" style={{ background: '#f97316' }} /></span>Truck in yard — NOT READY</div>
+              <div className="flex items-center"><span className="mr-2 inline-flex h-4 w-8 overflow-hidden rounded border border-slate-300 bg-white"><span className="w-1.5" style={{ background: '#22c55e' }} /></span>Trailer — EMPTY</div>
+              <div className="flex items-center"><span className="mr-2 inline-flex h-4 w-8 overflow-hidden rounded border border-slate-300 bg-white"><span className="w-1.5" style={{ background: '#f59e0b' }} /></span>Trailer — LOADED</div>
+              <div className="flex items-center"><span className="mr-2 inline-flex h-4 w-8 overflow-hidden rounded border border-slate-300 bg-white"><span className="w-1.5" style={{ background: '#9ca3af' }} /></span>INACTIVE / SOLD unit on our spot (faded)</div>
               <div><span className="mr-2 inline-block h-3 w-5 rounded border-2 border-orange-600 bg-orange-100 align-middle" />In the shop</div>
             </div></Card>
           </div>
@@ -232,19 +232,36 @@ export function YardBackground() {
 export function UnitChip({ u, s, focus, onClick }: { u: any; s: Spot; focus: boolean; onClick: () => void }) {
   const trailer = isTrailer(u);
   const inactive = ['inactive', 'sold'].includes(u.status);
-  const fill = inactive ? '#e5e7eb' : trailer ? (u.load_status === 'loaded' ? '#fef3c7' : '#dcfce7') : u.yard_ready === false ? '#fffbeb' : '#ffffff';
-  const stroke = inactive ? '#6b7280' : trailer ? (u.load_status === 'loaded' ? '#d97706' : '#16a34a') : u.yard_ready === false ? '#f59e0b' : '#2563eb';
+  const loaded = trailer && u.load_status === 'loaded';
+  // One accent colour per state: amber = loaded, green = empty trailer, blue = truck, orange = truck not ready, grey = inactive.
+  const accent = inactive ? '#9ca3af' : trailer ? (loaded ? '#f59e0b' : '#22c55e') : u.yard_ready === false ? '#f97316' : '#3b82f6';
+  const tag = inactive ? { t: u.status === 'sold' ? 'SOLD' : 'INACTIVE', bg: '#e5e7eb', fg: '#4b5563' }
+    : trailer ? (loaded ? { t: 'LOADED', bg: '#fef3c7', fg: '#92400e' } : u.load_status === 'empty' ? { t: 'EMPTY', bg: '#dcfce7', fg: '#166534' } : null)
+      : u.yard_ready === false ? { t: 'NOT READY', bg: '#ffedd5', fg: '#9a3412' } : null;
   const c = center(s);
   const vertical = s.side === 'T';
+  const x = s.x + 3, y = s.y + 3, w = s.w - 6, h = s.h - 6;
+  const roomy = !vertical && w >= 120;
+  const tagW = tag ? tag.t.length * 6.6 + 14 : 0;
   return (
-    <g onClick={onClick} className="cursor-pointer">
+    <g onClick={onClick} className="cursor-pointer" opacity={inactive ? 0.72 : 1}>
       {focus && <rect x={s.x - 3} y={s.y - 3} width={s.w + 6} height={s.h + 6} rx={9} fill="none" stroke="#facc15" strokeWidth={5}><animate attributeName="opacity" values="1;0.2;1" dur="1.2s" repeatCount="indefinite" /></rect>}
-      <rect x={s.x + 3} y={s.y + 3} width={s.w - 6} height={s.h - 6} rx={6} fill={fill} stroke={stroke} strokeWidth={2.5} strokeDasharray={inactive ? '6 4' : undefined} />
-      <g transform={vertical ? `rotate(-90 ${c.x} ${c.y})` : undefined}>
-        <text x={c.x} y={c.y + (vertical ? 5 : 6)} textAnchor="middle" fontSize={vertical ? 13 : 17} fontWeight={800} fill="#111827">
-          {trailer ? '' : '🚛 '}{u.unit_number}{!vertical && trailer && u.load_status === 'loaded' ? ' · LOADED' : ''}{!vertical && inactive ? ' · inactive' : ''}
-        </text>
-      </g>
+      <rect x={x} y={y} width={w} height={h} rx={6} fill="#ffffff" stroke="#cbd5e1" strokeWidth={1} />
+      {/* coloured strip on the left (top for vertical spots) */}
+      {vertical ? <rect x={x} y={y} width={w} height={5} rx={2} fill={accent} /> : <rect x={x} y={y} width={5} height={h} rx={2} fill={accent} />}
+      {roomy ? (
+        <>
+          <text x={x + 14} y={y + h / 2 + 5.5} fontSize={15} fontWeight={800} fill={inactive ? '#4b5563' : '#0f172a'}>{u.unit_number}</text>
+          {tag && <>
+            <rect x={x + w - tagW - 6} y={y + h / 2 - 9} width={tagW} height={18} rx={9} fill={tag.bg} />
+            <text x={x + w - 6 - tagW / 2} y={y + h / 2 + 3.5} textAnchor="middle" fontSize={10} fontWeight={800} letterSpacing={0.4} fill={tag.fg}>{tag.t}</text>
+          </>}
+        </>
+      ) : (
+        <g transform={vertical ? `rotate(-90 ${c.x} ${c.y})` : undefined}>
+          <text x={c.x} y={c.y + 5} textAnchor="middle" fontSize={vertical ? 13 : 13} fontWeight={800} fill={inactive ? '#4b5563' : '#0f172a'}>{u.unit_number}</text>
+        </g>
+      )}
     </g>
   );
 }
