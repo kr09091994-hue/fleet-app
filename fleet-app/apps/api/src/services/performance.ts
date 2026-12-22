@@ -34,7 +34,9 @@ export async function weekPerformance(week: string, equipmentId?: string) {
     WITH b AS (SELECT ($1::date)::timestamp AT TIME ZONE $2 AS t0, ($1::date + 7)::timestamp AT TIME ZONE $2 AS t1)
     SELECT e.id, e.unit_number, e.make, e.model, e.year, e.company, e.ownership, e.status, e.type,
       (SELECT o.reading FROM odometer_readings o WHERE o.equipment_id = e.id AND o.recorded_at < b.t0 ORDER BY o.recorded_at DESC LIMIT 1) AS odo_before,
+      (SELECT o.recorded_at FROM odometer_readings o WHERE o.equipment_id = e.id AND o.recorded_at < b.t0 ORDER BY o.recorded_at DESC LIMIT 1) AS odo_before_at,
       (SELECT min(o.reading) FROM odometer_readings o WHERE o.equipment_id = e.id AND o.recorded_at >= b.t0 AND o.recorded_at < b.t1) AS odo_min,
+      (SELECT min(o.recorded_at) FROM odometer_readings o WHERE o.equipment_id = e.id AND o.recorded_at >= b.t0 AND o.recorded_at < b.t1) AS odo_first_at,
       (SELECT max(o.reading) FROM odometer_readings o WHERE o.equipment_id = e.id AND o.recorded_at >= b.t0 AND o.recorded_at < b.t1) AS odo_max,
       (SELECT d.name FROM check_events c JOIN drivers d ON d.id = c.driver_id WHERE c.equipment_id = e.id AND c.deleted_at IS NULL AND c.occurred_at < b.t1
          AND (c.type = 'out' OR c.occurred_at >= b.t0) ORDER BY c.occurred_at DESC LIMIT 1) AS check_driver
@@ -50,9 +52,15 @@ export async function weekPerformance(week: string, equipmentId?: string) {
   for (const ev of events) { const a = byUnit.get(ev.equipment_id) || []; a.push(ev); byUnit.set(ev.equipment_id, a); }
 
   const rows = units.map((u: any) => {
-    const start = u.odo_before ?? u.odo_min;
+    // Start from the last reading before the week — but only if it is recent (within 2 days). An old reading (e.g. the
+    // spreadsheet import before Samsara was connected) would add weeks of driving to this week, so then we count from
+    // the first reading inside the week and mark the week as partial.
+    const weekStart = new Date(`${week}T00:00:00Z`).getTime() - 6 * 3600_000; // ≈ Monday 00:00 local, close enough for this check
+    const beforeFresh = u.odo_before != null && u.odo_before_at && weekStart - new Date(u.odo_before_at).getTime() < 2 * 86400_000;
+    const start = beforeFresh ? u.odo_before : u.odo_min;
+    const partialFrom = !beforeFresh && u.odo_first_at ? u.odo_first_at : null;
     let miles: number | null = u.odo_max != null && start != null ? Math.round(Number(u.odo_max) - Number(start)) : null;
-    if (miles != null && (miles < 0 || miles > 8000)) miles = null; // bad reading
+    if (miles != null && (miles < 0 || miles > 9000)) miles = null; // bad reading
     const evs = byUnit.get(u.id) || [];
     const types = new Map<string, number>();
     const drivers = new Map<string, number>();
@@ -68,7 +76,7 @@ export async function weekPerformance(week: string, equipmentId?: string) {
     return {
       equipment_id: u.id, unit_number: u.unit_number, make: u.make, model: u.model, year: u.year, company: u.company, ownership: u.ownership, status: u.status,
       driver, other_drivers: [...drivers.keys()].filter((n) => n !== driver),
-      miles, events: evs.length, high, points: Math.round(points * 10) / 10,
+      miles, partial_from: partialFrom, events: evs.length, high, points: Math.round(points * 10) / 10,
       per_1000: miles && miles > 0 ? Math.round((evs.length / (miles / 1000)) * 10) / 10 : null,
       score, grade: grade(score),
       types: [...types.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
