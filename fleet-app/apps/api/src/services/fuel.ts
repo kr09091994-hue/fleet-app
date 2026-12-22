@@ -18,11 +18,19 @@ export async function refreshFuel(week: string, force = false) {
   const fresh = fetchedAt && (fetchedAt > settledAt || Date.now() - fetchedAt < 3600_000);
   if (fresh && !force) return { cached: true, error: log?.error ?? null };
   const { rows, errors } = await fuelEnergyReport(week, end < today ? end : today, config.timezone);
-  const eq = await q(`SELECT id, samsara_vehicle_id FROM equipment WHERE samsara_vehicle_id IS NOT NULL AND deleted_at IS NULL`);
+  const eq = await q(`SELECT id, samsara_vehicle_id FROM equipment WHERE samsara_vehicle_id IS NOT NULL AND deleted_at IS NULL
+                      UNION ALL SELECT equipment_id, samsara_vehicle_id FROM samsara_vehicle_aliases`); // old devices of a unit count for that unit too
   const byV = new Map(eq.map((e: any) => [String(e.samsara_vehicle_id), e.id]));
-  let n = 0;
+  // A unit can have two devices in one week (device swapped): add them up.
+  const sum = new Map<string, any>();
+  const add = (a: number | null, b: number | null) => (a == null && b == null ? null : (a || 0) + (b || 0));
   for (const r of rows) {
     const id = byV.get(r.samsara_vehicle_id); if (!id) continue;
+    const t = sum.get(id);
+    sum.set(id, t ? { gallons: add(t.gallons, r.gallons), miles: add(t.miles, r.miles), idle_hours: add(t.idle_hours, r.idle_hours), engine_hours: add(t.engine_hours, r.engine_hours) } : { ...r });
+  }
+  let n = 0;
+  for (const [id, r] of sum) {
     await q(`INSERT INTO fuel_weekly (equipment_id, week_start, samsara_gallons, samsara_miles, idle_hours, engine_hours, fetched_at)
              VALUES ($1,$2,$3,$4,$5,$6,now())
              ON CONFLICT (equipment_id, week_start) DO UPDATE SET samsara_gallons = EXCLUDED.samsara_gallons, samsara_miles = EXCLUDED.samsara_miles,
