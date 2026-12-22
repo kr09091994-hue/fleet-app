@@ -360,6 +360,7 @@ function UnitPopup({ unit: u, spots, bySpot, canEdit, onClose, onMoved }: { unit
         {u.driver_name && <div>Driver: <b>{u.driver_name}</b>{u.driver_phone && <> · <a className="text-blue-700" href={`tel:${u.driver_phone}`}>{phone(u.driver_phone)}</a></>}</div>}
         {!trailer && u.trailer_unit && <div>Pulling trailer <b>{u.trailer_unit}</b></div>}
         {trailer && <div>Load: <b>{u.load_status === 'loaded' ? 'Loaded' : u.load_status === 'empty' ? 'Empty' : '—'}</b>{u.plate ? ` · plate ${u.plate} ${u.plate_state || ''}` : ''}</div>}
+        {!trailer && <div className="flex items-baseline justify-between gap-2 rounded-lg bg-blue-50 px-3 py-2"><span>Current mileage</span><span className="text-right">{u.current_odometer != null ? <b className="text-lg tabular-nums">{num(u.current_odometer)} mi</b> : <span className="text-slate-400">no reading</span>}{u.odometer_updated_at && <span className="block text-xs text-slate-500">updated {ago(u.odometer_updated_at)}</span>}</span></div>}
         {!trailer && u.oil_miles_left != null && <div>Oil change: <b className={u.oil_miles_left < 0 ? 'text-red-700' : u.oil_miles_left <= 3000 ? 'text-amber-700' : ''}>{u.oil_miles_left < 0 ? `overdue ${num(-u.oil_miles_left)} mi` : `${num(u.oil_miles_left)} mi left`}</b></div>}
         {u.place === 'spot' && !trailer && u.yard_ready != null && <div>{u.yard_ready ? '✅ Ready to use' : `⚠️ Not ready${u.yard_note ? ` — ${u.yard_note}` : ''}`}</div>}
         {canEdit && !trailer && <div className="rounded-lg border border-slate-200 p-3">
