@@ -15,6 +15,7 @@ import { DEFAULT_SETTINGS, getSettings } from '../services/settings.js';
 import { recalcPm } from '../services/pm.js';
 import { normPhone } from './auth.js';
 import { addDays, byDriver, mondayOf, weekPerformance } from '../services/performance.js';
+import { fuelWeek } from '../services/fuel.js';
 
 export function registerRecords(r: Router) {
   // ── Alerts ──
@@ -116,6 +117,29 @@ export function registerRecords(r: Router) {
       if (r.units[0]) out.push({ week: w, week_end: r.week_end, ...r.units[0] });
     }
     return { weeks: out };
+  });
+
+  // ── Fuel: gallons per truck per week (Samsara) × diesel price = cost ──
+  r.get('/api/fuel', perm('costs.view'), async (ctx) => {
+    const week = /^\d{4}-\d{2}-\d{2}$/.test(ctx.query.week || '') ? mondayOf(ctx.query.week + 'T12:00:00') : mondayOf();
+    return fuelWeek(week, { refresh: ctx.query.refresh === '1' });
+  });
+  r.put('/api/fuel/price', perm('costs.view'), async (ctx) => {
+    const b = z.object({ week: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), price: z.number().positive().max(49.99).nullable() }).parse(ctx.body);
+    const week = mondayOf(b.week + 'T12:00:00');
+    if (b.price == null) await q(`DELETE FROM fuel_prices WHERE week_start = $1`, [week]);
+    else await q(`INSERT INTO fuel_prices (week_start, price, updated_by, updated_at) VALUES ($1,$2,$3,now())
+                  ON CONFLICT (week_start) DO UPDATE SET price = $2, updated_by = $3, updated_at = now()`, [week, b.price, ctx.user!.id]);
+    await audit(pool, ctx, 'fuel_prices', null, 'update', null, { week, price: b.price });
+    return { ok: true, week, price: b.price };
+  });
+  r.put('/api/fuel/gallons', perm('costs.view'), async (ctx) => {
+    const b = z.object({ week: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), equipment_id: z.string().uuid(), gallons: z.number().min(0).max(5000).nullable() }).parse(ctx.body);
+    const week = mondayOf(b.week + 'T12:00:00');
+    await q(`INSERT INTO fuel_weekly (equipment_id, week_start, manual_gallons, manual_by, manual_at) VALUES ($1,$2,$3,$4,now())
+             ON CONFLICT (equipment_id, week_start) DO UPDATE SET manual_gallons = $3, manual_by = $4, manual_at = now()`, [b.equipment_id, week, b.gallons, ctx.user!.id]);
+    await audit(pool, ctx, 'fuel_weekly', b.equipment_id, 'update', null, { week, manual_gallons: b.gallons });
+    return { ok: true };
   });
 
   r.post('/api/alerts/:id/review', perm('alerts.view'), async (ctx) => {
