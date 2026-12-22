@@ -168,8 +168,8 @@ export function InvoiceDetail({ id }: { id: string }) {
           actions={<>
             {i.status === 'submitted' && can('invoices.approve') && <><Button variant="success" icon={<LuCheck />} onClick={async () => { setErr(null); try { await post(`/api/invoices/${id}/approve`); reload(); toast('Approved'); } catch (e) { setErr(e); } }}>Approve</Button><Button variant="danger" onClick={() => setReject(true)}>Reject</Button></>}
             {i.status === 'approved' && can('invoices.approve') && <Button variant="success" onClick={() => setPay(true)}>Mark paid</Button>}
-            {(['submitted', 'rejected'].includes(i.status) ? can('invoices.enter') : can('invoices.approve')) && <Button variant="secondary" onClick={() => navigate(`/invoices/${id}/edit`)}>Edit</Button>}
-            {i.status !== 'paid' && can('invoices.approve') && <Button variant="ghost" onClick={() => setDel(true)}>Delete</Button>}
+            {can('costs.manage') && <Button variant="secondary" onClick={() => navigate(`/invoices/${id}/edit`)}>Edit</Button>}
+            {can('costs.manage') && <Button variant="ghost" onClick={() => setDel(true)}>🗑 Delete</Button>}
           </>} />
         <ErrorBox error={err} />
         {i.status === 'rejected' && <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900"><b>Rejected:</b> {i.rejected_reason}. Edit and re-submit to send it for approval again.</div>}

@@ -5,7 +5,7 @@ import { noEld } from '../components/FleetOverview';
 export const CAT_TEXT: Record<string, string> = { company: 'Company unit (company driver)', investor: 'Investor unit (company driver)', owner_operator: 'Owner-operator', lease: 'Lease' };
 import React, { useEffect, useState } from 'react';
 import { LuMapPin, LuPencil, LuPlus, LuPrinter, LuTriangleAlert, LuWrench } from 'react-icons/lu';
-import { patch, post } from '../lib/api';
+import { del, patch, post } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { DRIVER_TYPES, ago, date, dateTime, duration, label, miles, money, num, phone } from '../lib/format';
 import { useApi, useDebounced } from '../lib/hooks';
@@ -167,6 +167,7 @@ export function EquipmentDetail({ id }: { id: string }) {
   const [odoModal, setOdoModal] = useState(false);
   const [baseline, setBaseline] = useState<any>(null);
   const [oilModal, setOilModal] = useState<'' | 'new' | 'edit'>('');
+  const [delCost, setDelCost] = useState<any>(null);
   return (
     <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => {
       const { equipment: e, defects, workOrders, pm, checks, documents, alerts, inspections, invoices, downtime, odometer, cost } = data;
@@ -304,7 +305,13 @@ export function EquipmentDetail({ id }: { id: string }) {
                       {r.notes && <div className="mt-1 text-xs text-slate-500"><b>Notes:</b> {r.notes}</div>}</div> },
                   { key: 'vendor_name', header: 'Where', render: (r: any) => <div className="text-sm"><div className="font-medium">{r.vendor_name}</div>{r.service_location && <div className="text-xs text-slate-500">📍 {r.service_location}</div>}<div className="text-xs text-slate-400">{r.kind === 'invoice' ? `Invoice #${r.ref}` : `WO ${r.ref}`}{r.wo_number && r.kind === 'invoice' ? ` · WO #${r.wo_number}` : ''}</div></div> },
                   { key: 'total_cents', header: 'Amount', render: (r: any) => <div><b className="text-base">{money(r.total_cents)}</b>{r.kind === 'invoice' && (r.parts_cents || r.labor_cents) ? <div className="text-xs text-slate-500">Parts {money(r.parts_cents)} · Labor {money(r.labor_cents)}</div> : null}</div> },
-                  { key: 'status', header: 'Status', render: (r: any) => <div className="flex flex-col items-start gap-1"><StatusBadge value={r.status} />{r.kind === 'invoice' && <button className="text-xs font-semibold text-blue-700" onClick={(ev) => { ev.stopPropagation(); navigate(`/invoices/${r.id}/edit`); }}>✏️ Edit</button>}</div> }]} /></Card>
+                  { key: 'status', header: 'Status', render: (r: any) => <div className="flex flex-col items-start gap-1"><StatusBadge value={r.status} />{can('costs.manage') && <span className="flex gap-3">
+                      <button className="text-xs font-semibold text-blue-700" onClick={(ev) => { ev.stopPropagation(); navigate(r.kind === 'invoice' ? `/invoices/${r.id}/edit` : `/work-orders/${r.id}`); }}>✏️ Edit</button>
+                      <button className="text-xs font-semibold text-red-600" onClick={(ev) => { ev.stopPropagation(); setDelCost(r); }}>🗑 Delete</button></span>}</div> }]} /></Card>
+              <ReasonModal open={!!delCost} onClose={() => setDelCost(null)} danger confirm="Delete"
+                title={delCost ? `Delete ${delCost.kind === 'invoice' ? `invoice #${delCost.ref}` : `work order ${delCost.ref}`} — ${money(delCost.total_cents)}` : ''}
+                label="Why is it being deleted? (e.g. charged twice — it stays in the audit log)"
+                onSubmit={async (why) => { await del(`/api/${delCost.kind === 'invoice' ? 'invoices' : 'work-orders'}/${delCost.id}?reason=${encodeURIComponent(why)}`); setDelCost(null); toast('Deleted'); reload(); }} />
             </div>
           )}
           {tab === 'docs' && <Card pad={false} actions={can('documents.edit') && <LinkButton size="sm" to={`/documents?new=equipment:${e.id}`}>Add document</LinkButton>} title="Documents"><Table rows={documents} empty="No documents yet." cols={[

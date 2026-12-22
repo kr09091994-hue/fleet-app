@@ -194,6 +194,7 @@ export function WorkOrderDetail({ id }: { id: string }) {
   const [partEdit, setPartEdit] = useState<any>(null);
   const [complete, setComplete] = useState(false);
   const [reopen, setReopen] = useState(false);
+  const [delWo, setDelWo] = useState(false);
   const [labor, setLabor] = useState('');
   const [rate, setRate] = useState('');
   const [err, setErr] = useState<any>(null);
@@ -207,7 +208,7 @@ export function WorkOrderDetail({ id }: { id: string }) {
         <>
           <PageHeader back="/work-orders" title={<span className="flex flex-wrap items-center gap-2">WO #{w.wo_number} — Unit {w.unit_number} <StatusBadge value={w.status} /> <StatusBadge value={w.priority} />{w.locked_at && <Badge tone="gray"><LuLock className="mr-1" />Locked</Badge>}</span>}
             subtitle={`Opened ${dateTime(w.opened_at)} by ${w.created_by_name || 'system'} · ${label(w.source)}`}
-            actions={<>{w.locked_at && can('workorders.reopen') && <Button variant="secondary" onClick={() => setReopen(true)}>Reopen</Button>}
+            actions={<>{can('costs.manage') && <Button variant="ghost" onClick={() => setDelWo(true)}>🗑 Delete</Button>}{w.locked_at && can('workorders.reopen') && <Button variant="secondary" onClick={() => setReopen(true)}>Reopen</Button>}
               {editable && !['completed', 'cancelled'].includes(w.status) && <Button variant="success" icon={<LuCheck />} onClick={() => setComplete(true)}>Complete & sign</Button>}</>} />
           <ErrorBox error={err} />
           {w.unit_warranties?.length > 0 && (
@@ -277,6 +278,7 @@ export function WorkOrderDetail({ id }: { id: string }) {
           </div>
           <PartWarrantyModal part={partEdit} woId={id} onClose={() => setPartEdit(null)} onSaved={() => { setPartEdit(null); reload(); toast('Part updated'); }} />
           <CompleteModal open={complete} wo={w} onClose={() => setComplete(false)} onDone={() => { reload(); toast('Work order completed & signed'); }} />
+          <ReasonModal open={delWo} onClose={() => setDelWo(false)} title={`Delete work order #${w.wo_number}`} danger confirm="Delete" label="Why is it being deleted? (e.g. entered twice — it stays in the audit log)" onSubmit={async (r) => { await del(`/api/work-orders/${id}?reason=${encodeURIComponent(r)}`); toast('Work order deleted'); history.back(); }} />
           <ReasonModal open={reopen} onClose={() => setReopen(false)} title="Reopen work order" confirm="Reopen" onSubmit={async (r) => { await post(`/api/work-orders/${id}/reopen`, { reason: r }); reload(); toast('Reopened'); }} />
         </>
       );
