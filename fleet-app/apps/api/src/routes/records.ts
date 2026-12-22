@@ -14,6 +14,7 @@ import { createWorkOrder } from '../services/workorders.js';
 import { DEFAULT_SETTINGS, getSettings } from '../services/settings.js';
 import { recalcPm } from '../services/pm.js';
 import { normPhone } from './auth.js';
+import { addDays, byDriver, mondayOf, weekPerformance } from '../services/performance.js';
 
 export function registerRecords(r: Router) {
   // ── Alerts ──
@@ -92,6 +93,28 @@ export function registerRecords(r: Router) {
     for (const x of rows) { const t = kind === 'fault' ? 'Fault codes' : x.event_type; totals.set(t, (totals.get(t) || 0) + 1); }
     return { kind, units, total: rows.length, by_type: [...totals.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
       events: one_ ? rows.slice(0, 3000) : undefined };
+  });
+
+  // ── Weekly performance: miles + safety events per unit and per driver ──
+  r.get('/api/performance', perm('alerts.view'), async (ctx) => {
+    const week = /^\d{4}-\d{2}-\d{2}$/.test(ctx.query.week || '') ? mondayOf(ctx.query.week + 'T12:00:00') : mondayOf();
+    const res = await weekPerformance(week);
+    const prev = await weekPerformance(addDays(week, -7));
+    const prevBy = new Map(prev.units.map((u: any) => [u.equipment_id, u]));
+    const units = res.units.map((u: any) => { const pu: any = prevBy.get(u.equipment_id); return { ...u, prev_miles: pu?.miles ?? null, prev_events: pu?.events ?? null, prev_score: pu?.score ?? null }; });
+    return { ...res, units, drivers: byDriver(units), prev_totals: prev.totals, this_week: mondayOf() };
+  });
+
+  r.get('/api/performance/unit/:id', perm('alerts.view'), async (ctx) => {
+    const n = Math.min(Math.max(Number(ctx.query.weeks) || 12, 2), 26);
+    const end = mondayOf();
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const w = addDays(end, -7 * i);
+      const r = await weekPerformance(w, ctx.params.id);
+      if (r.units[0]) out.push({ week: w, week_end: r.week_end, ...r.units[0] });
+    }
+    return { weeks: out };
   });
 
   r.post('/api/alerts/:id/review', perm('alerts.view'), async (ctx) => {
