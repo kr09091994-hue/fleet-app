@@ -11,7 +11,9 @@ import { DRIVER_TYPES, ago, date, dateTime, duration, label, miles, money, num, 
 import { useApi, useDebounced } from '../lib/hooks';
 import { Link, navigate, useSearchParam } from '../lib/router';
 import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, LinkButton, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Select, Stat, StatusBadge, Table, Tabs, Textarea, cx, useToast } from '../components/ui';
-import { FileThumbs, History } from '../components/widgets';
+import { FileThumbs, History, PhotoGrid } from '../components/widgets';
+import { PrePassHistoryModal } from '../components/PrePassOverview';
+import { get } from '../lib/api';
 import { DriverContactModal } from '../components/DriverContact';
 import { AttachTrailerModal, TrailerMovesCard, UnattachTrailerModal, trailerWhere } from '../components/TrailerMoves';
 
@@ -168,6 +170,7 @@ export function EquipmentDetail({ id }: { id: string }) {
   const [baseline, setBaseline] = useState<any>(null);
   const [oilModal, setOilModal] = useState<'' | 'new' | 'edit'>('');
   const [delCost, setDelCost] = useState<any>(null);
+  const [ppHist, setPpHist] = useState<string | null>(null);
   return (
     <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => {
       const { equipment: e, defects, workOrders, pm, checks, documents, alerts, inspections, invoices, downtime, odometer, cost } = data;
@@ -199,7 +202,7 @@ export function EquipmentDetail({ id }: { id: string }) {
           </div>
           <Tabs value={tab} onChange={setTab} tabs={[
             { value: 'overview', label: 'Overview' }, { value: 'defects', label: 'Defects', count: openDefects.length }, { value: 'work', label: 'Work orders', count: openWos.length },
-            { value: 'pm', label: 'PM & inspections' }, { value: 'checks', label: 'Check-ins' }, ...(cost ? [{ value: 'cost', label: 'Invoices & repairs', count: invoices.length || undefined }] : []),
+            { value: 'pm', label: 'PM & inspections' }, { value: 'checks', label: '📷 Check-ins & photos', count: checks.length || undefined }, ...(cost ? [{ value: 'cost', label: 'Invoices & repairs', count: invoices.length || undefined }] : []),
             { value: 'docs', label: 'Documents', count: documents.filter((d: any) => d.expires_at && d.expires_at < new Date().toISOString().slice(0, 10)).length }, { value: 'alerts', label: 'Alerts' }, { value: 'history', label: 'History' },
           ]} />
           {tab === 'overview' && (
@@ -235,9 +238,12 @@ export function EquipmentDetail({ id }: { id: string }) {
                   ['Email', e.current_driver_email ? <a href={`mailto:${e.current_driver_email}`} className="break-all text-blue-700">{e.current_driver_email}</a> : <span className="text-slate-400">Not entered</span>],
                   ['Out since', e.out_at ? dateTime(e.out_at) : null]]} />
               </Card>}
+              {checks[0] && <Card title="📷 Last check-in / check-out" actions={<button className="text-sm font-semibold text-blue-700" onClick={() => setTab('checks')}>All {checks.length} →</button>}>
+                <CheckCard r={checks[0]} onOpen={() => setCheckPhotos(checks[0])} flat />
+              </Card>}
               <Card title="Company, PrePass & ELD device">
                 <KV items={[['Company', e.company || '—'], ['Category', e.unit_category ? <Badge tone={e.unit_category === 'company' ? 'blue' : e.unit_category === 'investor' ? 'purple' : 'gray'}>{CAT_TEXT[e.unit_category] ?? e.unit_category}</Badge> : '—'],
-                  ['PrePass / transponder', e.prepass_owner === 'none' ? <span className="text-slate-500">No PrePass</span> : <span>{e.prepass_id && !/own/i.test(e.prepass_id) ? <span className="font-mono">{e.prepass_id}</span> : e.prepass_owner ? null : '—'}{e.prepass_owner && <Badge tone={e.prepass_owner === 'company' ? 'blue' : 'purple'} className="ml-2">{e.prepass_owner === 'company' ? 'Company' : 'Driver\'s own'}</Badge>}</span>],
+                  ['PrePass / transponder', e.prepass_owner === 'none' ? <span className="text-slate-500">No PrePass</span> : <span>{e.prepass_id && /\d/.test(e.prepass_id) && <button type="button" onClick={() => setPpHist(e.prepass_id)} className="mr-2 text-xs font-semibold text-blue-700">🕘 History</button>}{e.prepass_id && !/own/i.test(e.prepass_id) ? <span className="font-mono">{e.prepass_id}</span> : e.prepass_owner ? null : '—'}{e.prepass_owner && <Badge tone={e.prepass_owner === 'company' ? 'blue' : 'purple'} className="ml-2">{e.prepass_owner === 'company' ? 'Company' : 'Driver\'s own'}</Badge>}</span>],
                   ['ELD / camera system', !noEld(e) ? <Badge tone={/motive/i.test(e.eld_provider) ? 'blue' : 'gray'}>{[e.eld_provider, e.pt30_serial && 'PT30'].filter(Boolean).join(' + ') || 'Samsara'}</Badge> : <Badge tone="red">No ELD device</Badge>],
                   ['Device serial #', e.eld_serial ? <span className="font-mono">{e.eld_serial}</span> : <span className="font-semibold text-red-700">Missing</span>],
                   ['PT30 ELD serial #', e.pt30_serial ? <span className="font-mono">{e.pt30_serial}</span> : '—'],
@@ -278,13 +284,14 @@ export function EquipmentDetail({ id }: { id: string }) {
                 { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }, { key: 'result', header: 'Result', render: (r: any) => <StatusBadge value={r.result} /> }, { key: 'inspector_name', header: 'Inspector' }]} /></Card>
             </div>
           )}
-          {tab === 'checks' && <Card pad={false}><Table rows={checks} empty="No check-ins yet." onRow={(r: any) => setCheckPhotos(r)} cols={[
-            { key: 'occurred_at', header: 'When', render: (r: any) => dateTime(r.occurred_at), mobile: 'title' }, { key: 'type', header: '', render: (r: any) => <StatusBadge value={r.type} text={r.type === 'out' ? 'Out' : 'In'} /> },
-            { key: 'driver_name', header: 'Driver' }, { key: 'odometer', header: 'Odometer', render: (r: any) => miles(r.odometer) }, { key: 'fuel_pct', header: 'Fuel', render: (r: any) => r.fuel_pct != null ? `${r.fuel_pct}%` : '—' },
-            { key: 'flag', header: 'Flags', render: (r: any) => r.flagged_reasons?.length ? <Badge tone="yellow">{r.flagged_reasons.map((f: string) => label(f.replace(/_\d+$/, ''))).join(', ')}</Badge> : '' }, { key: 'notes', header: 'Notes' },
-            { key: 'photos', header: 'Photos', render: (r: any) => <span className="whitespace-nowrap text-sm font-semibold text-blue-700">{r.photo_count ? `📷 ${r.photo_count}` : <span className="font-normal text-slate-400">No photos</span>}{r.damage_count ? <span className="ml-2 text-red-700">⚠️ {r.damage_count} damage</span> : null}</span> }]} /></Card>}
+          {tab === 'checks' && (checks.length ? (
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {checks.map((r: any) => <CheckCard key={r.id} r={r} onOpen={() => setCheckPhotos(r)} />)}
+            </div>
+          ) : <Card><p className="text-sm text-slate-500">No check-ins or check-outs yet.</p></Card>)}
           {oilModal && <OilChangeModal unit={e} oil={(pm || []).find((p: any) => /^oil/i.test(p.name || ''))} mode={oilModal} setMode={setOilModal}
             onClose={() => setOilModal('')} onSaved={(r: any) => { setOilModal(''); toast(`Oil change saved${r.telegram ? ' and sent to Telegram' : ''}.`); reload(); }} />}
+          {ppHist && <PrePassHistoryModal serial={ppHist} onClose={() => setPpHist(null)} />}
           {checkPhotos && <CheckPhotosModal ev={checkPhotos} unit={e.unit_number} onClose={() => setCheckPhotos(null)} />}
           {tab === 'cost' && cost && (
             <div className="space-y-4">
@@ -692,19 +699,50 @@ function OilChangeModal({ unit, oil, mode, setMode, onClose, onSaved }: { unit: 
   );
 }
 
+/** One check-in / check-out as a card: who, when, mileage, devices, and how many photos — tap to see them. */
+function CheckCard({ r, onOpen, flat }: { r: any; onOpen: () => void; flat?: boolean }) {
+  const out = r.type === 'out';
+  return (
+    <button type="button" onClick={onOpen} className={cx('w-full text-left transition', flat ? '' : 'rounded-xl border border-slate-200 bg-white p-3 shadow-sm hover:border-blue-400')}>
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <span className={cx('rounded-md px-2 py-0.5 text-xs font-bold text-white', out ? 'bg-blue-600' : 'bg-emerald-600')}>{out ? 'CHECK-OUT' : 'CHECK-IN'}</span>
+          <div className="mt-1 font-semibold text-slate-900">{dateTime(r.occurred_at)}</div>
+          <div className="text-sm text-slate-600">{r.driver_name}</div>
+        </div>
+        <div className="text-right">
+          <div className={cx('text-lg font-bold', r.photo_count ? 'text-blue-700' : 'text-slate-400')}>📷 {r.photo_count || 0}</div>
+          {r.damage_count ? <div className="text-xs font-semibold text-red-700">⚠️ {r.damage_count} damage</div> : <div className="text-xs text-emerald-700">No damage</div>}
+        </div>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-500">
+        {r.odometer ? <span>🛣 {miles(r.odometer)}</span> : null}{r.fuel_pct != null && <span>⛽ {r.fuel_pct}%</span>}
+        {r.prepass_serial && <span>PrePass <span className="font-mono">{r.prepass_serial}</span></span>}
+        {r.samsara_gateway_serial && <span>Gateway <span className="font-mono">{r.samsara_gateway_serial}</span></span>}
+      </div>
+      {r.flagged_reasons?.length > 0 && <div className="mt-1"><Badge tone="yellow">{r.flagged_reasons.map((f: string) => label(f.replace(/_\d+$/, ''))).join(', ')}</Badge></div>}
+      {r.notes && <div className="mt-1 truncate text-xs text-slate-500">📝 {r.notes}</div>}
+      <div className="mt-2 text-sm font-semibold text-blue-700">{r.photo_count ? 'View photos →' : 'Open →'}</div>
+    </button>
+  );
+}
+
 function CheckPhotosModal({ ev, unit, onClose }: { ev: any; unit: string; onClose: () => void }) {
   const toast = useToast();
   const { data, loading, error } = useApi<any>(`/api/checkin/${ev.id}/photos`);
   const [busy, setBusy] = useState(false);
   return (
-    <Modal open onClose={onClose} title={`Unit ${unit} · ${ev.type === 'out' ? 'Check-out' : 'Check-in'} · ${dateTime(ev.occurred_at)}`}
+    <Modal open wide onClose={onClose} title={`Unit ${unit} · ${ev.type === 'out' ? 'Check-out' : 'Check-in'} · ${dateTime(ev.occurred_at)}`}
       footer={<><Button variant="secondary" loading={busy} onClick={async () => { setBusy(true); try { const r = await post(`/api/checkin/${ev.id}/telegram`); toast(r.sent ? 'Sent to Telegram' : 'Telegram is not connected'); } catch (x) { toast((x as Error).message); } finally { setBusy(false); } }}>Send to Telegram again</Button><Button onClick={onClose}>Close</Button></>}>
       <Loadable loading={loading && !data} error={error}>{() => (
         <div className="space-y-4">
-          <div className="text-sm text-slate-600">{ev.driver_name} · {ev.odometer ? `${num(ev.odometer)} mi` : 'no odometer'}{ev.telegram_sent_at ? ` · sent to Telegram ${dateTime(ev.telegram_sent_at)}` : ''}</div>
-          {data.damage.length ? <div className="space-y-2">{data.damage.map((d: any) => <div key={d.id} className="rounded-lg border border-red-200 bg-red-50 p-3"><div className="mb-2 text-sm font-semibold text-red-900">⚠️ {d.description} <StatusBadge value={d.severity} /></div><FileThumbs files={d.files} /></div>)}</div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-sm text-slate-600">{ev.driver_name} · {ev.odometer ? `${num(ev.odometer)} mi` : 'no odometer'}{ev.prepass_serial ? ` · PrePass ${ev.prepass_serial}` : ''}{ev.samsara_gateway_serial ? ` · Gateway ${ev.samsara_gateway_serial}` : ''}{ev.telegram_sent_at ? ` · sent to Telegram ${dateTime(ev.telegram_sent_at)}` : ''}</div>
+            <button type="button" className="text-sm font-semibold text-blue-700" onClick={async () => { try { const r = await get<any>(`/api/checkin/${ev.id}/photo-link`); window.open(r.url, '_blank'); } catch (x) { toast((x as Error).message); } }}>🔗 Open full photo page</button>
+          </div>
+          {data.damage.length ? <div className="space-y-2">{data.damage.map((d: any) => <div key={d.id} className="rounded-lg border border-red-200 bg-red-50 p-3"><div className="mb-2 text-sm font-semibold text-red-900">⚠️ {d.description} <StatusBadge value={d.severity} /></div><PhotoGrid files={d.files} red /></div>)}</div>
             : <div className="rounded-lg bg-emerald-50 p-2 text-sm font-semibold text-emerald-800">✅ No damage reported</div>}
-          <div><div className="mb-2 text-sm font-semibold text-slate-900">Truck photos ({data.files.length})</div><FileThumbs files={data.files} /></div>
+          <div><div className="mb-2 text-sm font-semibold text-slate-900">Truck photos ({data.files.length})</div><PhotoGrid files={data.files} /></div>
         </div>
       )}</Loadable>
     </Modal>

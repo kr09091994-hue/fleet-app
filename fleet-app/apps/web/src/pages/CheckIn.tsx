@@ -27,6 +27,7 @@ export const TRUCK_PHOTOS: [string, string][] = [
   ['Tire — left steer', 'Front left tire'], ['Tire — right steer', 'Front right tire'],
   ['Tires — left drive', 'All left rear tires'], ['Tires — right drive', 'All right rear tires'],
   ['Shocks', 'Front and rear shocks'], ['Service lines', 'Air lines & electric (glad hands)'], ['Mud flaps', 'All mud flaps'], ['Frame', 'Frame / under the truck'],
+  ['Samsara gateway', 'Samsara box under the dash — serial number visible'], ['PrePass', 'PrePass on the windshield — number visible (no PrePass: photo of that spot)'],
 ];
 
 const FUEL = [{ v: 100, l: 'Full' }, { v: 75, l: '¾' }, { v: 50, l: '½' }, { v: 25, l: '¼' }, { v: 10, l: 'Low' }];
