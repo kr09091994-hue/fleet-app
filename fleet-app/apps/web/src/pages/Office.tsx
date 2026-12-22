@@ -62,6 +62,35 @@ export function InvoiceForm({ id }: { id?: string }) {
   const [err, setErr] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [newVendor, setNewVendor] = useState(false);
+  // 🤖 AI reader: upload the invoice PDF / photo and the form fills itself.
+  const { data: aiSt } = useApi<any>(id ? null : '/api/invoices/ai-status');
+  const [ai, setAi] = useState<any>({});
+  const readAi = async (fileId: string) => {
+    setAi({ busy: true });
+    try {
+      const x = await post('/api/invoices/ai-read', { file_id: fileId });
+      const d2 = (n: number | null) => (n == null || !Number.isFinite(n) ? '' : n.toFixed(2));
+      const known = (x.parts_total || 0) + (x.labor_total || 0) + (x.tax_total || 0);
+      const other = x.other_total != null ? x.other_total : x.grand_total != null && known > 0 && x.grand_total - known > 0.009 ? x.grand_total - known : null;
+      setF((p: any) => ({
+        ...p,
+        vendor_id: x.vendor_id || p.vendor_id, invoice_number: x.invoice_number ?? p.invoice_number, invoice_date: x.invoice_date ?? p.invoice_date, due_date: x.due_date ?? p.due_date,
+        equipment_id: x.equipment_id ?? p.equipment_id, odometer: x.odometer != null ? String(x.odometer) : p.odometer,
+        service_type: x.service_type ?? p.service_type, service_location: x.service_location ?? p.service_location,
+        work_description: x.work_description ?? p.work_description, parts_description: x.parts_description ?? p.parts_description, notes: x.notes ?? p.notes,
+        parts: x.parts_total != null ? d2(x.parts_total) : p.parts, labor: x.labor_total != null ? d2(x.labor_total) : p.labor,
+        tax: x.tax_total != null ? d2(x.tax_total) : p.tax, other: other != null ? d2(other) : p.other,
+        total: x.grand_total != null ? d2(x.grand_total) : p.total, warranty_claim: x.warranty || p.warranty_claim,
+      }));
+      setAi({ done: true, x, newVendor: !x.vendor_id && x.vendor_name ? { name: x.vendor_name, phone: x.vendor_phone || undefined, address: x.vendor_address || undefined } : null });
+    } catch (e) { setAi({ err: e }); }
+  };
+  const lastRead = React.useRef('');
+  useEffect(() => {
+    const last = files[files.length - 1];
+    if (!aiSt?.enabled || !last || last.id === lastRead.current) return;
+    lastRead.current = last.id; readAi(last.id);
+  }, [files, aiSt?.enabled]);
   const { data: wos } = useApi<any[]>(f.equipment_id ? `/api/work-orders?equipment_id=${f.equipment_id}&status=all` : null);
   useEffect(() => { if (existing) setF({ ...existing, parts: fromCents(existing.parts_cents), labor: fromCents(existing.labor_cents), tax: fromCents(existing.tax_cents), other: fromCents(existing.other_cents), total: fromCents(existing.total_cents) }); }, [existing]);
   useEffect(() => { if (woParam) get(`/api/work-orders/${woParam}`).then((w) => setF((p: any) => ({ ...p, equipment_id: w.equipment_id, work_order_id: w.id, work_description: p.work_description || w.description }))).catch(() => {}); }, [woParam]);
@@ -102,7 +131,22 @@ export function InvoiceForm({ id }: { id?: string }) {
               <div className="font-semibold text-slate-900">{t}</div><div className="text-xs text-slate-500">{sub}</div></button>))}</div>
           <Field label={f.service_type === 'road_service' ? 'Where did it happen? (city / highway / mile marker)' : 'Where (shop name / city)'} required className="mt-3"><Input value={f.service_location || ''} onChange={set('service_location')} placeholder={f.service_type === 'road_service' ? 'e.g. I-80 MM 142, Joliet IL' : "e.g. Rush Truck Center, Chicago IL"} /></Field>
         </Card>
-        {!id && <Card title="Invoice photo / PDF"><PhotoPicker value={files} onChange={setFiles} accept="image/*,application/pdf" label="Add file" capture={false} /></Card>}
+        {!id && <Card title={<span>🤖 Upload the invoice — AI fills the form</span>}>
+          <p className="mb-3 text-sm text-slate-600">Upload the <b>PDF</b> or a <b>photo</b> of the invoice / bill. The AI reads the shop, invoice #, dates, unit, mileage, location, what was done, parts and every amount, and types it in below. Check it, fix anything, then submit.</p>
+          <PhotoPicker value={files} onChange={setFiles} accept="image/*,application/pdf" label="Upload PDF / photo" capture={false} />
+          {aiSt && !aiSt.enabled && <p className="mt-3 rounded-lg bg-amber-50 p-2 text-sm text-amber-900">The AI reader is not switched on yet (the ANTHROPIC_API_KEY variable is missing in Railway). You can still type the invoice in by hand.</p>}
+          {ai.busy && <div className="mt-3 flex items-center gap-2 rounded-lg bg-blue-50 p-3 text-sm font-semibold text-blue-800"><span className="h-4 w-4 animate-spin rounded-full border-2 border-blue-600 border-t-transparent" /> AI is reading the invoice… (10–30 seconds)</div>}
+          <ErrorBox error={ai.err} />
+          {ai.done && <div className="mt-3 space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+            <div className="font-semibold">✅ Read: {ai.x.vendor_name || 'unknown shop'}{ai.x.invoice_number ? ` · #${ai.x.invoice_number}` : ''}{ai.x.grand_total != null ? ` · $${ai.x.grand_total.toFixed(2)}` : ''} — please check the fields below.</div>
+            {ai.newVendor && !f.vendor_id && <div className="flex flex-wrap items-center gap-2 text-amber-900">New shop not in your list: <b>{ai.newVendor.name}</b>
+              <Button size="sm" onClick={async () => { try { const v = await post('/api/vendors', ai.newVendor); reloadVendors(); setF((p: any) => ({ ...p, vendor_id: v.id })); setAi((a: any) => ({ ...a, newVendor: null })); } catch (e) { setAi((a: any) => ({ ...a, err: e })); } }}>+ Add this shop</Button></div>}
+            {ai.x.unit_number && !ai.x.equipment_id && <div className="text-amber-900">Unit on the invoice: <b>{ai.x.unit_number}</b> — not found in the app, pick the unit below.</div>}
+            {!ai.x.unit_number && !ai.x.vin && <div className="text-amber-900">No unit number on the invoice — pick the unit below.</div>}
+            {ai.x.unsure?.length > 0 && <div className="text-amber-900">Not sure about: {ai.x.unsure.join(', ')} — double-check these.</div>}
+            {files.length > 0 && <button type="button" className="text-xs font-semibold text-blue-700" onClick={() => readAi(files[files.length - 1].id)}>🤖 Read again</button>}
+          </div>}
+        </Card>}
         <Card>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Vendor / shop" required>
