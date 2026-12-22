@@ -394,3 +394,41 @@ export async function demoTick() {
       description: cat === 'fault' ? 'SPN 3251 FMI 0 — DPF differential pressure (demo)' : `${type} (demo data)` });
   }
 }
+
+// ── Fuel & Energy report: gallons used per truck for a date range (needs the token scope "Read Fuel & Energy") ──
+const ML_PER_GAL = 3785.411784;
+function tzOffset(ymd: string, tz: string) {
+  const s = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'longOffset' }).formatToParts(new Date(`${ymd}T12:00:00Z`)).find((p) => p.type === 'timeZoneName')?.value || 'GMT';
+  const m = s.match(/GMT([+-]\d{2}):?(\d{2})?/);
+  return m ? `${m[1]}:${m[2] || '00'}` : 'Z';
+}
+export type FuelRow = { samsara_vehicle_id: string; name: string | null; gallons: number | null; miles: number | null; idle_hours: number | null; engine_hours: number | null };
+/** Start and end are local dates (YYYY-MM-DD, both inclusive). Returns one row per vehicle across all connected accounts, plus per-account errors. */
+export async function fuelEnergyReport(startYmd: string, endYmd: string, tz: string) {
+  const rows: FuelRow[] = []; const errors: { org: string; error: string }[] = [];
+  for (const org of samsaraOrgs()) {
+    await orgCtx.run(org, async () => {
+      try {
+        let after: string | undefined;
+        for (let i = 0; i < 50; i++) {
+          const res = await sget('/fleet/reports/vehicles/fuel-energy', { startDate: `${startYmd}T00:00:00${tzOffset(startYmd, tz)}`, endDate: `${endYmd}T00:00:00${tzOffset(endYmd, tz)}`, energyType: 'fuel', after });
+          const list = res?.data?.vehicleReports ?? (Array.isArray(res?.data) ? res.data : []);
+          for (const v of list) {
+            const ml = v.fuelConsumedMl ?? v.fuelConsumedMilliliters ?? null;
+            const m = v.distanceTraveledMeters ?? null;
+            rows.push({
+              samsara_vehicle_id: String(v.vehicle?.id ?? v.vehicleId ?? ''), name: v.vehicle?.name ?? null,
+              gallons: ml == null ? null : Math.round((Number(ml) / ML_PER_GAL) * 10) / 10,
+              miles: m == null ? null : Math.round(Number(m) / M_PER_MI),
+              idle_hours: v.engineIdleTimeDurationMs == null ? null : Math.round((Number(v.engineIdleTimeDurationMs) / 3_600_000) * 10) / 10,
+              engine_hours: v.engineRunTimeDurationMs == null ? null : Math.round((Number(v.engineRunTimeDurationMs) / 3_600_000) * 10) / 10,
+            });
+          }
+          if (!res?.pagination?.hasNextPage) break;
+          after = res.pagination.endCursor;
+        }
+      } catch (e) { errors.push({ org: org.key, error: (e as Error).message.slice(0, 300) }); }
+    });
+  }
+  return { rows, errors };
+}
