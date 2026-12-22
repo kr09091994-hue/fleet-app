@@ -367,7 +367,7 @@ export function registerMaintenance(r: Router) {
     const inv = await one(`SELECT id, service_type FROM invoices WHERE id = $1 AND deleted_at IS NULL`, [ctx.params.id]);
     if (!inv) throw notFound();
     const f = await one(`SELECT * FROM files WHERE linked_type = 'invoice' AND linked_id = $1 AND deleted_at IS NULL AND status = 'uploaded'
-      AND mime_type ~ '^(application/pdf|image/(jpeg|jpg|png|webp|gif))$' ORDER BY (mime_type = 'application/pdf') DESC, created_at LIMIT 1`, [inv.id]);
+      AND mime_type ~ '^(application/pdf|image/(jpeg|jpg|png|webp|gif))$' ORDER BY (mime_type = 'application/pdf') DESC, uploaded_at LIMIT 1`, [inv.id]);
     if (!f) throw badRequest('This invoice has no PDF or photo attached.');
     const { readStored } = await import('../lib/storage.js');
     const x = await readInvoice(await readStored(f.storage_key), f.mime_type);
