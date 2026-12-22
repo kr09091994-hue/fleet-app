@@ -2,7 +2,7 @@ import { QuickSearch } from './QuickSearch';
 import React, { useEffect, useState } from 'react';
 import {
   LuBell, LuChartColumn, LuClipboardCheck, LuClipboardList, LuContainer, LuEllipsis, LuFileText, LuHouse, LuLayoutDashboard, LuLogOut, LuMapPin,
-  LuReceipt, LuSettings, LuTriangleAlert, LuTruck, LuUser, LuUsers, LuWifiOff, LuWrench, LuSiren, LuX, LuHeartPulse, LuMap, LuCpu, LuGauge,
+  LuReceipt, LuSettings, LuTriangleAlert, LuTruck, LuUser, LuUsers, LuWifiOff, LuWrench, LuSiren, LuX, LuHeartPulse, LuMap, LuCpu, LuGauge, LuFuel,
 } from 'react-icons/lu';
 import { useAuth } from '../lib/auth';
 import { useApi, useOnline } from '../lib/hooks';
@@ -41,6 +41,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/invoices', label: 'Invoices', icon: <LuReceipt />, perm: 'invoices.view', badge: can('invoices.approve') ? c?.invoices_to_approve : 0, badgeTone: 'blue' },
     { to: '/alerts', label: 'Driving alerts', icon: <LuBell />, perm: 'alerts.view', badge: alertCount?.new, badgeTone: alertCount?.high ? 'red' : 'blue' },
     { to: '/performance', label: 'Performance', icon: <LuGauge />, perm: 'alerts.view' },
+    { to: '/fuel', label: 'Fuel', icon: <LuFuel />, perm: 'costs.view' },
     { to: '/faults', label: 'Fault codes', icon: <LuCpu />, perm: 'alerts.view', badge: alertCount?.fault_units, badgeTone: 'red' },
     { to: '/documents', label: 'Documents', icon: <LuFileText />, perm: 'documents.view', badge: (c?.docs_expired || 0) + (c?.driver_docs_expiring || 0) || c?.docs_expiring, badgeTone: c?.docs_expired ? 'red' : 'blue' },
     { to: '/reports', label: 'Reports', icon: <LuChartColumn />, any: ['reports.ops', 'reports.maintenance'] },
