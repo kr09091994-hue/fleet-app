@@ -46,6 +46,7 @@ const SAME_EACH_TIME = new Set(['labor_shop', 'labor_road', 'service_call', 'tow
 /** Fix categories that don't fit the price: a labor "rate" over $350 is a flat labor total, a $40 "oil change" is oil / a filter, a $50 "tire" is a repair. */
 export function fixCategory(category: string, description: string, unit: number | null) {
   if (unit == null) return category;
+  if ((category === 'labor_shop' || category === 'labor_road' || category === 'other') && /oil change|pm service|preventive maint/i.test(description || '') && unit >= 10000) return 'oil_change';
   if ((category === 'labor_shop' || category === 'labor_road') && unit > 35000) return 'labor_flat';
   if (category === 'oil_change' && (unit < 10000 || !/oil change|\bpm\b|service|lube|preventive/i.test(description || ''))) return 'fluids_filters';
   if (/^tire(_steer|_drive|_trailer)?$/.test(category) && unit < 15000) return 'tire_repair';
