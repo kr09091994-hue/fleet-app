@@ -102,7 +102,9 @@ export function PerformancePage() {
               <Table rows={units} onRow={(u: any) => setOpen(u)} empty="No trucks moved or had events this week." cols={[
                 { key: 'unit_number', header: 'Unit', mobile: 'title', render: (u: any) => <div><b className="text-base">{u.unit_number}</b><div className="text-xs text-slate-500">{[u.year, u.make, u.model].filter(Boolean).join(' ') || '—'}{u.company ? ` · ${u.company}` : ''}</div></div> },
                 { key: 'driver', header: 'Driver', render: (u: any) => <div className="text-sm">{u.driver || <span className="text-slate-400">—</span>}{u.other_drivers.length > 0 && <div className="text-xs text-slate-500">+ {u.other_drivers.join(', ')}</div>}</div> },
-                { key: 'miles', header: 'Miles this week', render: (u: any) => <div><MilesBar miles={u.miles} max={maxMiles} /><div className="text-xs text-slate-500 sm:pl-[4.5rem]">last week {n0(u.prev_miles)}</div></div> },
+                { key: 'miles', header: 'Miles this week', render: (u: any) => <div><MilesBar miles={u.miles} max={maxMiles} />
+                  {u.partial_from && u.miles != null && <div className="text-xs text-amber-700 sm:pl-[4.5rem]">counted since {new Date(u.partial_from).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} (Samsara started then)</div>}
+                  <div className="text-xs text-slate-500 sm:pl-[4.5rem]">last week {n0(u.prev_miles)}</div></div> },
                 { key: 'events', header: 'Safety events', render: (u: any) => <div><b className={cx('tabular-nums', u.events ? 'text-amber-700' : 'text-emerald-700')}>{u.events}</b>{u.high > 0 && <Badge tone="red" className="ml-2">{u.high} high</Badge>}<Trend now={u.events} before={u.prev_events} goodWhenUp={false} /><div className="mt-1"><TypeList types={u.types} /></div></div> },
                 { key: 'per_1000', header: 'Per 1,000 mi', render: (u: any) => u.per_1000 == null ? '—' : <span className="tabular-nums">{u.per_1000}</span> },
                 { key: 'score', header: 'Safety', render: (u: any) => <div><ScoreBadge score={u.score} grade={u.grade} /><Trend now={u.score} before={u.prev_score} goodWhenUp /></div> },
