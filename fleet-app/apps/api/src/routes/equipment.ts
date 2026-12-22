@@ -115,7 +115,7 @@ export function registerEquipment(r: Router) {
       }
       moved.fuel_weeks = fw.length;
       await db.query(`UPDATE equipment SET samsara_vehicle_id = NULL, samsara_gateway_serial = NULL, deleted_at = now(), deleted_by = $2, updated_at = now(),
-        notes = trim(COALESCE(notes,'') || ' · Merged into unit ' || $3 || ' (Samsara device swap)') WHERE id = $1`, [from.id, ctx.user!.id, to.unit_number], db);
+        notes = trim(COALESCE(notes,'') || ' · Merged into unit ' || $3 || ' (Samsara device swap)') WHERE id = $1`, [from.id, ctx.user!.id, to.unit_number]);
       await db.query(`UPDATE equipment SET samsara_vehicle_id = $2, samsara_gateway_serial = $3, samsara_gateway_model = COALESCE($4, samsara_gateway_model),
         current_odometer = GREATEST(COALESCE(current_odometer,0), COALESCE($5,0)), odometer_updated_at = GREATEST(odometer_updated_at, $6),
         current_engine_hours = COALESCE($7, current_engine_hours), fuel_pct = COALESCE($8, fuel_pct),
