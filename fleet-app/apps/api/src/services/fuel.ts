@@ -68,3 +68,41 @@ export async function fuelWeek(week: string, opts: { refresh?: boolean } = {}) {
     units,
   };
 }
+
+/** Collect gallons for this week and the past weeks (weeks already settled are skipped by refreshFuel). */
+export async function collectFuelWeeks(n = 26) {
+  const cur = mondayOf();
+  for (let i = 0; i < n; i++) {
+    try { await refreshFuel(addDays(cur, -7 * i)); } catch (e) { console.error('[fuel]', (e as Error).message); }
+  }
+}
+
+/** One truck, week by week: miles, gallons, MPG and that week's diesel price. */
+export async function fuelUnitHistory(equipmentId: string, n = 12) {
+  const cur = mondayOf();
+  const weeks = Array.from({ length: n }, (_, i) => addDays(cur, -7 * i));
+  // Make sure every week has been pulled from Samsara (4 at a time; settled weeks come from the database).
+  for (let i = 0; i < weeks.length; i += 4) await Promise.all(weeks.slice(i, i + 4).map((w) => refreshFuel(w).catch(() => null)));
+  const fw = await q(`SELECT *, week_start::text AS wk FROM fuel_weekly WHERE equipment_id = $1 AND week_start = ANY($2::date[])`, [equipmentId, weeks]);
+  const byW = new Map(fw.map((r: any) => [r.wk, r]));
+  const prices = await q(`SELECT week_start::text AS week, price FROM fuel_prices WHERE week_start = ANY($1::date[])`, [weeks]);
+  const priceBy = new Map(prices.map((p: any) => [p.week, Number(p.price)]));
+  const out = [];
+  for (const w of weeks) {
+    const perf = (await weekPerformance(w, equipmentId)).units[0];
+    const f: any = byW.get(w) || {};
+    const sg = f.samsara_gallons == null ? null : Number(f.samsara_gallons);
+    const mg = f.manual_gallons == null ? null : Number(f.manual_gallons);
+    const gallons = mg ?? (sg && sg > 0 ? sg : null);
+    const miles = perf?.miles ?? f.samsara_miles ?? null;
+    const mpgMiles = mg == null && f.samsara_miles ? f.samsara_miles : miles;
+    out.push({
+      week: w, week_end: addDays(w, 6), driver: perf?.driver ?? null, miles, gallons,
+      source: mg != null ? 'manual' : gallons != null ? 'samsara' : null, samsara_gallons: sg, manual_gallons: mg,
+      idle_hours: f.idle_hours == null ? null : Number(f.idle_hours),
+      mpg: gallons && mpgMiles ? Math.round((mpgMiles / gallons) * 100) / 100 : null,
+      price: priceBy.get(w) ?? null,
+    });
+  }
+  return { this_week: cur, weeks: out };
+}
