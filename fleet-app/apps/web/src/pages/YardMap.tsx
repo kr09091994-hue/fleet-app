@@ -130,8 +130,7 @@ export function YardMapPage() {
                 <YardBackground />
                 {data.spots.map((n: string) => {
                   const s = spotGeo(n); const u = bySpot.get(n);
-                  if (!u) return +n >= 131 ? <text key={n} x={center(s).x} y={center(s).y + 5} textAnchor="middle" fontSize={s.side === 'T' ? 11 : 14} fill="rgba(255,255,255,.55)" fontWeight={700}
-                    transform={s.side === 'T' ? `rotate(-90 ${center(s).x} ${center(s).y})` : undefined}>{n}</text> : null;
+                  if (!u) return <SpotNumber key={n} s={s} />;
                   if (moving.has(u.id)) return null;
                   return <UnitChip key={n} u={u} s={s} focus={focus === u.unit_number} onClick={() => setOpen(u)} />;
                 })}
@@ -141,9 +140,12 @@ export function YardMapPage() {
                   if (i >= 12) return null;
                   return (
                     <g key={u.id} onClick={() => setOpen(u)} className="cursor-pointer">
-                      <rect x={s.x} y={s.y} width={s.w} height={s.h} rx={7} fill={u.status === 'oos' ? '#fee2e2' : '#ffedd5'} stroke={u.status === 'oos' ? '#dc2626' : '#ea580c'} strokeWidth={2.5} />
-                      <text x={s.x + s.w / 2} y={s.y + 18} textAnchor="middle" fontSize={15} fontWeight={800} fill="#111827">{isTrailer(u) ? '' : '🚛'} {u.unit_number}</text>
-                      <text x={s.x + s.w / 2} y={s.y + 33} textAnchor="middle" fontSize={10} fill="#7c2d12">{u.status === 'oos' ? 'OUT OF SERVICE' : 'IN SHOP'}</text>
+                      <title>{`${u.unit_number} — ${u.status === 'oos' ? 'out of service' : 'in the shop'}`}</title>
+                      <rect x={s.x + 1} y={s.y + 3} width={s.w} height={s.h} rx={8} fill="rgba(0,0,0,.25)" />
+                      <rect x={s.x} y={s.y} width={s.w} height={s.h} rx={8} fill="#ffffff" stroke={u.status === 'oos' ? '#dc2626' : '#ea580c'} strokeWidth={2} />
+                      <rect x={s.x} y={s.y} width={s.w} height={5} rx={2} fill={u.status === 'oos' ? '#dc2626' : '#f97316'} />
+                      <text x={s.x + s.w / 2} y={s.y + 22} textAnchor="middle" fontSize={15} fontWeight={800} fill="#0f172a">{u.unit_number}</text>
+                      <text x={s.x + s.w / 2} y={s.y + 34} textAnchor="middle" fontSize={8.5} fontWeight={800} letterSpacing={0.5} fill={u.status === 'oos' ? '#b91c1c' : '#c2410c'}>{u.status === 'oos' ? 'OUT OF SERVICE' : 'IN SHOP'}</text>
                     </g>
                   );
                 })}
@@ -184,47 +186,71 @@ export function YardMapPage() {
   );
 }
 
-/** The lot drawn from the yard photo: asphalt, painted spots, the shop, ENTER / EXIT, grass and trees. */
+/** Small, quiet spot number on an empty stall (at the outer end, so it never looks like a unit). */
+function SpotNumber({ s }: { s: Spot }) {
+  const c = center(s);
+  if (s.side === 'T') return <text x={c.x} y={s.y + 16} textAnchor="middle" fontSize={10} fontWeight={700} fill="rgba(226,232,240,.45)" transform={`rotate(-90 ${c.x} ${s.y + 16})`}>{s.n}</text>;
+  return s.side === 'L'
+    ? <text x={s.x + 10} y={c.y + 4} fontSize={11} fontWeight={700} fill="rgba(226,232,240,.45)">{s.n}</text>
+    : <text x={s.x + s.w - 10} y={c.y + 4} textAnchor="end" fontSize={11} fontWeight={700} fill="rgba(226,232,240,.45)">{s.n}</text>;
+}
+
+/** The lot, top-down: asphalt, painted stalls, one-way driving loop (ENTER → around → EXIT), the shop, street and trees. */
 export function YardBackground() {
   const trees: Pt[] = [
-    ...[90, 200, 330, 460, 590, 720, 860].map((x) => ({ x, y: 30 })),
-    ...[150, 290, 430, 570, 710, 850].map((y) => ({ x: 22, y })), ...[150, 290, 430, 570, 710, 850].map((y) => ({ x: 960, y })),
-    ...[60, 230, 410, 590, 770, 930].map((x) => ({ x, y: 1262 })),
+    ...[90, 210, 330, 450, 570, 690, 810, 920].map((x) => ({ x, y: 32 })),
+    ...[170, 320, 470, 620, 770, 920].map((y) => ({ x: 22, y })), ...[170, 320, 470, 620, 770, 920].map((y) => ({ x: 961, y })),
   ];
-  const line = { stroke: '#f1f5f9', strokeWidth: 3 };
+  const stall = { stroke: '#e2e8f0', strokeOpacity: 0.75, strokeWidth: 2.5 };
+  const L = spotGeo('119'), Ltop = spotGeo('130');
+  // the one-way loop: in at ENTER (right), up the right aisle, across the top, down the left aisle, out at EXIT (left)
+  const loop = 'M795 1190 L795 990 L712 900 L712 215 L300 215 L300 900 L230 990 L170 1190';
   return (
     <g>
-      <rect width={W} height={H} fill="#5b8a3c" />
-      {trees.map((t, i) => <g key={i}><circle cx={t.x} cy={t.y} r={24} fill="#2f5d27" /><circle cx={t.x - 6} cy={t.y - 6} r={14} fill="#3f7a32" /></g>)}
-      {/* street and sidewalk */}
-      <rect x={0} y={1200} width={W} height={16} fill="#cbd5e1" />
-      <rect x={0} y={1216} width={W} height={64} fill="#6b7280" />
-      {/* asphalt: the lot plus the two driveways */}
-      <rect x={48} y={72} width={877} height={928} rx={14} fill="#3b3f45" />
-      <rect x={60} y={990} width={230} height={212} fill="#3b3f45" />
-      <rect x={680} y={990} width={240} height={212} fill="#3b3f45" />
-      <rect x={48} y={72} width={877} height={928} rx={14} fill="none" stroke="#9ca3af" strokeWidth={3} />
+      <defs>
+        <linearGradient id="ym-grass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#4f7f45" /><stop offset="1" stopColor="#3f6b38" /></linearGradient>
+        <linearGradient id="ym-roof" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#e2e8f0" /><stop offset="1" stopColor="#b6c0cc" /></linearGradient>
+        <radialGradient id="ym-tree"><stop offset="0" stopColor="#4d8b3f" /><stop offset="1" stopColor="#2c5a26" /></radialGradient>
+        <filter id="ym-soft" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="3" stdDeviation="3" floodOpacity=".35" /></filter>
+      </defs>
+      <rect width={W} height={H} fill="url(#ym-grass)" />
+      {trees.map((t, i) => <g key={i}><circle cx={t.x + 3} cy={t.y + 4} r={21} fill="rgba(0,0,0,.18)" /><circle cx={t.x} cy={t.y} r={21} fill="url(#ym-tree)" /></g>)}
+      {/* street */}
+      <rect x={0} y={1206} width={W} height={10} fill="#d1d5db" />
+      <rect x={0} y={1216} width={W} height={64} fill="#4b5563" />
+      <line x1={0} x2={W} y1={1248} y2={1248} stroke="#facc15" strokeWidth={3} strokeDasharray="28 22" />
+      {/* asphalt lot + two driveways */}
+      <rect x={60} y={990} width={230} height={218} fill="#30353c" />
+      <rect x={680} y={990} width={240} height={218} fill="#30353c" />
+      <rect x={48} y={72} width={877} height={928} rx={18} fill="#30353c" stroke="#94a3b8" strokeWidth={4} />
       {/* grass island in front of the shop */}
-      <rect x={200} y={1105} width={580} height={88} rx={30} fill="#6aa046" stroke="#e5e7eb" strokeWidth={3} />
-      {/* painted spots */}
-      {Array.from({ length: 12 }, (_, i) => { const s = spotGeo(String(119 + i)); return (
-        <g key={'b' + i}><rect x={s.x} y={s.y} width={s.w} height={s.h} fill="#1e3a8a" stroke="#f1f5f9" strokeWidth={2} />
-          <text x={s.x + s.w / 2} y={s.y + s.h / 2 + 8} textAnchor="middle" fontSize={24} fontWeight={800} fill="#f8fafc">{119 + i}</text></g>); })}
-      {LEFT_UP.map((y) => <line key={'l' + y} x1={70} x2={252} y1={y} y2={y} {...line} />)}
-      {TOP_X.map((x) => <line key={'t' + x} x1={x} x2={x} y1={78} y2={165} {...line} />)}
-      {RIGHT_Y.map((y) => <line key={'r' + y} x1={752} x2={915} y1={y} y2={y} {...line} />)}
+      <rect x={292} y={1098} width={388} height={100} rx={26} fill="#5d9447" stroke="#cbd5e1" strokeWidth={3} />
+      {/* driving loop: faint lane band + dashed arrows */}
+      <path d={loop} fill="none" stroke="rgba(255,255,255,.045)" strokeWidth={70} strokeLinejoin="round" />
+      <path d={loop} fill="none" stroke="#facc15" strokeOpacity={0.55} strokeWidth={3} strokeDasharray="18 16" strokeLinejoin="round" />
+      {[[712, 560, 0], [506, 215, -90], [300, 560, 180]].map(([x, y, r], i) => (
+        <path key={'ch' + i} d="M-12 8 L0 -6 L12 8" transform={`translate(${x} ${y}) rotate(${r})`} fill="none" stroke="#facc15" strokeOpacity={0.8} strokeWidth={4} strokeLinecap="round" strokeLinejoin="round" />
+      ))}
+      {/* stall rows */}
+      <rect x={L.x} y={Ltop.y} width={L.w} height={L.y + L.h - Ltop.y} fill="rgba(96,165,250,.10)" />
+      {Array.from({ length: 13 }, (_, i) => { const y = 910 - i * 37.5; return <line key={'b' + i} x1={L.x} x2={L.x + L.w} y1={y} y2={y} {...stall} />; })}
+      {LEFT_UP.map((y) => <line key={'l' + y} x1={70} x2={252} y1={y} y2={y} {...stall} />)}
+      {TOP_X.map((x) => <line key={'t' + x} x1={x} x2={x} y1={80} y2={164} {...stall} />)}
+      {RIGHT_Y.map((y) => <line key={'r' + y} x1={752} x2={915} y1={y} y2={y} {...stall} />)}
       {/* the shop */}
-      <rect x={SHOP.x + 6} y={SHOP.y + 8} width={SHOP.w} height={SHOP.h} fill="rgba(0,0,0,.35)" />
-      <rect x={SHOP.x} y={SHOP.y} width={SHOP.w} height={SHOP.h} fill="#d6dae0" stroke="#94a3b8" strokeWidth={3} />
-      {Array.from({ length: 17 }, (_, i) => <line key={'rf' + i} x1={SHOP.x + 20 * (i + 1)} x2={SHOP.x + 20 * (i + 1)} y1={SHOP.y} y2={SHOP.y + SHOP.h} stroke="#c3c9d1" strokeWidth={2} />)}
-      <text x={SHOP.x + SHOP.w / 2} y={SHOP.y + SHOP.h / 2 + 12} textAnchor="middle" fontSize={34} fontWeight={900} fill="#374151" opacity={0.55}>TRUCK SHOP</text>
-      <rect x={SHOP.x + SHOP.w / 2 - 40} y={SHOP.y - 4} width={80} height={8} fill="#64748b" />
+      <g filter="url(#ym-soft)">
+        <rect x={SHOP.x} y={SHOP.y} width={SHOP.w} height={SHOP.h} rx={6} fill="url(#ym-roof)" stroke="#64748b" strokeWidth={2} />
+      </g>
+      {Array.from({ length: 4 }, (_, i) => <rect key={'door' + i} x={SHOP.x + 22 + i * 88} y={SHOP.y - 5} width={62} height={7} rx={2} fill="#475569" />)}
+      {Array.from({ length: 12 }, (_, i) => { const b = shopSlot(i); return <rect key={'bay' + i} x={b.x} y={b.y} width={b.w} height={b.h} rx={8} fill="none" stroke="#94a3b8" strokeDasharray="5 5" strokeWidth={1.5} />; })}
+      <g transform={`translate(${SHOP.x + SHOP.w / 2} ${SHOP.y - 22})`}>
+        <rect x={-62} y={-13} width={124} height={24} rx={12} fill="#f97316" />
+        <text y={4} textAnchor="middle" fontSize={13} fontWeight={900} letterSpacing={1.5} fill="#fff">TRUCK SHOP</text>
+      </g>
       {/* ENTER / EXIT */}
-      <text x={170} y={1040} textAnchor="middle" fontSize={26} fontWeight={800} fill="#f8fafc">EXIT</text>
-      <path d="M170 1058 v40 M154 1084 l16 18 l16 -18" stroke="#ef4444" strokeWidth={7} fill="none" strokeLinecap="round" strokeLinejoin="round" />
-      <text x={795} y={1040} textAnchor="middle" fontSize={26} fontWeight={800} fill="#f8fafc">ENTER</text>
-      <path d="M795 1102 v-40 M779 1076 l16 -18 l16 18" stroke="#4ade80" strokeWidth={7} fill="none" strokeLinecap="round" strokeLinejoin="round" />
-      {[80, 480, 900].map((x) => <circle key={'lp' + x} cx={x} cy={x === 480 ? 76 : 120} r={5} fill="#e5e7eb" />)}
+      <g transform="translate(170 1030)"><rect x={-52} y={-18} width={104} height={34} rx={17} fill="#dc2626" /><text y={6} textAnchor="middle" fontSize={17} fontWeight={900} letterSpacing={1.5} fill="#fff">EXIT ↓</text></g>
+      <g transform="translate(795 1030)"><rect x={-58} y={-18} width={116} height={34} rx={17} fill="#16a34a" /><text y={6} textAnchor="middle" fontSize={17} fontWeight={900} letterSpacing={1.5} fill="#fff">ENTER ↑</text></g>
+      {[[80, 120], [900, 120]].map(([x, y]) => <g key={'lp' + x}><circle cx={x} cy={y} r={9} fill="rgba(253,224,71,.18)" /><circle cx={x} cy={y} r={4} fill="#fde68a" /></g>)}
     </g>
   );
 }
@@ -244,14 +270,17 @@ export function UnitChip({ u, s, focus, onClick }: { u: any; s: Spot; focus: boo
   const roomy = !vertical && w >= 120;
   const tagW = tag ? tag.t.length * 6.6 + 14 : 0;
   return (
-    <g onClick={onClick} className="cursor-pointer" opacity={inactive ? 0.72 : 1}>
+    <g onClick={onClick} className="cursor-pointer">
+      <title>{`Spot ${s.n} · ${trailer ? 'Trailer' : 'Truck'} ${u.unit_number}${tag ? ` · ${tag.t}` : ''}`}</title>
       {focus && <rect x={s.x - 3} y={s.y - 3} width={s.w + 6} height={s.h + 6} rx={9} fill="none" stroke="#facc15" strokeWidth={5}><animate attributeName="opacity" values="1;0.2;1" dur="1.2s" repeatCount="indefinite" /></rect>}
-      <rect x={x} y={y} width={w} height={h} rx={6} fill="#ffffff" stroke="#cbd5e1" strokeWidth={1} />
+      <rect x={x} y={y + 2} width={w} height={h} rx={6} fill="rgba(0,0,0,.28)" />
+      <rect x={x} y={y} width={w} height={h} rx={6} fill={inactive ? '#e2e8f0' : '#ffffff'} stroke={inactive ? '#94a3b8' : '#cbd5e1'} strokeWidth={1} strokeDasharray={inactive ? '4 3' : undefined} />
       {/* coloured strip on the left (top for vertical spots) */}
       {vertical ? <rect x={x} y={y} width={w} height={5} rx={2} fill={accent} /> : <rect x={x} y={y} width={5} height={h} rx={2} fill={accent} />}
       {roomy ? (
         <>
-          <text x={x + 14} y={y + h / 2 + 5.5} fontSize={15} fontWeight={800} fill={inactive ? '#4b5563' : '#0f172a'}>{u.unit_number}</text>
+          <text x={x + 14} y={y + h / 2 + 5.5} fontSize={15} fontWeight={800} fill={inactive ? '#64748b' : '#0f172a'}>{u.unit_number}</text>
+          {String(u.unit_number).length <= 7 && <text x={x + w - (tag ? tagW + 12 : 8)} y={y + h / 2 + 4} textAnchor="end" fontSize={9.5} fontWeight={700} fill="#94a3b8">#{s.n}</text>}
           {tag && <>
             <rect x={x + w - tagW - 6} y={y + h / 2 - 9} width={tagW} height={18} rx={9} fill={tag.bg} />
             <text x={x + w - 6 - tagW / 2} y={y + h / 2 + 3.5} textAnchor="middle" fontSize={10} fontWeight={800} letterSpacing={0.4} fill={tag.fg}>{tag.t}</text>
