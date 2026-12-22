@@ -6,7 +6,7 @@ import { q } from '../lib/db.js';
 const WEIGHTS: [RegExp, number][] = [
   [/crash|collision/, 10], [/speed/, 3], [/rolling stop|stop sign|red light/, 3], [/harsh brak|hard brak/, 3],
   [/phone|distract|mobile/, 4], [/seat ?belt/, 3], [/drows|fatigue|yawn/, 4], [/following|tailgat/, 2],
-  [/harsh (accel|turn)|hard (accel|turn)|cornering/, 2], [/lane/, 1.5], [/obstruct|camera/, 0.5], [/smok|eat|drink/, 1],
+  [/harsh (accel|turn)|hard (accel|turn)|cornering/, 2], [/lane/, 1.5], [/smok|eat|drink/, 1],
 ];
 export const eventWeight = (t: string) => { const s = (t || '').toLowerCase(); for (const [re, w] of WEIGHTS) if (re.test(s)) return w; return 2; };
 
@@ -46,7 +46,7 @@ export async function weekPerformance(week: string, equipmentId?: string) {
   const events = await q(`
     SELECT s.equipment_id, s.event_type, s.severity, d.name AS driver_name
     FROM samsara_events s LEFT JOIN drivers d ON d.id = s.driver_id
-    WHERE s.category <> 'fault' AND s.equipment_id IS NOT NULL ${evFilter}
+    WHERE s.category NOT IN ('fault','ignored') AND s.event_type NOT ILIKE '%obstruct%' AND s.equipment_id IS NOT NULL ${evFilter}
       AND s.occurred_at >= ($1::date)::timestamp AT TIME ZONE $2 AND s.occurred_at < ($1::date + 7)::timestamp AT TIME ZONE $2`, ep);
   const byUnit = new Map<string, any[]>();
   for (const ev of events) { const a = byUnit.get(ev.equipment_id) || []; a.push(ev); byUnit.set(ev.equipment_id, a); }
