@@ -55,7 +55,7 @@ export async function weekPerformance(week: string, equipmentId?: string) {
     // Start from the last reading before the week — but only if it is recent (within 2 days). An old reading (e.g. the
     // spreadsheet import before Samsara was connected) would add weeks of driving to this week, so then we count from
     // the first reading inside the week and mark the week as partial.
-    const weekStart = new Date(`${week}T00:00:00Z`).getTime() - 6 * 3600_000; // ≈ Monday 00:00 local, close enough for this check
+    const weekStart = new Date(`${week}T00:00:00Z`).getTime() + 6 * 3600_000; // ≈ Monday 00:00 Central time (06:00 UTC), close enough for this check
     const beforeFresh = u.odo_before != null && u.odo_before_at && weekStart - new Date(u.odo_before_at).getTime() < 2 * 86400_000;
     const start = beforeFresh ? u.odo_before : u.odo_min;
     // Only call it partial when the first reading is well into the week (more than 12 h after Monday 00:00).
