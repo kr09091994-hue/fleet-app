@@ -120,6 +120,24 @@ export function registerReports(r: Router) {
       ORDER BY e.unit_number`);
     return { devices, unlisted };
   });
+  /** Full history of one PrePass: every truck it was on (from – to) and every driver who used it (from check-ins / check-outs). */
+  r.get('/api/prepass/:serial/history', perm('board.view'), async (ctx) => {
+    const serial = String(ctx.params.serial || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const device = await one(`SELECT * FROM prepass_devices WHERE prepass_norm(serial) = $1`, [serial]);
+    const current = await q(`SELECT e.id AS equipment_id, e.unit_number, e.status, d.name AS driver_name FROM equipment e
+      LEFT JOIN open_trips ot ON ot.equipment_id = e.id LEFT JOIN drivers d ON d.id = ot.driver_id
+      WHERE e.deleted_at IS NULL AND prepass_norm(e.prepass_id) = $1`, [serial]);
+    const units = await q(`SELECT h.from_at, h.to_at, h.note, e.id AS equipment_id, e.unit_number, e.status FROM prepass_unit_history h
+      JOIN equipment e ON e.id = h.equipment_id WHERE h.serial = $1 ORDER BY h.from_at DESC`, [serial]);
+    const drivers = await q(`SELECT d.id AS driver_id, d.name AS driver_name, d.status AS driver_status, d.phone, e.id AS equipment_id, e.unit_number,
+        min(c.occurred_at) AS first_at, max(c.occurred_at) AS last_at, count(*)::int AS checks,
+        count(*) FILTER (WHERE c.type = 'out')::int AS check_outs, count(*) FILTER (WHERE c.type = 'in')::int AS check_ins
+      FROM check_events c JOIN drivers d ON d.id = c.driver_id JOIN equipment e ON e.id = c.equipment_id
+      WHERE c.deleted_at IS NULL AND c.prepass_serial = $1
+      GROUP BY d.id, d.name, d.status, d.phone, e.id, e.unit_number ORDER BY max(c.occurred_at) DESC`, [serial]);
+    return { serial, device, current, units, drivers };
+  });
+
   r.post('/api/prepass', perm('equipment.edit'), async (ctx) => {
     const b = (ctx.body ?? {}) as { serials?: unknown };
     const list = (Array.isArray(b.serials) ? b.serials : String(b.serials ?? '').split(/[\s,;]+/))

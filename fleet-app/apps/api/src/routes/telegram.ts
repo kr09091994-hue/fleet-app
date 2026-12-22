@@ -6,7 +6,7 @@ import { Router, badRequest } from '../lib/http.js';
 import { readStored } from '../lib/storage.js';
 import { config } from '../lib/config.js';
 import crypto from 'node:crypto';
-import { photoSig, botUsername, checkinBotEnabled, checkinBotUsername, broadcast, chatHealth, newLinkCode, probeChats, oilStatus, summaryMessage, telegramEnabled } from '../integrations/telegram.js';
+import { checkPhotosLink, photoSig, botUsername, checkinBotEnabled, checkinBotUsername, broadcast, chatHealth, newLinkCode, probeChats, oilStatus, summaryMessage, telegramEnabled } from '../integrations/telegram.js';
 
 export function registerTelegram(r: Router) {
   r.get('/api/telegram', perm('settings.manage'), async (ctx) => {
@@ -31,6 +31,9 @@ export function registerTelegram(r: Router) {
     return { ok: true };
   });
   r.get('/api/oil-status', perm('pm.view'), async () => oilStatus());
+
+  /** Link to the full photo page of a check-in / check-out (same page the Telegram button opens). */
+  r.get('/api/checkin/:id/photo-link', perm('checkin.viewAll'), async (ctx) => ({ url: await checkPhotosLink(ctx.params.id) }));
 
   // ── Public photo page for one check-in / check-out (opened from the Telegram link; signed, no login) ──
   const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
