@@ -12,6 +12,7 @@ export type InvoiceRead = {
   work_description: string | null; parts_description: string | null; notes: string | null;
   parts_total: number | null; labor_total: number | null; tax_total: number | null; other_total: number | null; grand_total: number | null;
   warranty: boolean | null; unsure: string[];
+  items: { kind: string; description: string; qty: number | null; unit_price: number | null; amount: number | null; category: string | null }[];
 };
 
 const PROMPT = `You read truck repair invoices, road-service bills and shop receipts for a trucking company.
@@ -36,7 +37,14 @@ Read the attached document carefully (all pages) and return ONLY one JSON object
  "other_total": fees, shop supplies, service call / mileage / disposal fees, in dollars, or null,
  "grand_total": the final amount due in dollars,
  "warranty": true if it says warranty / no charge warranty, else false,
- "unsure": list of field names you could not read clearly
+ "unsure": list of field names you could not read clearly,
+ "items": every line of the invoice as a list, one object per line: {"kind": "part" | "labor" | "fee" | "other",
+   "description": the line text (part name / number, labor description, fee name),
+   "qty": quantity as a number (for labor: the hours),
+   "unit_price": price for one (for labor: the hourly rate),
+   "amount": the line total,
+   "category": one of "oil_change","tire_steer","tire_drive","tire_trailer","tire","tire_repair","battery","alignment","brake_chamber","brakes","air_bag","dpf_clean","aftertreatment","electrical","ac_heat","suspension","engine","transmission","body","service_call","tow","labor_shop","labor_road","shop_supplies","other"}
+   Use "labor_road" for labor on a road service call, "labor_shop" for labor at a shop. Put tax in tax_total, not in items.
 }
 Numbers must be plain numbers (no $ or commas). If something is not on the document use null. Never invent values.`;
 
@@ -49,7 +57,7 @@ export async function readInvoice(data: Buffer, mime: string): Promise<InvoiceRe
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': KEY(), 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model: MODEL(), max_tokens: 2000, messages: [{ role: 'user', content: [block, { type: 'text', text: PROMPT }] }] }),
+    body: JSON.stringify({ model: MODEL(), max_tokens: 4000, messages: [{ role: 'user', content: [block, { type: 'text', text: PROMPT }] }] }),
     signal: AbortSignal.timeout(90_000),
   });
   const j: any = await r.json().catch(() => ({}));
@@ -69,5 +77,9 @@ export async function readInvoice(data: Buffer, mime: string): Promise<InvoiceRe
     service_location: str(o.service_location), work_description: str(o.work_description), parts_description: str(o.parts_description), notes: str(o.notes),
     parts_total: num(o.parts_total), labor_total: num(o.labor_total), tax_total: num(o.tax_total), other_total: num(o.other_total), grand_total: num(o.grand_total),
     warranty: o.warranty === true, unsure: Array.isArray(o.unsure) ? o.unsure.map(String) : [],
+    items: (Array.isArray(o.items) ? o.items : []).filter((x: any) => x && str(x.description)).slice(0, 80).map((x: any) => ({
+      kind: ['part', 'labor', 'fee', 'other'].includes(x.kind) ? x.kind : 'part', description: str(x.description)!, qty: num(x.qty),
+      unit_price: num(x.unit_price), amount: num(x.amount), category: str(x.category),
+    })),
   };
 }
