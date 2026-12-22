@@ -28,6 +28,7 @@ export function registerRecords(r: Router) {
     if (ctx.query.equipment_id) { p.push(ctx.query.equipment_id); where.push(`s.equipment_id = $${p.length}`); }
     if (ctx.query.from) { p.push(ctx.query.from); where.push(`s.occurred_at >= $${p.length}::date`); }
     if (ctx.query.to) { p.push(ctx.query.to); where.push(`s.occurred_at < $${p.length}::date + 1`); }
+    where.push(`s.category <> 'ignored'`);
     if (ctx.query.kind === 'fault') where.push(`s.category = 'fault'`);
     else if (ctx.query.kind === 'driving') where.push(`s.category <> 'fault'`);
     if (ctx.query.search) { p.push(`%${ctx.query.search.trim()}%`); where.push(`(e.unit_number ILIKE $${p.length} OR d.name ILIKE $${p.length} OR s.event_type ILIKE $${p.length} OR s.description ILIKE $${p.length})`); }
@@ -52,7 +53,7 @@ export function registerRecords(r: Router) {
   r.get('/api/alerts/count', async (ctx) => {
     if (!hasPerm(ctx, 'alerts.view')) return { new: 0 };
     // "new"/"high" = driving & safety alerts; fault codes are counted on their own.
-    return one(`SELECT count(*) FILTER (WHERE category <> 'fault')::int AS new, count(*) FILTER (WHERE category <> 'fault' AND severity = 'high')::int AS high,
+    return one(`SELECT count(*) FILTER (WHERE category NOT IN ('fault','ignored'))::int AS new, count(*) FILTER (WHERE category NOT IN ('fault','ignored') AND severity = 'high')::int AS high,
       count(*) FILTER (WHERE category = 'fault')::int AS fault_new, count(DISTINCT equipment_id) FILTER (WHERE category = 'fault')::int AS fault_units
       FROM samsara_events WHERE status = 'new'`);
   });
@@ -61,7 +62,7 @@ export function registerRecords(r: Router) {
   // With equipment_id (or "none" for events with no unit) it returns that one unit: totals per type and every event.
   r.get('/api/alerts/units', perm('alerts.view'), async (ctx) => {
     const kind = ctx.query.kind === 'fault' ? 'fault' : 'driving';
-    const p: unknown[] = []; const where = [kind === 'fault' ? `s.category = 'fault'` : `s.category <> 'fault'`];
+    const p: unknown[] = []; const where = [kind === 'fault' ? `s.category = 'fault'` : `s.category NOT IN ('fault','ignored')`];
     const days = Number(ctx.query.days) || 0;
     if (days > 0) { p.push(days); where.push(`s.occurred_at > now() - ($${p.length} || ' days')::interval`); }
     if (ctx.query.status && ctx.query.status !== 'all') { p.push(ctx.query.status.split(',')); where.push(`s.status = ANY($${p.length}::text[])`); }

@@ -252,7 +252,7 @@ export function registerReports(r: Router) {
         (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.severity = 'critical' AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS critical_defects,
         (SELECT count(*)::int FROM samsara_events f WHERE f.equipment_id = e.id AND f.category = 'fault' AND f.status = 'new' AND f.occurred_at > now() - interval '30 days') AS open_faults,
         lf.description AS last_fault, lf.occurred_at AS last_fault_at,
-        (SELECT count(*)::int FROM samsara_events a WHERE a.equipment_id = e.id AND a.category <> 'fault' AND a.status = 'new') AS open_alerts,
+        (SELECT count(*)::int FROM samsara_events a WHERE a.equipment_id = e.id AND a.category NOT IN ('fault','ignored') AND a.status = 'new') AS open_alerts,
         (SELECT count(*)::int FROM work_orders w WHERE w.equipment_id = e.id AND w.status NOT IN ('completed','cancelled') AND w.deleted_at IS NULL) AS open_work_orders,
         sv.id AS shop_visit_id, sv.where_name AS shop_name, sv.shop_status, sv.expected_ready, sv.started_at AS shop_since,
         (sv.expected_ready IS NOT NULL AND sv.expected_ready < current_date) AS shop_eta_passed,
@@ -358,7 +358,7 @@ export function registerReports(r: Router) {
     const [activity, alerts, myWos, myDefects] = await Promise.all([
       hasPerm(ctx, 'checkin.viewAll') ? q(`SELECT c.id, c.type, c.occurred_at, c.odometer, c.flagged_reasons, e.unit_number, e.id AS equipment_id, d.name AS driver_name FROM check_events c JOIN equipment e ON e.id = c.equipment_id JOIN drivers d ON d.id = c.driver_id
         WHERE c.deleted_at IS NULL AND (c.occurred_at AT TIME ZONE $1)::date = (now() AT TIME ZONE $1)::date ORDER BY c.occurred_at DESC LIMIT 25`, [config.timezone]) : [],
-      hasPerm(ctx, 'alerts.view') ? q(`SELECT s.id, s.event_type, s.severity, s.category, s.occurred_at, s.status, e.unit_number, d.name AS driver_name FROM samsara_events s LEFT JOIN equipment e ON e.id = s.equipment_id LEFT JOIN drivers d ON d.id = s.driver_id ORDER BY s.occurred_at DESC LIMIT 10`) : [],
+      hasPerm(ctx, 'alerts.view') ? q(`SELECT s.id, s.event_type, s.severity, s.category, s.occurred_at, s.status, e.unit_number, d.name AS driver_name FROM samsara_events s LEFT JOIN equipment e ON e.id = s.equipment_id LEFT JOIN drivers d ON d.id = s.driver_id WHERE s.category <> 'ignored' ORDER BY s.occurred_at DESC LIMIT 10`) : [],
       hasPerm(ctx, 'workorders.edit') ? q(`SELECT w.id, w.wo_number, w.status, w.priority, w.description, e.unit_number FROM work_orders w JOIN equipment e ON e.id = w.equipment_id WHERE w.assigned_to = $1 AND w.status IN ('open','in_progress','waiting_parts') AND w.deleted_at IS NULL ORDER BY w.opened_at LIMIT 20`, [u.id]) : [],
       hasPerm(ctx, 'defects.resolve') ? q(`SELECT d.id, d.description, d.severity, d.status, d.reported_at, e.unit_number FROM defects d JOIN equipment e ON e.id = d.equipment_id WHERE d.status IN ('open','assigned','in_repair') AND d.deleted_at IS NULL ORDER BY CASE d.severity WHEN 'critical' THEN 0 WHEN 'major' THEN 1 ELSE 2 END, d.reported_at LIMIT 10`) : [],
     ]);

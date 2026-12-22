@@ -106,7 +106,7 @@ export function registerEquipment(r: Router) {
         (SELECT count(*)::int FROM files f WHERE f.linked_type = 'check_event' AND f.linked_id = c.id AND f.deleted_at IS NULL) AS photo_count,
         (SELECT count(*)::int FROM defects x WHERE x.source_id = c.id) AS damage_count FROM check_events c JOIN drivers d ON d.id = c.driver_id WHERE c.equipment_id = $1 AND c.deleted_at IS NULL ORDER BY c.occurred_at DESC LIMIT 100`, [id]),
       q(`SELECT * FROM documents WHERE owner_type = 'equipment' AND owner_id = $1 AND deleted_at IS NULL ORDER BY expires_at NULLS LAST`, [id]),
-      q(`SELECT e.*, d.name AS driver_name FROM samsara_events e LEFT JOIN drivers d ON d.id = e.driver_id WHERE e.equipment_id = $1 ORDER BY e.occurred_at DESC LIMIT 300`, [id]),
+      q(`SELECT e.*, d.name AS driver_name FROM samsara_events e LEFT JOIN drivers d ON d.id = e.driver_id WHERE e.equipment_id = $1 AND e.category <> 'ignored' ORDER BY e.occurred_at DESC LIMIT 300`, [id]),
       q(`SELECT i.id, i.performed_at, i.status, i.result, i.odometer, s.name AS pm_name, u.name AS inspector_name FROM inspections i LEFT JOIN pm_schedules s ON s.id = i.pm_schedule_id JOIN users u ON u.id = i.inspector_id WHERE i.equipment_id = $1 AND i.deleted_at IS NULL ORDER BY i.performed_at DESC LIMIT 100`, [id]),
       // Every maintenance cost of this unit, kept for good (also after it is sold / inactive): outside invoices + in-house work orders.
       costs ? q(`SELECT * FROM (
@@ -272,7 +272,7 @@ export function registerEquipment(r: Router) {
     if (ctx.query.status) { p.push(ctx.query.status); where += ` AND d.status = $${p.length}`; }
     if (ctx.query.search) { p.push(`%${ctx.query.search}%`); where += ` AND (d.name ILIKE $${p.length} OR d.phone ILIKE $${p.length} OR d.phone2 ILIKE $${p.length} OR d.email ILIKE $${p.length} OR d.employee_id ILIKE $${p.length} OR e.unit_number ILIKE $${p.length})`; }
     return q(`SELECT d.*, COALESCE(d.email, u.email) AS email, ot.equipment_id AS current_equipment_id, e.unit_number AS current_unit,
-      (SELECT count(*)::int FROM samsara_events s WHERE s.driver_id = d.id AND s.occurred_at > now() - interval '30 days') AS alerts_30d
+      (SELECT count(*)::int FROM samsara_events s WHERE s.driver_id = d.id AND s.category <> 'ignored' AND s.occurred_at > now() - interval '30 days') AS alerts_30d
       FROM drivers d LEFT JOIN users u ON u.id = d.user_id LEFT JOIN open_trips ot ON ot.driver_id = d.id LEFT JOIN equipment e ON e.id = ot.equipment_id
       WHERE ${where} ORDER BY d.name`, p);
   });
@@ -285,7 +285,7 @@ export function registerEquipment(r: Router) {
     if (!d) throw notFound();
     const [checks, alerts, docs, defects] = await Promise.all([
       q(`SELECT c.*, e.unit_number FROM check_events c JOIN equipment e ON e.id = c.equipment_id WHERE c.driver_id = $1 AND c.deleted_at IS NULL ORDER BY c.occurred_at DESC LIMIT 100`, [d.id]),
-      hasPerm(ctx, 'alerts.view') ? q(`SELECT s.*, e.unit_number FROM samsara_events s LEFT JOIN equipment e ON e.id = s.equipment_id WHERE s.driver_id = $1 ORDER BY s.occurred_at DESC LIMIT 100`, [d.id]) : [],
+      hasPerm(ctx, 'alerts.view') ? q(`SELECT s.*, e.unit_number FROM samsara_events s LEFT JOIN equipment e ON e.id = s.equipment_id WHERE s.driver_id = $1 AND s.category <> 'ignored' ORDER BY s.occurred_at DESC LIMIT 100`, [d.id]) : [],
       q(`SELECT * FROM documents WHERE owner_type = 'driver' AND owner_id = $1 AND deleted_at IS NULL ORDER BY expires_at NULLS LAST`, [d.id]),
       q(`SELECT df.*, e.unit_number FROM defects df JOIN equipment e ON e.id = df.equipment_id WHERE df.reported_by = $1 AND df.deleted_at IS NULL ORDER BY df.reported_at DESC LIMIT 50`, [d.user_id]),
     ]);
