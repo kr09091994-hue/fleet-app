@@ -29,7 +29,7 @@ export function RepairPricesPage() {
           <Card title="🔴 To negotiate — paid above the market or your usual price">
             {data.flagged.length === 0 ? <p className="text-sm text-slate-500">Nothing above the market yet. As invoices come in (upload the PDF — the AI reads every line), expensive lines show up here.</p> : (
               <Table rows={data.flagged.map((f: any, i: number) => ({ ...f, id: String(i) }))} onRow={(f: any) => f.invoice_id && navigate(`/invoices/${f.invoice_id}`)} cols={[
-                { key: 'label', header: 'What', mobile: 'title', render: (f: any) => <div><b>{f.label}</b><div className="text-xs text-slate-500">{f.day ? date(f.day) : ''}{f.unit_number ? ` · unit ${f.unit_number}` : ''}{f.invoice_number ? ` · #${f.invoice_number}` : f.wo_number ? ` · WO #${f.wo_number}` : ''}</div></div> },
+                { key: 'label', header: 'What', mobile: 'title', render: (f: any) => <div><b>{f.label}</b>{f.description && <div className="text-sm text-slate-700">{f.description}</div>}<div className="text-xs text-slate-500">{f.day ? date(f.day) : ''}{f.unit_number ? ` · unit ${f.unit_number}` : ''}{f.invoice_number ? ` · #${f.invoice_number}` : f.wo_number ? ` · WO #${f.wo_number}` : ''}</div></div> },
                 { key: 'vendor', header: 'Shop', render: (f: any) => f.vendor },
                 { key: 'unit', header: 'Paid (each)', render: (f: any) => <b className="text-red-700 tabular-nums">{money(f.unit)}</b> },
                 { key: 'limit', header: 'Should be about', render: (f: any) => <span className="tabular-nums">≤ {money(f.limit)}</span> },
@@ -46,7 +46,7 @@ export function RepairPricesPage() {
                 const t = c.market_low != null ? <span className="tabular-nums">{money(c.market_low)} – {money(c.market_high)}</span> : <span className="text-slate-400">not set</span>;
                 return <div>{can('costs.manage') ? <button className="text-left hover:underline" onClick={() => setEdit(c)}>{t} <span className="text-xs text-blue-600">✎</span></button> : t}
                   {c.source && <div className="max-w-[14rem] text-xs text-slate-400">{c.updated_by ? `set by ${c.updated_by}` : c.source}</div>}</div>; } },
-              { key: 'median', header: 'You usually pay', render: (c: any) => c.median == null ? <span className="text-slate-400">—</span> : <div>
+              { key: 'median', header: 'You usually pay', render: (c: any) => c.median == null ? <span className="text-slate-400">—</span> : !c.same_each_time ? <span className="text-xs text-slate-400">different parts each time</span> : <div>
                 <b className={cx('tabular-nums', c.market_high != null && c.median > c.market_high ? 'text-red-700' : c.market_low != null && c.median < c.market_low ? 'text-blue-700' : 'text-emerald-700')}>{money(c.median)}</b>
                 {c.times > 1 && <div className="text-xs text-slate-500 tabular-nums">{money(c.min)} – {money(c.max)}</div>}</div> },
               { key: 'cheapest', header: 'Cheapest shop', render: (c: any) => c.cheapest ? <div className="text-sm"><b className="text-emerald-800">{c.cheapest.name}</b><div className="text-xs text-slate-500">{money(c.cheapest.avg)} avg · {c.cheapest.n}×</div></div> : '—' },
