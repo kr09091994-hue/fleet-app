@@ -15,7 +15,7 @@ import { DEFAULT_SETTINGS, getSettings } from '../services/settings.js';
 import { recalcPm } from '../services/pm.js';
 import { normPhone } from './auth.js';
 import { addDays, byDriver, mondayOf, weekPerformance } from '../services/performance.js';
-import { fuelWeek } from '../services/fuel.js';
+import { fuelUnitHistory, fuelWeek } from '../services/fuel.js';
 
 export function registerRecords(r: Router) {
   // ── Alerts ──
@@ -123,6 +123,10 @@ export function registerRecords(r: Router) {
   r.get('/api/fuel', perm('costs.view'), async (ctx) => {
     const week = /^\d{4}-\d{2}-\d{2}$/.test(ctx.query.week || '') ? mondayOf(ctx.query.week + 'T12:00:00') : mondayOf();
     return fuelWeek(week, { refresh: ctx.query.refresh === '1' });
+  });
+  r.get('/api/fuel/unit/:id', perm('costs.view'), async (ctx) => {
+    const n = Math.min(Math.max(Number(ctx.query.weeks) || 12, 2), 26);
+    return fuelUnitHistory(ctx.params.id, n);
   });
   r.put('/api/fuel/price', perm('costs.view'), async (ctx) => {
     const b = z.object({ week: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), price: z.number().positive().max(49.99).nullable() }).parse(ctx.body);
