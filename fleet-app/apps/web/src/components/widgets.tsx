@@ -48,6 +48,28 @@ export function PhotoPicker({ value, onChange, accept = 'image/*', label: l = 'A
   );
 }
 
+/** Check-in / check-out photos: big tiles, numbered, with the spot name (Front, Engine, PrePass…). Tap = full size. */
+export function PhotoGrid({ files, start = 1, red }: { files: { id: string; filename: string; mime_type: string; caption?: string | null }[]; start?: number; red?: boolean }) {
+  const [urls, setUrls] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let alive = true;
+    Promise.all(files.map(async (f) => [f.id, await fileUrl(f.id).catch(() => '')] as const)).then((pairs) => alive && setUrls(Object.fromEntries(pairs)));
+    return () => { alive = false; };
+  }, [files.map((f) => f.id).join()]);
+  if (!files.length) return <p className="text-sm text-slate-500">No photos.</p>;
+  return (
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+      {files.map((f, i) => (
+        <a key={f.id} href={urls[f.id] || '#'} target="_blank" rel="noreferrer" className={cx('block overflow-hidden rounded-xl border bg-white shadow-sm hover:border-blue-400', red ? 'border-red-300 ring-1 ring-red-200' : 'border-slate-200')}>
+          {f.mime_type.startsWith('image/') ? (urls[f.id] ? <img src={urls[f.id]} alt={f.caption || f.filename} loading="lazy" className="aspect-[4/3] w-full bg-slate-100 object-cover" /> : <div className="aspect-[4/3] w-full animate-pulse bg-slate-100" />)
+            : f.mime_type.startsWith('video/') && urls[f.id] ? <video src={urls[f.id]} className="aspect-[4/3] w-full bg-black object-cover" /> : <div className="flex aspect-[4/3] items-center justify-center bg-slate-100 text-slate-500"><LuFileText size={30} /></div>}
+          <div className="truncate px-2 py-1.5 text-xs font-semibold text-slate-800"><span className="mr-1 font-normal text-slate-400">{start + i}.</span>{f.caption || f.filename}</div>
+        </a>
+      ))}
+    </div>
+  );
+}
+
 export function FileThumbs({ files }: { files: { id: string; filename: string; mime_type: string }[] }) {
   const [urls, setUrls] = useState<Record<string, string>>({});
   useEffect(() => {
