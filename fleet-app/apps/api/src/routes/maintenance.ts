@@ -299,6 +299,8 @@ export function registerMaintenance(r: Router) {
     duplicate_override_reason: zOptStr,
     service_type: z.enum(['shop', 'road_service', 'other']).optional(), service_location: zOptStr,
     parts_description: zOptStr, notes: zOptStr,
+    items: z.array(z.object({ category: zOptStr, kind: z.enum(['part', 'labor', 'fee', 'other']).optional(), description: z.string().trim().min(1).max(300),
+      qty: z.number().min(0).max(100000).optional().nullable(), unit_cents: z.number().int().min(0).optional().nullable(), amount_cents: z.number().int().min(0).optional().nullable() })).max(100).optional(),
   });
   r.get('/api/invoices/ai-status', perm('invoices.enter'), async () => ({ enabled: (await import('../integrations/ai.js')).aiEnabled() }));
 
@@ -331,7 +333,50 @@ export function registerMaintenance(r: Router) {
         ORDER BY (status = 'active') DESC LIMIT 1`, [u]);
     }
     if (!unit && x.vin && x.vin.length >= 6) unit = await one(`SELECT id, unit_number FROM equipment WHERE deleted_at IS NULL AND upper(vin) LIKE '%' || upper($1)`, [x.vin.slice(-6)]);
-    return { ...x, vendor_id: vendor?.id ?? null, vendor_match: vendor?.name ?? null, equipment_id: unit?.id ?? null, unit_match: unit?.unit_number ?? null };
+    const { checkItems } = await import('../services/repairPrices.js');
+    const lines = x.items.map((it) => ({ kind: it.kind, description: it.description, category: it.category, qty: it.qty,
+      unit_cents: it.unit_price != null ? Math.round(it.unit_price * 100) : null, amount_cents: it.amount != null ? Math.round(it.amount * 100) : null }));
+    const check = await checkItems(lines, { service_type: x.service_type, vendor_id: vendor?.id ?? null });
+    return { ...x, vendor_id: vendor?.id ?? null, vendor_match: vendor?.name ?? null, equipment_id: unit?.id ?? null, unit_match: unit?.unit_number ?? null, check };
+  });
+
+  // ── Repair price check ──
+  const itemSchema = z.object({ category: zOptStr, kind: z.enum(['part', 'labor', 'fee', 'other']).optional(), description: z.string().trim().min(1).max(300),
+    qty: z.number().min(0).optional().nullable(), unit_cents: z.number().int().min(0).optional().nullable(), amount_cents: z.number().int().min(0).optional().nullable() });
+  r.post('/api/repair-prices/check', perm('invoices.enter'), async (ctx) => {
+    const b = z.object({ items: z.array(itemSchema).max(100), service_type: zOptStr, vendor_id: z.string().uuid().optional().nullable(), invoice_id: z.string().uuid().optional().nullable() }).parse(ctx.body);
+    const { checkItems } = await import('../services/repairPrices.js');
+    return checkItems(b.items, { service_type: b.service_type, vendor_id: b.vendor_id, invoice_id: b.invoice_id });
+  });
+  r.get('/api/repair-prices', perm('costs.view'), async () => (await import('../services/repairPrices.js')).overview());
+  r.get('/api/repair-prices/categories', perm('invoices.enter'), async () => (await import('../services/repairPrices.js')).CATEGORIES.map((c) => ({ key: c.key, label: c.label })));
+  r.put('/api/repair-prices/benchmarks/:category', perm('costs.manage'), async (ctx) => {
+    const b = z.object({ low_cents: z.number().int().min(0), high_cents: z.number().int().min(1), label: zOptStr, unit: zOptStr }).parse(ctx.body);
+    if (b.high_cents < b.low_cents) throw badRequest('High must be more than low.');
+    const { CAT_LABEL } = await import('../services/repairPrices.js');
+    if (!CAT_LABEL[ctx.params.category]) throw badRequest('Unknown category.');
+    await q(`INSERT INTO price_benchmarks (category, label, unit, low_cents, high_cents, source, updated_by, updated_at) VALUES ($1,$2,$3,$4,$5,'Set by us',$6,now())
+             ON CONFLICT (category) DO UPDATE SET low_cents = $4, high_cents = $5, label = COALESCE($7, price_benchmarks.label), unit = COALESCE($8, price_benchmarks.unit), source = 'Set by us', updated_by = $6, updated_at = now()`,
+      [ctx.params.category, b.label || CAT_LABEL[ctx.params.category], b.unit || 'each', b.low_cents, b.high_cents, ctx.user!.id, b.label ?? null, b.unit ?? null]);
+    return { ok: true };
+  });
+  /** Read the lines of a saved invoice from its PDF / photo with the AI (for invoices entered before the price check). */
+  r.post('/api/invoices/:id/ai-lines', perm('costs.manage'), async (ctx) => {
+    const { readInvoice, aiEnabled } = await import('../integrations/ai.js');
+    if (!aiEnabled()) throw badRequest('The AI reader is not set up yet.');
+    const inv = await one(`SELECT id, service_type FROM invoices WHERE id = $1 AND deleted_at IS NULL`, [ctx.params.id]);
+    if (!inv) throw notFound();
+    const f = await one(`SELECT * FROM files WHERE linked_type = 'invoice' AND linked_id = $1 AND deleted_at IS NULL AND status = 'uploaded'
+      AND mime_type ~ '^(application/pdf|image/(jpeg|jpg|png|webp|gif))$' ORDER BY (mime_type = 'application/pdf') DESC, created_at LIMIT 1`, [inv.id]);
+    if (!f) throw badRequest('This invoice has no PDF or photo attached.');
+    const { readStored } = await import('../lib/storage.js');
+    const x = await readInvoice(await readStored(f.storage_key), f.mime_type);
+    const lines = x.items.map((it) => ({ kind: it.kind, description: it.description, category: it.category, qty: it.qty,
+      unit_cents: it.unit_price != null ? Math.round(it.unit_price * 100) : null, amount_cents: it.amount != null ? Math.round(it.amount * 100) : null }));
+    if (!lines.length) throw badRequest('The AI could not find separate lines on this invoice.');
+    const { saveItems } = await import('../services/repairPrices.js');
+    await tx((db) => saveItems(db, inv.id, lines as any, inv.service_type));
+    return { lines: lines.length };
   });
 
   const INV = `SELECT i.*, v.name AS vendor_name, e.unit_number, w.wo_number, su.name AS submitted_by_name, au.name AS approved_by_name, pu.name AS paid_by_name
@@ -358,7 +403,10 @@ export function registerMaintenance(r: Router) {
     const i = await one(`${INV} WHERE i.id = $1`, [ctx.params.id]);
     if (!i) throw notFound();
     const files = await q(`SELECT id, filename, mime_type, size_bytes FROM files WHERE linked_type = 'invoice' AND linked_id = $1 AND deleted_at IS NULL AND status = 'uploaded'`, [i.id]);
-    return { ...i, files };
+    const items = await q(`SELECT category, kind, description, qty::float AS qty, unit_cents, amount_cents FROM invoice_items WHERE invoice_id = $1 ORDER BY created_at, id`, [i.id]);
+    const { checkItems } = await import('../services/repairPrices.js');
+    const check = items.length ? await checkItems(items, { service_type: i.service_type, vendor_id: i.vendor_id, invoice_id: i.id }) : null;
+    return { ...i, files, items, check };
   });
 
   r.post('/api/invoices', perm('invoices.enter'), async (ctx) => {
@@ -370,9 +418,10 @@ export function registerMaintenance(r: Router) {
       if (dup && !b.duplicate_override_reason) throw conflict('This vendor already has an invoice with this number. If it really is different, give a reason to save it anyway.', { duplicate: dup });
       const s = await getSettings(db);
       const auto = s.invoice_auto_approve_under_cents > 0 && b.total_cents < s.invoice_auto_approve_under_cents;
-      const { file_ids, ...data } = b;
+      const { file_ids, items, ...data } = b;
       const inv = await insertRow(db, ctx, 'invoices', { ...data, warranty_claim: !!b.warranty_claim, submitted_by: ctx.user!.id,
         status: auto ? 'approved' : 'submitted', approved_at: auto ? new Date() : null });
+      if (items?.length) await (await import('../services/repairPrices.js')).saveItems(db, inv.id, items, b.service_type);
       if (file_ids?.length) await db.query(`UPDATE files SET linked_type = 'invoice', linked_id = $1 WHERE id = ANY($2::uuid[]) AND (linked_id IS NULL OR linked_id = $1)`, [inv.id, file_ids]);
       if (b.work_order_id) await db.query(`UPDATE work_orders SET invoice_id = $2 WHERE id = $1 AND invoice_id IS NULL`, [b.work_order_id, inv.id]);
       if (b.odometer && b.equipment_id) await recordOdometer(db, ctx, b.equipment_id, b.odometer, 'invoice').catch(() => null);
@@ -389,7 +438,8 @@ export function registerMaintenance(r: Router) {
     const b = invSchema.partial().parse(ctx.body);
     return tx(async (db) => {
       const before = await getForUpdate(db, 'invoices', ctx.params.id);
-      const { file_ids, ...data } = b;
+      const { file_ids, items, ...data } = b;
+      if (items) await (await import('../services/repairPrices.js')).saveItems(db, before.id, items, b.service_type ?? before.service_type);
       const after = await updateRow(db, ctx, 'invoices', before.id, { ...data, ...(before.status === 'rejected' ? { status: 'submitted', rejected_reason: null } : {}) }, { before });
       if (file_ids?.length) await db.query(`UPDATE files SET linked_type = 'invoice', linked_id = $1 WHERE id = ANY($2::uuid[]) AND linked_id IS NULL`, [before.id, file_ids]);
       return after;
