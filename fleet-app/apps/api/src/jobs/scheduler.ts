@@ -7,8 +7,9 @@ import { motiveEnabled, runMotiveSync } from '../integrations/motive.js';
 import { recalcPm } from '../services/pm.js';
 import { checkinBotEnabled, dailyOilSummary, oilMileageUpdates, pollCheckinUpdates, pollUpdates, telegramEnabled } from '../integrations/telegram.js';
 import { getSettings } from '../services/settings.js';
+import { collectFuelWeeks } from '../services/fuel.js';
 
-const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106, telegram_poll: 9107, telegram_checkin_poll: 9111, telegram_daily: 9108, motive_fast: 9109, motive_full: 9110 };
+const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106, telegram_poll: 9107, telegram_checkin_poll: 9111, telegram_daily: 9108, motive_fast: 9109, motive_full: 9110, fuel_weekly: 9112 };
 
 async function withLock(name: string, fn: () => Promise<void>) {
   const client = await pool.connect();
@@ -141,6 +142,8 @@ export function startScheduler() {
   if (samsaraEnabled()) {
     every(config.samsara.pollSeconds * 1000, 'samsara_fast', async () => { await runFullSync('fast'); }, 10_000);
     every(6 * 3600_000, 'samsara_full', async () => { await runFullSync('all'); }, 20_000);
+    // Fuel: keep this week and every past week (back to 26 weeks) collected from Samsara; closed weeks are fetched once.
+    every(3 * 3600_000, 'fuel_weekly', async () => { await collectFuelWeeks(26); }, 60_000);
   } else if (config.samsara.demoMode) {
     every(60_000, 'demo', demoTick, 10_000);
   }
