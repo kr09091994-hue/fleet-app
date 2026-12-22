@@ -55,7 +55,9 @@ export async function fuelWeek(week: string, opts: { refresh?: boolean } = {}) {
       equipment_id: u.equipment_id, unit_number: u.unit_number, make: u.make, model: u.model, year: u.year, company: u.company, ownership: u.ownership, status: u.status,
       driver: u.driver, miles, gallons, source: mg != null ? 'manual' : gallons != null ? 'samsara' : null,
       samsara_gallons: sg, manual_gallons: mg, idle_hours: f.idle_hours == null ? null : Number(f.idle_hours),
-      mpg: gallons && miles ? Math.round((miles / gallons) * 100) / 100 : null,
+      // Samsara's gallons and its own miles cover the same window (it lags ~3 days), so MPG uses them together when we can.
+      mpg: gallons && (mg == null && f.samsara_miles ? f.samsara_miles : miles) ? Math.round(((mg == null && f.samsara_miles ? f.samsara_miles : miles) / gallons) * 100) / 100 : null,
+      samsara_miles: f.samsara_miles ?? null,
     };
   });
   return {
