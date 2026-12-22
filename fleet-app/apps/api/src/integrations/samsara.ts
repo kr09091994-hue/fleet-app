@@ -91,6 +91,8 @@ export async function syncVehicles() {
   return run(R('vehicles'), async () => {
     const addNew = (await getSettings()).samsara_add_new_units;
     for await (const v of paged('/fleet/vehicles', { limit: '512' })) {
+      // An old device of a unit that got a new Samsara gateway: leave it alone (the unit now follows the new one).
+      if (await one(`SELECT 1 FROM samsara_vehicle_aliases WHERE samsara_vehicle_id = $1`, [String(v.id)])) continue;
       const unit = String(v.name ?? v.id).trim();
       const vin = v.vin ? String(v.vin).toUpperCase() : null;
       const gw = v.gateway?.serial ? String(v.gateway.serial).toUpperCase() : null;
