@@ -300,6 +300,40 @@ export function registerMaintenance(r: Router) {
     service_type: z.enum(['shop', 'road_service', 'other']).optional(), service_location: zOptStr,
     parts_description: zOptStr, notes: zOptStr,
   });
+  r.get('/api/invoices/ai-status', perm('invoices.enter'), async () => ({ enabled: (await import('../integrations/ai.js')).aiEnabled() }));
+
+  /** AI reader: a PDF / photo of an invoice → the form fields (shop, number, dates, unit, miles, amounts, work done). */
+  r.post('/api/invoices/ai-read', perm('invoices.enter'), async (ctx) => {
+    const { readInvoice, aiEnabled } = await import('../integrations/ai.js');
+    if (!aiEnabled()) throw badRequest('The AI reader is not set up yet — add the ANTHROPIC_API_KEY variable in Railway.');
+    const b = z.object({ file_id: z.string().uuid() }).parse(ctx.body);
+    const f = await one(`SELECT * FROM files WHERE id = $1 AND deleted_at IS NULL AND status = 'uploaded'`, [b.file_id]);
+    if (!f) throw badRequest('File not found.');
+    if (!/^(application\/pdf|image\/(jpeg|jpg|png|webp|gif))$/.test(f.mime_type)) throw badRequest('Upload a PDF or a photo (JPG / PNG) of the invoice.');
+    const { readStored } = await import('../lib/storage.js');
+    const data = await readStored(f.storage_key);
+    if (data.length > 30_000_000) throw badRequest('The file is too big for the AI reader (max 30 MB).');
+    if (f.mime_type !== 'application/pdf' && data.length > 5_000_000) throw badRequest('The photo is too big (max 5 MB). Take it again with a smaller size or upload a PDF.');
+    const x = await readInvoice(data, f.mime_type);
+    // Match the shop to a vendor we already have, and the unit number / VIN to a truck.
+    const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
+    let vendor: any = null;
+    if (x.vendor_name) {
+      const vs = await q(`SELECT id, name FROM vendors WHERE deleted_at IS NULL`);
+      const n = norm(x.vendor_name);
+      vendor = vs.find((v: any) => norm(v.name) === n) || vs.find((v: any) => norm(v.name).length >= 4 && (n.includes(norm(v.name)) || norm(v.name).includes(n))) || null;
+    }
+    let unit: any = null;
+    if (x.vin) unit = await one(`SELECT id, unit_number FROM equipment WHERE deleted_at IS NULL AND upper(vin) = upper($1)`, [x.vin.replace(/\s/g, '')]);
+    if (!unit && x.unit_number) {
+      const u = x.unit_number.replace(/^(unit|truck|trailer|tractor|#|no\.?)\s*/i, '').trim();
+      unit = await one(`SELECT id, unit_number FROM equipment WHERE deleted_at IS NULL AND (upper(unit_number) = upper($1) OR ltrim(unit_number, '0') = ltrim($1, '0'))
+        ORDER BY (status = 'active') DESC LIMIT 1`, [u]);
+    }
+    if (!unit && x.vin && x.vin.length >= 6) unit = await one(`SELECT id, unit_number FROM equipment WHERE deleted_at IS NULL AND upper(vin) LIKE '%' || upper($1)`, [x.vin.slice(-6)]);
+    return { ...x, vendor_id: vendor?.id ?? null, vendor_match: vendor?.name ?? null, equipment_id: unit?.id ?? null, unit_match: unit?.unit_number ?? null };
+  });
+
   const INV = `SELECT i.*, v.name AS vendor_name, e.unit_number, w.wo_number, su.name AS submitted_by_name, au.name AS approved_by_name, pu.name AS paid_by_name
     FROM invoices i JOIN vendors v ON v.id = i.vendor_id LEFT JOIN equipment e ON e.id = i.equipment_id LEFT JOIN work_orders w ON w.id = i.work_order_id
     LEFT JOIN users su ON su.id = i.submitted_by LEFT JOIN users au ON au.id = i.approved_by LEFT JOIN users pu ON pu.id = i.paid_by`;
