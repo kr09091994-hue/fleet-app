@@ -125,7 +125,7 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
   const [newTrailer, setNewTrailer] = useState('');
   const [odo, setOdo] = useState('');
   const [fuel, setFuel] = useState<number | null>(null);
-  const [checks, setChecks] = useState<Record<string, { ok: boolean | null; note: string }>>({});
+  const [checks, setChecks] = useState<Record<string, { ok: boolean | null; note: string; photos?: Photo[] }>>({});
   const [defects, setDefects] = useState<DefectDraft[]>([]);
   const [notes, setNotes] = useState('');
   const [photos, setPhotos] = useState<Photo[]>([]);
@@ -198,8 +198,10 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
     if (damage === 'yes' && !defects.length) { setErr(new Error('Add the damage (what and where) with a photo, or choose "No damage".')); return; }
     for (const d of defects) if (d.description.trim().length < 3) { setErr(new Error('Describe each damage / problem you added (or remove it).')); return; }
     if (damage === 'yes') for (const d of defects) if (!d.photos.length) { setErr(new Error('Take a photo of each damage.')); return; }
+    const noPic = failed.filter(([, c]) => !(c.photos || []).length).map(([item]) => item);
+    if (!skipPhotos && noPic.length) { setErr(new Error(`Take a photo of each checklist problem — missing: ${noPic.join(', ')}.`)); return; }
     const allDefects = [
-      ...failed.map(([item, c]) => ({ description: `${item}${c.note ? ': ' + c.note : ''}`, severity: 'major' as const, category: 'pretrip' })),
+      ...failed.map(([item, c]) => ({ description: `${item}${c.note ? ': ' + c.note : ''}`, severity: 'major' as const, category: 'pretrip', photo_ids: (c.photos || []).map((p) => p.id) })),
       ...defects.map((d) => ({ description: d.description.trim(), severity: d.severity, photo_ids: d.photos.map((p) => p.id) })),
     ];
     const body = {
@@ -271,7 +273,11 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
                   <div className="mb-1.5 text-sm font-medium text-slate-800">{item}</div>
                   <Segmented value={c.ok === null ? '' : c.ok ? 'ok' : 'bad'} onChange={(v) => setChecks({ ...checks, [item]: { ...c, ok: v === 'ok' } })}
                     options={[{ value: 'ok', label: 'OK', tone: 'green' }, { value: 'bad', label: 'Problem', tone: 'red' }] as any} />
-                  {c.ok === false && <Input className="mt-2" placeholder="What's wrong?" value={c.note} onChange={(e) => setChecks({ ...checks, [item]: { ...c, note: e.target.value } })} />}
+                  {c.ok === false && <>
+                    <Input className="mt-2" placeholder="What's wrong?" value={c.note} onChange={(e) => setChecks({ ...checks, [item]: { ...c, note: e.target.value } })} />
+                    <div className="mt-2 rounded-lg bg-red-50 p-2"><div className="mb-1 text-xs font-semibold text-red-800">📷 Photo of the problem (required)</div>
+                      <PhotoPicker value={c.photos || []} onChange={(p) => setChecks((x) => ({ ...x, [item]: { ...x[item], photos: p } }))} label="Photo" max={4} /></div>
+                  </>}
                 </li>
               ))}
             </ul>
@@ -364,14 +370,15 @@ export function ReportDefect() {
             <Segmented size="lg" value={severity} onChange={setSeverity} options={[{ value: 'minor', label: 'Minor' }, { value: 'major', label: 'Needs repair', tone: 'yellow' }, { value: 'critical', label: 'UNSAFE', tone: 'red' }] as any} />
           </Field>
           {severity === 'critical' && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-800">Unsafe means the unit must not be driven. It will be marked <b>Out of Service</b> right away and the shop and manager will be alerted.</p>}
-          <Field label="Photos"><PhotoPicker value={photos} onChange={setPhotos} /></Field>
+          <Field label="📷 Photo of the problem" required hint="Take at least one clear photo so the shop can see the issue."><PhotoPicker value={photos} onChange={setPhotos} /></Field>
           <ErrorBox error={err} />
-          <Button size="lg" variant={severity === 'critical' ? 'danger' : 'primary'} className="w-full" loading={busy} disabled={!unit || desc.trim().length < 3}
+          <Button size="lg" variant={severity === 'critical' ? 'danger' : 'primary'} className="w-full" loading={busy} disabled={!unit || desc.trim().length < 3 || !photos.length}
             onClick={async () => {
               setBusy(true); setErr(null);
               try { setDone(await submitOrQueue('/api/defects', { equipment_id: unit, description: desc.trim(), severity, photo_ids: photos.map((p) => p.id), client_id: clientId }, 'Defect report')); }
               catch (e) { setErr(e); } finally { setBusy(false); }
             }}>Send report</Button>
+          {!photos.length && desc.trim().length >= 3 && <p className="text-center text-xs text-red-600">Add a photo of the problem to send the report.</p>}
         </div>
       </Card>
     </div>

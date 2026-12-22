@@ -7,7 +7,7 @@ import { ago, date, dateTime, duration, fromCents, label, miles, money, toCents 
 import { useApi, useDebounced } from '../lib/hooks';
 import { Link, navigate, useSearchParam } from '../lib/router';
 import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Segmented, Select, StatusBadge, Table, Textarea, cx, useToast } from '../components/ui';
-import { FileThumbs, History, SignaturePad, UnitSelect, UserSelect } from '../components/widgets';
+import { FileThumbs, History, PhotoGrid, PhotoPicker, SignaturePad, UnitSelect, UserSelect } from '../components/widgets';
 import { uploadFile } from '../lib/upload';
 
 const CATEGORIES = ['engine', 'brakes', 'tires', 'electrical', 'lights', 'suspension', 'steering', 'body', 'cab', 'reefer', 'hvac', 'exhaust', 'transmission', 'pm', 'dot', 'pretrip', 'other'];
@@ -44,6 +44,21 @@ export function DefectsList() {
   );
 }
 
+/** Add more photos to an existing defect. */
+function AddDefectPhotos({ id, onAdded }: { id: string; onAdded: () => void }) {
+  const [p, setP] = useState<{ id: string; preview?: string }[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  return (
+    <div className="mt-4 border-t border-slate-100 pt-3">
+      <div className="mb-2 text-sm font-semibold text-slate-700">📷 Add photos</div>
+      <PhotoPicker value={p} onChange={setP} label="Photo" />
+      <ErrorBox error={err} />
+      {p.length > 0 && <Button className="mt-2" loading={busy} onClick={async () => { setBusy(true); setErr(null); try { await post(`/api/defects/${id}/photos`, { photo_ids: p.map((x) => x.id) }); setP([]); onAdded(); } catch (e) { setErr(e); } finally { setBusy(false); } }}>Save {p.length} photo{p.length === 1 ? '' : 's'}</Button>}
+    </div>
+  );
+}
+
 export function DefectDetail({ id }: { id: string }) {
   const { can } = useAuth();
   const toast = useToast();
@@ -61,7 +76,9 @@ export function DefectDetail({ id }: { id: string }) {
           {d.severity === 'critical' && open && <div className="mb-4 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900"><b>Unit {d.unit_number} is out of service</b> until this defect is repaired (or certified as not needing repair).</div>}
           <div className="grid gap-4 lg:grid-cols-3">
             <div className="space-y-4 lg:col-span-2">
-              <Card title="Problem"><p className="whitespace-pre-wrap text-slate-800">{d.description}</p><div className="mt-4"><FileThumbs files={d.photos} /></div></Card>
+              <Card title="Problem"><p className="whitespace-pre-wrap text-slate-800">{d.description}</p>
+                <div className="mt-4">{d.photos.length ? <PhotoGrid files={d.photos} red /> : <p className="rounded-lg bg-amber-50 p-2 text-sm text-amber-800">📷 No photo yet — add one so the shop can see the problem.</p>}</div>
+                <AddDefectPhotos id={d.id} onAdded={() => { reload(); toast('Photo added'); }} /></Card>
               {(d.repair_notes || d.close_reason) && (
                 <Card title="Resolution">
                   {d.repair_notes && <p className="text-sm"><b>Repair:</b> {d.repair_notes} <span className="text-slate-500">— {d.repaired_by_name}, {dateTime(d.repaired_at)}</span></p>}
