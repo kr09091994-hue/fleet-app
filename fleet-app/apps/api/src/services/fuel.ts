@@ -49,8 +49,8 @@ export async function fuelWeek(week: string, opts: { refresh?: boolean } = {}) {
     const f: any = byEq.get(u.equipment_id) || {};
     const sg = f.samsara_gallons == null ? null : Number(f.samsara_gallons);
     const mg = f.manual_gallons == null ? null : Number(f.manual_gallons);
-    const gallons = mg ?? (sg && sg > 0 ? sg : null);
-    const miles = u.miles ?? (f.samsara_miles ?? null);
+    const gallons = mg ?? (sg && sg >= 1 ? sg : null);
+    const miles = u.miles && u.miles > 0 ? u.miles : (f.samsara_miles ?? u.miles ?? null); // odometer gap → Samsara's own miles
     return {
       equipment_id: u.equipment_id, unit_number: u.unit_number, make: u.make, model: u.model, year: u.year, company: u.company, ownership: u.ownership, status: u.status,
       driver: u.driver, miles, gallons, source: mg != null ? 'manual' : gallons != null ? 'samsara' : null,
@@ -93,8 +93,8 @@ export async function fuelUnitHistory(equipmentId: string, n = 12) {
     const f: any = byW.get(w) || {};
     const sg = f.samsara_gallons == null ? null : Number(f.samsara_gallons);
     const mg = f.manual_gallons == null ? null : Number(f.manual_gallons);
-    const gallons = mg ?? (sg && sg > 0 ? sg : null);
-    const miles = perf?.miles ?? f.samsara_miles ?? null;
+    const gallons = mg ?? (sg && sg >= 1 ? sg : null);
+    const miles = perf?.miles && perf.miles > 0 ? perf.miles : (f.samsara_miles ?? perf?.miles ?? null); // odometer gap → Samsara's own miles
     const mpgMiles = mg == null && f.samsara_miles ? f.samsara_miles : miles;
     out.push({
       week: w, week_end: addDays(w, 6), driver: perf?.driver ?? null, miles, gallons,
