@@ -1,0 +1,68 @@
+// Weekly fuel per truck: gallons (Samsara Fuel & Energy report, or typed in), miles, MPG and cost at the week's diesel price.
+import { config } from '../lib/config.js';
+import { one, q } from '../lib/db.js';
+import { fuelEnergyReport, samsaraEnabled } from '../integrations/samsara.js';
+import { addDays, mondayOf, weekPerformance } from './performance.js';
+
+const todayLocal = () => new Date().toLocaleDateString('en-CA', { timeZone: config.timezone });
+
+/** Pull this week's gallons from Samsara and store them. Closed weeks are kept; open / recent weeks are refreshed (at most once an hour). */
+export async function refreshFuel(week: string, force = false) {
+  if (!samsaraEnabled()) return { skipped: 'Samsara is not connected' };
+  const end = addDays(week, 6);
+  const today = todayLocal();
+  if (week > today) return { skipped: 'future week' };
+  const log = await one(`SELECT fetched_at, error FROM fuel_fetch_log WHERE week_start = $1`, [week]);
+  const settledAt = new Date(`${addDays(end, 4)}T12:00:00Z`).getTime(); // Samsara keeps changing the last ~72 h
+  const fetchedAt = log?.fetched_at ? new Date(log.fetched_at).getTime() : 0;
+  const fresh = fetchedAt && (fetchedAt > settledAt || Date.now() - fetchedAt < 3600_000);
+  if (fresh && !force) return { cached: true, error: log?.error ?? null };
+  const { rows, errors } = await fuelEnergyReport(week, end < today ? end : today, config.timezone);
+  const eq = await q(`SELECT id, samsara_vehicle_id FROM equipment WHERE samsara_vehicle_id IS NOT NULL AND deleted_at IS NULL`);
+  const byV = new Map(eq.map((e: any) => [String(e.samsara_vehicle_id), e.id]));
+  let n = 0;
+  for (const r of rows) {
+    const id = byV.get(r.samsara_vehicle_id); if (!id) continue;
+    await q(`INSERT INTO fuel_weekly (equipment_id, week_start, samsara_gallons, samsara_miles, idle_hours, engine_hours, fetched_at)
+             VALUES ($1,$2,$3,$4,$5,$6,now())
+             ON CONFLICT (equipment_id, week_start) DO UPDATE SET samsara_gallons = EXCLUDED.samsara_gallons, samsara_miles = EXCLUDED.samsara_miles,
+               idle_hours = EXCLUDED.idle_hours, engine_hours = EXCLUDED.engine_hours, fetched_at = now()`,
+      [id, week, r.gallons, r.miles, r.idle_hours, r.engine_hours]);
+    n++;
+  }
+  const error = errors.length ? errors.map((e) => `${e.org}: ${e.error}`).join(' | ') : null;
+  await q(`INSERT INTO fuel_fetch_log (week_start, fetched_at, vehicles, error) VALUES ($1, now(), $2, $3)
+           ON CONFLICT (week_start) DO UPDATE SET fetched_at = now(), vehicles = $2, error = $3`, [week, n, error]);
+  return { fetched: n, error };
+}
+
+export async function fuelWeek(week: string, opts: { refresh?: boolean } = {}) {
+  let fetch: any = null;
+  try { fetch = await refreshFuel(week, !!opts.refresh); } catch (e) { fetch = { error: (e as Error).message }; }
+  const perf = await weekPerformance(week);
+  const fw = await q(`SELECT * FROM fuel_weekly WHERE week_start = $1`, [week]);
+  const byEq = new Map(fw.map((r: any) => [r.equipment_id, r]));
+  const price = await one(`SELECT p.price, p.updated_at, u.name AS updated_by FROM fuel_prices p LEFT JOIN users u ON u.id = p.updated_by WHERE p.week_start = $1`, [week]);
+  const lastPrice = price ? null : await one(`SELECT week_start, price FROM fuel_prices WHERE week_start < $1 ORDER BY week_start DESC LIMIT 1`, [week]);
+  const log = await one(`SELECT fetched_at, vehicles, error FROM fuel_fetch_log WHERE week_start = $1`, [week]);
+  const units = perf.units.map((u: any) => {
+    const f: any = byEq.get(u.equipment_id) || {};
+    const sg = f.samsara_gallons == null ? null : Number(f.samsara_gallons);
+    const mg = f.manual_gallons == null ? null : Number(f.manual_gallons);
+    const gallons = mg ?? (sg && sg > 0 ? sg : null);
+    const miles = u.miles ?? (f.samsara_miles ?? null);
+    return {
+      equipment_id: u.equipment_id, unit_number: u.unit_number, make: u.make, model: u.model, year: u.year, company: u.company, ownership: u.ownership, status: u.status,
+      driver: u.driver, miles, gallons, source: mg != null ? 'manual' : gallons != null ? 'samsara' : null,
+      samsara_gallons: sg, manual_gallons: mg, idle_hours: f.idle_hours == null ? null : Number(f.idle_hours),
+      mpg: gallons && miles ? Math.round((miles / gallons) * 100) / 100 : null,
+    };
+  });
+  return {
+    week, week_end: addDays(week, 6), this_week: mondayOf(),
+    price: price ? Number(price.price) : null, price_updated_by: price?.updated_by ?? null, price_updated_at: price?.updated_at ?? null,
+    last_price: lastPrice ? { week: lastPrice.week_start, price: Number(lastPrice.price) } : null,
+    samsara: { fetched_at: log?.fetched_at ?? null, vehicles: log?.vehicles ?? null, error: log?.error ?? fetch?.error ?? null, note: fetch?.skipped ?? null },
+    units,
+  };
+}
