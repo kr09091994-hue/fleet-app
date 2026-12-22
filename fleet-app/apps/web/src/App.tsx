@@ -8,6 +8,7 @@ import { FirstPassword, Join, Login } from './pages/Login';
 import { ShopPage } from './pages/Shop';
 import { AlertsByUnit } from './pages/AlertsByUnit';
 import { PerformancePage } from './pages/Performance';
+import { FuelPage } from './pages/Fuel';
 import { Dashboard, Notifications } from './pages/Dashboard';
 import { CheckInOut, ReportDefect } from './pages/CheckIn';
 import { Board, DriverDetail, Drivers, EquipmentDetail, EquipmentList } from './pages/Equipment';
@@ -48,6 +49,7 @@ const ROUTES: R[] = [
   ['/alerts', () => <AlertsByUnit kind="driving" />, 'alerts.view'],
   ['/faults', () => <AlertsByUnit kind="fault" />, 'alerts.view'],
   ['/performance', () => <PerformancePage />, 'alerts.view'],
+  ['/fuel', () => <FuelPage />, 'costs.view'],
   ['/documents', () => <Documents />, 'documents.view'],
   ['/reports', () => <Reports />],
   ['/settings', () => <Settings />],
