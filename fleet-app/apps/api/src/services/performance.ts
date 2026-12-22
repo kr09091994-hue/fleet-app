@@ -58,7 +58,8 @@ export async function weekPerformance(week: string, equipmentId?: string) {
     const weekStart = new Date(`${week}T00:00:00Z`).getTime() - 6 * 3600_000; // ≈ Monday 00:00 local, close enough for this check
     const beforeFresh = u.odo_before != null && u.odo_before_at && weekStart - new Date(u.odo_before_at).getTime() < 2 * 86400_000;
     const start = beforeFresh ? u.odo_before : u.odo_min;
-    const partialFrom = !beforeFresh && u.odo_first_at ? u.odo_first_at : null;
+    // Only call it partial when the first reading is well into the week (more than 12 h after Monday 00:00).
+    const partialFrom = !beforeFresh && u.odo_first_at && new Date(u.odo_first_at).getTime() - weekStart > 12 * 3600_000 ? u.odo_first_at : null;
     let miles: number | null = u.odo_max != null && start != null ? Math.round(Number(u.odo_max) - Number(start)) : null;
     if (miles != null && (miles < 0 || miles > 9000)) miles = null; // bad reading
     const evs = byUnit.get(u.id) || [];
