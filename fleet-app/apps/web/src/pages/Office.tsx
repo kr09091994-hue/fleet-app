@@ -8,6 +8,7 @@ import { useApi, useDebounced } from '../lib/hooks';
 import { Link, navigate, useSearchParam } from '../lib/router';
 import { Badge, Button, Card, Checkbox, Chips, ErrorBox, Field, Input, KV, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Select, Spinner, Stat, StatusBadge, Table, Textarea, useToast, cx } from '../components/ui';
 import { FileThumbs, History, PhotoPicker, UnitSelect } from '../components/widgets';
+import { PriceCheckRows, PriceCheckSummary, Verdict } from '../components/PriceCheck';
 
 // ── Invoices ──
 export function InvoicesList() {
@@ -62,6 +63,18 @@ export function InvoiceForm({ id }: { id?: string }) {
   const [err, setErr] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [newVendor, setNewVendor] = useState(false);
+  // Invoice lines (each part / labor / fee) — checked against market prices and what we paid before.
+  const [items, setItems] = useState<any[]>([]);
+  const [check, setCheck] = useState<any>(null);
+  const { data: cats } = useApi<any[]>('/api/repair-prices/categories');
+  const linesBody = () => items.filter((x) => (x.description || '').trim()).map((x) => ({ kind: x.kind || 'part', category: x.category || null, description: x.description.trim(),
+    qty: Number(x.qty) > 0 ? Number(x.qty) : 1, unit_cents: toCents(x.unit) || null, amount_cents: toCents(x.unit) && Number(x.qty) > 0 ? Math.round(toCents(x.unit)! * Number(x.qty)) : toCents(x.amount) || null }));
+  useEffect(() => {
+    const body = linesBody();
+    if (!body.length) { setCheck(null); return; }
+    const t = setTimeout(() => post('/api/repair-prices/check', { items: body, service_type: f.service_type, vendor_id: f.vendor_id || null, invoice_id: id || null }).then(setCheck).catch(() => {}), 500);
+    return () => clearTimeout(t);
+  }, [JSON.stringify(items), f.service_type, f.vendor_id]);
   // 🤖 AI reader: upload the invoice PDF / photo and the form fills itself.
   const { data: aiSt } = useApi<any>(id ? null : '/api/invoices/ai-status');
   const [ai, setAi] = useState<any>({});
@@ -82,6 +95,8 @@ export function InvoiceForm({ id }: { id?: string }) {
         tax: x.tax_total != null ? d2(x.tax_total) : p.tax, other: other != null ? d2(other) : p.other,
         total: x.grand_total != null ? d2(x.grand_total) : p.total, warranty_claim: x.warranty || p.warranty_claim,
       }));
+      if (x.items?.length) setItems(x.items.map((it: any) => ({ kind: it.kind, description: it.description, category: it.category || '',
+        qty: it.qty != null ? String(it.qty) : '1', unit: it.unit_price != null ? it.unit_price.toFixed(2) : it.amount != null && it.qty ? (it.amount / it.qty).toFixed(2) : '', amount: it.amount != null ? it.amount.toFixed(2) : '' })));
       setAi({ done: true, x, newVendor: !x.vendor_id && x.vendor_name ? { name: x.vendor_name, phone: x.vendor_phone || undefined, address: x.vendor_address || undefined } : null });
     } catch (e) { setAi({ err: e }); }
   };
@@ -92,6 +107,7 @@ export function InvoiceForm({ id }: { id?: string }) {
     lastRead.current = last.id; readAi(last.id);
   }, [files, aiSt?.enabled]);
   const { data: wos } = useApi<any[]>(f.equipment_id ? `/api/work-orders?equipment_id=${f.equipment_id}&status=all` : null);
+  useEffect(() => { if (existing?.items) setItems(existing.items.map((it: any) => ({ kind: it.kind, description: it.description, category: it.category, qty: String(it.qty ?? 1), unit: fromCents(it.unit_cents), amount: fromCents(it.amount_cents) }))); }, [existing]);
   useEffect(() => { if (existing) setF({ ...existing, parts: fromCents(existing.parts_cents), labor: fromCents(existing.labor_cents), tax: fromCents(existing.tax_cents), other: fromCents(existing.other_cents), total: fromCents(existing.total_cents) }); }, [existing]);
   useEffect(() => { if (woParam) get(`/api/work-orders/${woParam}`).then((w) => setF((p: any) => ({ ...p, equipment_id: w.equipment_id, work_order_id: w.id, work_description: p.work_description || w.description }))).catch(() => {}); }, [woParam]);
   const sum = ['parts', 'labor', 'tax', 'other'].reduce((a, k) => a + (toCents(f[k]) || 0), 0);
@@ -108,6 +124,7 @@ export function InvoiceForm({ id }: { id?: string }) {
       service_type: f.service_type || 'shop', service_location: f.service_location || null, parts_description: f.parts_description || null, notes: f.notes || null,
       parts_cents: toCents(f.parts) || 0, labor_cents: toCents(f.labor) || 0, tax_cents: toCents(f.tax) || 0, other_cents: toCents(f.other) || 0, total_cents: toCents(f.total),
       due_date: f.due_date || null, warranty_claim: !!f.warranty_claim, work_order_id: f.work_order_id || null, file_ids: files.map((x) => x.id), duplicate_override_reason: dup && override ? override : null };
+    if (items.length || existing?.items?.length) body.items = linesBody();
     if (!Number.isFinite(body.total_cents) || body.total_cents <= 0) { setErr(new Error('Enter the invoice total.')); setBusy(false); return; }
     if (!body.equipment_id && body.service_type !== 'other') { setErr(new Error('Pick the unit this invoice is for.')); setBusy(false); return; }
     if (!body.invoice_date) { setErr(new Error('Pick the date it was done.')); setBusy(false); return; }
@@ -172,6 +189,39 @@ export function InvoiceForm({ id }: { id?: string }) {
           </div>
           <div className="mt-3"><Checkbox label="Warranty claim — try to recover this cost" checked={!!f.warranty_claim} onChange={(v) => setF({ ...f, warranty_claim: v })} /></div>
         </Card>
+        <Card title={<span>💲 Lines on the invoice — price check</span>} actions={<Button size="sm" variant="secondary" icon={<LuPlus />} onClick={() => setItems([...items, { kind: 'part', description: '', qty: '1', unit: '', category: '' }])}>Add line</Button>}>
+          <p className="mb-3 text-sm text-slate-600">Each tire, battery, part, labor hour and fee on its own line. The app checks every price against the market and what you paid before, and tells you what is <b>expensive — negotiate</b>.{aiSt?.enabled ? ' The AI fills this in when you upload the invoice.' : ''}</p>
+          {items.length === 0 ? <p className="text-sm text-slate-400">No lines yet — tap “Add line” (e.g. “Steer tire 295/75R22.5”, 2 × $520; “Labor”, 1.5 h × $150).</p> : (
+            <div className="space-y-3">
+              <PriceCheckSummary check={check} />
+              {items.map((x, i) => {
+                const c = (x.description || '').trim() ? check?.items?.[items.slice(0, i + 1).filter((y) => (y.description || '').trim()).length - 1] : null;
+                const setX = (k: string, v: string) => setItems(items.map((y, j) => (j === i ? { ...y, [k]: v } : y)));
+                const line = toCents(x.unit) && Number(x.qty) > 0 ? (toCents(x.unit)! * Number(x.qty)) / 100 : null;
+                return (
+                  <div key={i} className="rounded-lg border border-slate-200 p-3">
+                    <div className="grid grid-cols-12 gap-2">
+                      <Input className="col-span-12 sm:col-span-5" placeholder="What (e.g. Steer tire 295/75R22.5)" value={x.description} onChange={(e) => setX('description', e.target.value)} />
+                      <Select className="col-span-6 sm:col-span-3" value={x.category || ''} onChange={(e) => setX('category', e.target.value)}>
+                        <option value="">Type: auto</option>{(cats || []).map((c2: any) => <option key={c2.key} value={c2.key}>{c2.label}</option>)}</Select>
+                      <Select className="col-span-6 sm:col-span-2" value={x.kind || 'part'} onChange={(e) => setX('kind', e.target.value)}>
+                        <option value="part">Part</option><option value="labor">Labor</option><option value="fee">Fee</option><option value="other">Other</option></Select>
+                      <button type="button" className="col-span-12 text-right text-sm text-slate-400 hover:text-red-600 sm:col-span-2" onClick={() => setItems(items.filter((_, j) => j !== i))}>Remove</button>
+                      <Input className="col-span-4 sm:col-span-2" inputMode="decimal" placeholder={x.kind === 'labor' ? 'hours' : 'qty'} value={x.qty} onChange={(e) => setX('qty', e.target.value.replace(/[^0-9.]/g, ''))} />
+                      <div className="col-span-8 flex items-center gap-1 sm:col-span-3"><span className="text-slate-500">$</span><Input inputMode="decimal" placeholder={x.kind === 'labor' ? 'rate / hour' : 'price each'} value={x.unit} onChange={(e) => setX('unit', e.target.value.replace(/[^0-9.]/g, ''))} /></div>
+                      <div className="col-span-12 flex items-center justify-between gap-2 sm:col-span-7">
+                        <span className="text-sm text-slate-600">{line != null ? <>= <b>{money(Math.round(line * 100))}</b></> : ''}</span>
+                        {c && <Verdict v={c.verdict} />}
+                      </div>
+                    </div>
+                    {c && (c.reasons?.length > 0 || c.cheapest) && <div className="mt-1 text-xs text-slate-600">{c.category_label} · {c.reasons.join(' · ')}{c.possible_saving_cents > 0 && <b className="text-red-700"> · about {money(c.possible_saving_cents)} too much</b>}
+                      {c.cheapest && <span className="text-emerald-800"> · cheapest before: <b>{c.cheapest.name}</b> {money(c.cheapest.avg)}</span>}</div>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
         <ErrorBox error={err} />
         <div className="flex justify-end gap-2 pb-6"><Button variant="secondary" onClick={() => history.back()}>Cancel</Button><Button loading={busy} disabled={!f.vendor_id || !f.invoice_number || (dup && !id && override.trim().length < 3)} onClick={save}>{id ? 'Save changes' : 'Submit invoice'}</Button></div>
       </div>
@@ -193,6 +243,29 @@ export function VendorModal({ open, onClose, onSaved, initial }: { open: boolean
         <ErrorBox error={err} />
       </div>
     </Modal>
+  );
+}
+
+function InvoicePriceCheck({ i, reload }: { i: any; reload: () => void }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const readLines = async () => {
+    setBusy(true); setErr(null);
+    try { const r = await post(`/api/invoices/${i.id}/ai-lines`); toast(`AI read ${r.lines} lines`); reload(); } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Card title="💲 Price check">
+      {i.check ? <div className="space-y-2"><PriceCheckSummary check={i.check} /><PriceCheckRows check={i.check} /></div>
+        : <p className="text-sm text-slate-500">No separate lines on this invoice yet, so the prices can't be checked.</p>}
+      <ErrorBox error={err} />
+      <div className="mt-3 flex flex-wrap gap-2">
+        {can('costs.manage') && i.files?.length > 0 && <Button size="sm" variant="secondary" loading={busy} onClick={readLines}>🤖 {i.items?.length ? 'Read the lines again' : 'Read the lines from the invoice file'}</Button>}
+        {can('costs.manage') && <Button size="sm" variant="ghost" onClick={() => navigate(`/invoices/${i.id}/edit`)}>Edit lines</Button>}
+        <Link className="self-center text-sm font-semibold text-blue-700" to="/repair-prices">All repair prices →</Link>
+      </div>
+    </Card>
   );
 }
 
@@ -226,6 +299,7 @@ export function InvoiceDetail({ id }: { id: string }) {
             <History table="invoices" id={i.id} />
           </div>
           <div className="space-y-4">
+            <InvoicePriceCheck i={i} reload={reload} />
             <Card title="Amounts"><KV items={[['Parts', money(i.parts_cents)], ['Labor', money(i.labor_cents)], ['Tax', money(i.tax_cents)], ['Other', money(i.other_cents)], ['Total', <b className="text-lg">{money(i.total_cents)}</b>]]} /></Card>
             <Card title="Details"><KV items={[['Unit', i.unit_number ? <Link className="text-blue-700" to={`/equipment/${i.equipment_id}`}>{i.unit_number}</Link> : '—'], ['Work order', i.work_order_id ? <Link className="text-blue-700" to={`/work-orders/${i.work_order_id}`}>#{i.wo_number}</Link> : '—'],
               ['Due', date(i.due_date)], ['Approved', i.approved_at ? `${i.approved_by_name || 'auto'} · ${date(i.approved_at)}` : '—'], ['Paid', i.paid_at ? `${date(i.paid_at)}${i.payment_ref ? ` · ${i.payment_ref}` : ''}` : '—'], ['Exported', i.exported_at ? date(i.exported_at) : '—']]} /></Card>
