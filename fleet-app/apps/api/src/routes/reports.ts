@@ -169,7 +169,7 @@ export function registerReports(r: Router) {
   const YARD_SPOTS = Array.from({ length: 52 }, (_, i) => String(119 + i));
   r.get('/api/yard-map', perm('board.view'), async () => tx(async (db) => {
     const units = await q(`SELECT e.id, e.unit_number, e.type, e.status, e.yard_spot, e.load_status, e.unit_category, e.company, e.plate, e.plate_state,
-        e.current_odometer, e.last_location, e.location_updated_at, e.attached_truck_id, e.drop_location, e.yard_ready, e.yard_note, e.parked_where, e.parked_until,
+        e.current_odometer, e.odometer_updated_at, e.last_location, e.location_updated_at, e.attached_truck_id, e.drop_location, e.yard_ready, e.yard_note, e.parked_where, e.parked_until,
         atk.unit_number AS attached_truck_unit, ot.out_at, d.name AS driver_name, d.phone AS driver_phone,
         (SELECT x.unit_number FROM equipment x WHERE x.attached_truck_id = e.id AND x.deleted_at IS NULL LIMIT 1) AS trailer_unit,
         (SELECT p.next_due_odometer - e.current_odometer FROM equipment_pm_status p JOIN pm_schedules s ON s.id = p.pm_schedule_id AND s.active
