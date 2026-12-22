@@ -350,12 +350,11 @@ export function registerMaintenance(r: Router) {
     });
   });
 
-  r.patch('/api/invoices/:id', perm('invoices.enter'), async (ctx) => {
+  // Only owner / admin / fleet manager / fleet assistant can change a saved invoice (any status). Every change is in the audit log.
+  r.patch('/api/invoices/:id', perm('costs.manage'), async (ctx) => {
     const b = invSchema.partial().parse(ctx.body);
     return tx(async (db) => {
       const before = await getForUpdate(db, 'invoices', ctx.params.id);
-      if (before.status === 'paid' && !hasPerm(ctx, 'invoices.approve')) throw conflict('Paid invoices can only be changed by a manager.');
-      if (before.status === 'approved' && !hasPerm(ctx, 'invoices.approve')) throw conflict('Approved invoices can only be changed by a manager.');
       const { file_ids, ...data } = b;
       const after = await updateRow(db, ctx, 'invoices', before.id, { ...data, ...(before.status === 'rejected' ? { status: 'submitted', rejected_reason: null } : {}) }, { before });
       if (file_ids?.length) await db.query(`UPDATE files SET linked_type = 'invoice', linked_id = $1 WHERE id = ANY($2::uuid[]) AND linked_id IS NULL`, [before.id, file_ids]);
@@ -389,9 +388,9 @@ export function registerMaintenance(r: Router) {
       return updateRow(db, ctx, 'invoices', before.id, { status: 'paid', paid_by: ctx.user!.id, paid_at: b.paid_on ? new Date(b.paid_on + 'T12:00:00Z') : new Date(), payment_ref: b.payment_ref ?? null }, { action: 'status_change', before });
     });
   });
-  r.delete('/api/invoices/:id', perm('invoices.approve'), async (ctx) => tx(async (db) => {
+  r.delete('/api/invoices/:id', perm('costs.manage'), async (ctx) => tx(async (db) => {
     const before = await getForUpdate(db, 'invoices', ctx.params.id);
-    if (before.status === 'paid') throw conflict('Paid invoices cannot be deleted.');
+    if (!String(ctx.query.reason || '').trim()) throw badRequest('Give a reason for deleting it.');
     return softDelete(db, ctx, 'invoices', before.id, ctx.query.reason);
   }));
 

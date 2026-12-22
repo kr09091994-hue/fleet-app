@@ -349,5 +349,8 @@ export function registerOperations(r: Router) {
       return updateRow(db, ctx, 'defects', b.defect_id, { work_order_id: ctx.params.id });
     });
   });
-  r.delete('/api/work-orders/:id', perm('workorders.reopen'), async (ctx) => tx((db) => softDelete(db, ctx, 'work_orders', ctx.params.id, ctx.query.reason)));
+  r.delete('/api/work-orders/:id', perm('costs.manage'), async (ctx) => {
+    if (!String(ctx.query.reason || '').trim()) throw badRequest('Give a reason for deleting it.');
+    return tx((db) => softDelete(db, ctx, 'work_orders', ctx.params.id, ctx.query.reason));
+  });
 }
