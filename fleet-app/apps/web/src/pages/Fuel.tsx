@@ -4,7 +4,7 @@ import { LuChevronLeft, LuChevronRight, LuFuel, LuRefreshCw } from 'react-icons/
 import { put } from '../lib/api';
 import { useApi } from '../lib/hooks';
 import { navigate, useSearchParam } from '../lib/router';
-import { Button, Card, Chips, Input, Loadable, PageHeader, SearchBox, Stat, Table, cx, useToast } from '../components/ui';
+import { Button, Card, Chips, Input, Loadable, Modal, PageHeader, SearchBox, Stat, Table, cx, useToast } from '../components/ui';
 
 const n0 = (v: number | null | undefined) => (v == null ? '—' : Math.round(v).toLocaleString('en-US'));
 const n1 = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString('en-US', { maximumFractionDigits: 1 }));
@@ -42,12 +42,61 @@ function GallonsCell({ u, week, onSaved }: { u: any; week: string; onSaved: () =
   );
 }
 
+/** One truck: gallons × price = cost, worked out live. */
+function UnitFuel({ u, week, price, setPrice, onClose, onSaved }: { u: any; week: string; price: string; setPrice: (v: string) => void; onClose: () => void; onSaved: () => void }) {
+  const [g, setG] = useState(u.gallons != null ? String(u.gallons) : '');
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const gal = Number(g) > 0 ? Number(g) : null;
+  const pr = Number(price) > 0 ? Number(price) : null;
+  const total = gal != null && pr != null ? gal * pr : null;
+  const changed = gal != null && gal !== u.gallons;
+  const save = async () => {
+    setBusy(true);
+    try { await put('/api/fuel/gallons', { week, equipment_id: u.equipment_id, gallons: gal }); toast?.('Gallons saved'); onSaved(); onClose(); }
+    catch (e: any) { toast?.(e.message || 'Could not save', 'error'); } finally { setBusy(false); }
+  };
+  return (
+    <Modal open onClose={onClose} title={<span>⛽ Unit {u.unit_number} — fuel, week of {fmtDay(week)}</span>}
+      footer={<>
+        <Button variant="secondary" onClick={() => navigate(`/equipment/${u.equipment_id}`)}>Open unit</Button>
+        {changed && <Button loading={busy} onClick={save}>Save {gal} gal for this week</Button>}
+        <Button variant={changed ? 'secondary' : 'primary'} onClick={onClose}>Done</Button>
+      </>}>
+      <div className="space-y-4">
+        <div className="text-sm text-slate-600">{u.driver ? <>Driver <b>{u.driver}</b> · </> : null}{n0(u.miles)} miles this week{u.mpg ? <> · <b>{u.mpg.toFixed(2)} MPG</b></> : null}{u.idle_hours != null ? ` · idle ${n1(u.idle_hours)} h` : ''}</div>
+        <div className="grid grid-cols-2 gap-3">
+          <label className="block">
+            <span className="mb-1 block text-sm font-semibold text-slate-700">Gallons</span>
+            <Input inputMode="decimal" className="!h-14 !text-2xl font-bold" value={g} placeholder="0" onChange={(e) => setG(e.target.value.replace(/[^0-9.]/g, ''))} />
+            <span className="mt-1 block text-xs text-slate-500">{u.source === 'samsara' ? 'from Samsara — you can change it' : u.source === 'manual' ? `typed in${u.samsara_gallons ? ` (Samsara ${n1(u.samsara_gallons)})` : ''}` : 'Samsara has no number — type it'}</span>
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-sm font-semibold text-slate-700">Price per gallon</span>
+            <div className="relative"><span className="absolute left-3 top-1/2 -translate-y-1/2 text-2xl font-bold text-slate-400">$</span>
+              <Input autoFocus inputMode="decimal" className="!h-14 !pl-8 !text-2xl font-bold" value={price} placeholder="3.750" onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ''))} /></div>
+            <span className="mt-1 block text-xs text-slate-500">same price for every truck this week</span>
+          </label>
+        </div>
+        <div className={cx('rounded-2xl p-5 text-center', total != null ? 'bg-blue-50' : 'bg-slate-50')}>
+          {total != null ? <>
+            <div className="text-lg text-slate-700 tabular-nums">{n1(gal)} gal × ${pr!.toFixed(3)} =</div>
+            <div className="mt-1 text-4xl font-extrabold text-blue-800 tabular-nums">{usd(total)}</div>
+            {u.miles ? <div className="mt-2 text-sm text-slate-600">{usd(total / u.miles)} per mile · {n0(u.miles)} mi</div> : null}
+          </> : <div className="py-3 text-slate-500">{gal == null ? 'Type the gallons' : 'Type the price per gallon'} to see the total</div>}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 export function FuelPage() {
   const [week, setWeek] = useSearchParam('week', '');
   const [own, setOwn] = useSearchParam('own', 'active');
   const [sort, setSort] = useSearchParam('sort', 'gallons');
   const [search, setSearch] = useState('');
   const [refresh, setRefresh] = useState(0);
+  const [open, setOpen] = useState<any>(null);
   const { data, loading, error, reload } = useApi<any>(`/api/fuel?${week ? `week=${week}&` : ''}${refresh ? `refresh=1&r=${refresh}` : ''}`);
   const w = data?.week || week;
   const isThisWeek = data && data.week === data.this_week;
@@ -135,12 +184,12 @@ export function FuelPage() {
             <Chips value={own} onChange={setOwn} options={[{ value: 'active', label: `🚚 Trucks that drove (${counts.active})` }, { value: 'owned', label: `Owned (${counts.owned})` }, { value: 'leased', label: `Leased (${counts.leased})` }, { value: 'all', label: `All trucks (${counts.all})` }]} />
             <Chips value={sort} onChange={setSort} options={[{ value: 'gallons', label: 'Most gallons' }, { value: 'mpg', label: 'Worst MPG' }, { value: 'miles', label: 'Most miles' }, { value: 'unit', label: 'Unit #' }]} />
             <div className="ml-auto flex w-full items-center gap-2 sm:w-auto">
-              <div className="flex-1 sm:w-56"><SearchBox value={search} onChange={setSearch} placeholder="Unit or driver…" /></div>
-              <Button size="sm" variant="secondary" icon={<LuRefreshCw />} loading={loading && !!data} onClick={() => setRefresh(Date.now())}>Refresh</Button>
+              <div className="min-w-0 flex-1 sm:w-72 sm:flex-none"><SearchBox value={search} onChange={setSearch} placeholder="Unit or driver…" /></div>
+              <Button size="sm" variant="secondary" className="shrink-0" icon={<LuRefreshCw />} loading={loading && !!data} onClick={() => setRefresh(Date.now())}>Refresh</Button>
             </div>
           </div>
           <Card pad={false}>
-            <Table rows={units} onRow={(u: any) => navigate(`/equipment/${u.equipment_id}`)} empty="No trucks." cols={[
+            <Table rows={units} onRow={(u: any) => setOpen(u)} empty="No trucks." cols={[
               { key: 'unit_number', header: 'Unit', mobile: 'title', render: (u: any) => <div><b className="text-base">{u.unit_number}</b><div className="text-xs text-slate-500">{[u.year, u.make].filter(Boolean).join(' ') || '—'} · {OWN[u.ownership] || u.ownership}{u.company ? ` · ${u.company}` : ''}</div></div> },
               { key: 'driver', header: 'Driver', render: (u: any) => <span className="text-sm">{u.driver || <span className="text-slate-400">—</span>}</span> },
               { key: 'miles', header: 'Miles', render: (u: any) => <span className="tabular-nums">{n0(u.miles)}</span> },
@@ -152,9 +201,11 @@ export function FuelPage() {
             ]} />
           </Card>
           {noData.length > 0 && <p className="text-sm text-amber-800">{noData.length} truck{noData.length > 1 ? 's' : ''} drove but have no fuel data: {noData.map((u: any) => u.unit_number).join(', ')} — tap ✎ to type the gallons.</p>}
+          <p className="text-sm font-medium text-blue-800">👆 Tap any truck to see its fuel math (gallons × price = total) and change the gallons.</p>
           <p className="text-xs text-slate-500">Gallons come from Samsara (engine fuel used, Fuel & Energy report). Samsara can still adjust the last ~3 days. Miles come from the odometer. Trucks without Samsara show “no data” — you can type the gallons from the fuel card / receipts. The price is saved per week.</p>
         </div>
       )}</Loadable>
+      {open && data && <UnitFuel u={open} week={data.week} price={price} setPrice={setPrice} onClose={() => setOpen(null)} onSaved={reload} />}
     </>
   );
 }
