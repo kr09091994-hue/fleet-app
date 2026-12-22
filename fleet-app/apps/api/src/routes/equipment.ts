@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { hasPerm, perm } from '../lib/auth.js';
 import { insertRow, restoreRow, softDelete, updateRow, zOptDate, zOptInt, zOptNum, zOptStr } from '../lib/crud.js';
 import { one, q, tx } from '../lib/db.js';
+import { audit } from '../lib/audit.js';
 import { Router, badRequest, notFound } from '../lib/http.js';
 import { recordOdometer, setEquipmentStatus } from '../services/equipment.js';
 import { recalcPm } from '../services/pm.js';
@@ -86,6 +87,49 @@ export function registerEquipment(r: Router) {
     if (search) { p.push(`%${search}%`); where.push(`(e.unit_number ILIKE $${p.length} OR e.vin ILIKE $${p.length} OR e.plate ILIKE $${p.length} OR e.make ILIKE $${p.length}
       OR e.prepass_id ILIKE $${p.length} OR e.eld_serial ILIKE $${p.length} OR e.samsara_gateway_serial ILIKE $${p.length} OR e.company ILIKE $${p.length})`); }
     return q(`${EQ_LIST} WHERE ${where.join(' AND ')} ORDER BY e.unit_number`, p);
+  });
+
+  /** A unit got a new Samsara device that showed up as its own "unit" (named by the gateway serial): move the new device and
+   *  everything it recorded onto the real unit, hide the extra entry, and remember the old device so the sync leaves it alone. */
+  r.post('/api/equipment/:id/merge-samsara', perm('equipment.edit'), async (ctx) => {
+    const b = z.object({ from_id: z.string().uuid(), reason: z.string().trim().min(3) }).parse(ctx.body);
+    if (b.from_id === ctx.params.id) throw badRequest('Pick a different entry.');
+    const res = await tx(async (db) => {
+      const to = await one(`SELECT * FROM equipment WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [ctx.params.id], db);
+      const from = await one(`SELECT * FROM equipment WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [b.from_id], db);
+      if (!to || !from) throw notFound();
+      if (!from.samsara_vehicle_id) throw badRequest('That entry has no Samsara device.');
+      if (to.samsara_vehicle_id) await db.query(`INSERT INTO samsara_vehicle_aliases (samsara_vehicle_id, equipment_id, note) VALUES ($1,$2,$3) ON CONFLICT (samsara_vehicle_id) DO NOTHING`,
+        [to.samsara_vehicle_id, to.id, `old device ${to.samsara_gateway_serial || ''} replaced by ${from.samsara_gateway_serial || from.unit_number}`]);
+      const moved: Record<string, number> = {};
+      for (const t of ['odometer_readings', 'samsara_events', 'defects']) moved[t] = (await db.query(`UPDATE ${t} SET equipment_id = $1 WHERE equipment_id = $2`, [to.id, from.id])).rowCount ?? 0;
+      // Fuel weeks: add the new device's gallons / miles to the unit's own week (the week the device was swapped has both).
+      const fw = await q(`SELECT * FROM fuel_weekly WHERE equipment_id = $1`, [from.id], db);
+      for (const w of fw) {
+        await db.query(`INSERT INTO fuel_weekly (equipment_id, week_start, samsara_gallons, samsara_miles, idle_hours, engine_hours, fetched_at) VALUES ($1,$2,$3,$4,$5,$6,$7)
+          ON CONFLICT (equipment_id, week_start) DO UPDATE SET samsara_gallons = COALESCE(fuel_weekly.samsara_gallons,0) + COALESCE(EXCLUDED.samsara_gallons,0),
+            samsara_miles = COALESCE(fuel_weekly.samsara_miles,0) + COALESCE(EXCLUDED.samsara_miles,0), idle_hours = COALESCE(fuel_weekly.idle_hours,0) + COALESCE(EXCLUDED.idle_hours,0),
+            engine_hours = COALESCE(fuel_weekly.engine_hours,0) + COALESCE(EXCLUDED.engine_hours,0)`,
+          [to.id, w.week_start, w.samsara_gallons, w.samsara_miles, w.idle_hours, w.engine_hours, w.fetched_at]);
+        await db.query(`DELETE FROM fuel_weekly WHERE equipment_id = $1 AND week_start = $2`, [from.id, w.week_start]);
+      }
+      moved.fuel_weeks = fw.length;
+      await db.query(`UPDATE equipment SET samsara_vehicle_id = NULL, samsara_gateway_serial = NULL, deleted_at = now(), deleted_by = $2, updated_at = now(),
+        notes = trim(COALESCE(notes,'') || ' · Merged into unit ' || $3 || ' (Samsara device swap)') WHERE id = $1`, [from.id, ctx.user!.id, to.unit_number], db);
+      await db.query(`UPDATE equipment SET samsara_vehicle_id = $2, samsara_gateway_serial = $3, samsara_gateway_model = COALESCE($4, samsara_gateway_model),
+        current_odometer = GREATEST(COALESCE(current_odometer,0), COALESCE($5,0)), odometer_updated_at = GREATEST(odometer_updated_at, $6),
+        current_engine_hours = COALESCE($7, current_engine_hours), fuel_pct = COALESCE($8, fuel_pct),
+        last_lat = COALESCE($9, last_lat), last_lng = COALESCE($10, last_lng), last_location = COALESCE($11, last_location), location_updated_at = COALESCE($12, location_updated_at),
+        updated_at = now(), updated_by = $13 WHERE id = $1`,
+        [to.id, from.samsara_vehicle_id, from.samsara_gateway_serial, from.samsara_gateway_model, from.current_odometer, from.odometer_updated_at, from.current_engine_hours, from.fuel_pct,
+         from.last_lat, from.last_lng, from.last_location, from.location_updated_at, ctx.user!.id]);
+      await audit(db, ctx, 'equipment', to.id, 'update', { samsara_vehicle_id: to.samsara_vehicle_id, samsara_gateway_serial: to.samsara_gateway_serial },
+        { samsara_vehicle_id: from.samsara_vehicle_id, samsara_gateway_serial: from.samsara_gateway_serial, merged_from: from.unit_number, moved }, b.reason);
+      await audit(db, ctx, 'equipment', from.id, 'soft_delete', { unit_number: from.unit_number }, { merged_into: to.unit_number }, b.reason);
+      return { unit: to.unit_number, merged: from.unit_number, moved };
+    });
+    await recalcPm(undefined, ctx.params.id).catch(() => null);
+    return res;
   });
 
   r.get('/api/equipment/:id', perm('equipment.view'), async (ctx) => {
