@@ -202,6 +202,16 @@ export function registerOperations(r: Router) {
     return { ...d, photos };
   });
 
+  /** Add photos to a defect that was already reported (the reporter or the office / shop). */
+  r.post('/api/defects/:id/photos', perm('defects.report'), async (ctx) => {
+    const u = requireUser(ctx);
+    const b = z.object({ photo_ids: z.array(z.string().uuid()).min(1).max(20) }).parse(ctx.body);
+    const d = await one(`SELECT id, reported_by FROM defects WHERE id = $1`, [ctx.params.id]);
+    if (!d || (!hasPerm(ctx, 'defects.viewAll') && !hasPerm(ctx, 'defects.resolve') && d.reported_by !== u.id)) throw notFound();
+    const linked = await q(`UPDATE files SET linked_type = 'defect', linked_id = $1 WHERE id = ANY($2::uuid[]) AND linked_id IS NULL AND uploaded_by = $3 RETURNING id`, [d.id, b.photo_ids, u.id]);
+    return { added: linked.length };
+  });
+
   r.post('/api/defects', perm('defects.report'), async (ctx) => {
     const b = defectIn.extend({ equipment_id: z.string().uuid(), client_id: z.string().uuid().optional().nullable() }).parse(ctx.body);
     return tx((db) => createDefect(db, ctx, { ...b, source: 'manual', category: b.category ?? 'other' }));
