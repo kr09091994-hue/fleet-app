@@ -39,24 +39,26 @@ export async function runDeviceWatch() {
 
   for (const u of units) {
     if (!(u.provider === 'Samsara' ? ok.samsara : ok.motive)) continue;
+    try { await checkUnit(u); } catch (e) { console.error(`[device watch] unit ${u.unit_number}:`, (e as Error).message); }
+  }
+  async function checkUnit(u: any) {
     const silentMin = (now - Date.parse(u.location_updated_at)) / 60000;
     const moving = Number(u.last_speed_mph) > 5;
     if (!u.device_offline_since) {
-      if (silentMin < (moving ? MOVING_MIN : PARKED_MIN)) continue;
+      if (silentMin < (moving ? MOVING_MIN : PARKED_MIN)) return;
       // Long-dead devices (silent over 7 days) are recorded quietly: they are not a new disconnect.
       const quiet = silentMin > 7 * 1440;
       const serial = u.provider === 'Samsara' ? u.samsara_gateway_serial : u.motive_eld_serial;
       const driver = u.last_check === 'out' ? u.last_driver : null;
       let eventId: string | null = null;
       if (!quiet) {
+        const desc = `${u.provider} ${u.provider === 'Samsara' ? 'gateway' : 'ELD'}${serial ? ' ' + serial : ''} stopped reporting at ${when(u.location_updated_at)}${moving ? ' while driving' : ''}. Check if it was unplugged.`;
         const ev = await one(`INSERT INTO samsara_events (samsara_event_id, event_type, category, severity, equipment_id, driver_id, occurred_at, lat, lng, address, description, raw)
-            VALUES ($1, $2, 'device', 'high', $3, (SELECT c.driver_id FROM check_events c WHERE c.equipment_id = $3 AND c.deleted_at IS NULL AND c.type = 'out' AND $8 = 'out' ORDER BY c.occurred_at DESC LIMIT 1),
-              $4, $5, $6, $7, $9) ON CONFLICT (samsara_event_id) DO NOTHING RETURNING id`,
+            VALUES ($1, $2, 'device', 'high', $3, (SELECT c.driver_id FROM check_events c WHERE c.equipment_id = $3 AND c.deleted_at IS NULL AND c.type = 'out' AND $8::text = 'out' ORDER BY c.occurred_at DESC LIMIT 1),
+              $4, $5, $6, $7, $10, $9) ON CONFLICT (samsara_event_id) DO NOTHING RETURNING id`,
           [`device:off:${u.id}:${Date.parse(u.location_updated_at)}`, `${u.provider} device disconnected`, u.id, u.location_updated_at, u.last_lat, u.last_lng, u.last_location,
-           u.last_check, JSON.stringify({ provider: u.provider, serial, moving, silent_min: Math.round(silentMin) })]);
+           u.last_check ?? null, JSON.stringify({ provider: u.provider, serial, moving, silent_min: Math.round(silentMin) }), desc]);
         eventId = ev?.id ?? null;
-        await q(`UPDATE samsara_events SET description = $2 WHERE id = $1`, [eventId,
-          `${u.provider} ${u.provider === 'Samsara' ? 'gateway' : 'ELD'}${serial ? ' ' + serial : ''} stopped reporting at ${when(u.location_updated_at)}${moving ? ' while driving' : ''}. Check if it was unplugged.`]).catch(() => {});
         if (eventId) await notifyRoles(['dispatcher', 'manager'], { type: 'alert_high', title: `🔌 Unit ${u.unit_number}: ${u.provider} device disconnected`,
           body: `No data since ${when(u.location_updated_at)}.`, link: `/alerts?id=${eventId}`, dedupeKey: `device:${eventId}` });
       }
