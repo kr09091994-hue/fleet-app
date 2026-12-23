@@ -190,7 +190,7 @@ export function EquipmentDetail({ id }: { id: string }) {
           {e.status === 'oos' && <div className="mb-4 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900"><b>OUT OF SERVICE.</b> This unit cannot be checked out until all critical defects are repaired.</div>}
           <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
             <Stat label="Odometer" value={<span className="text-2xl">{num(e.current_odometer)}</span>} sub={e.odometer_updated_at ? `updated ${ago(e.odometer_updated_at)}` : undefined} />
-            <Stat label="Driver" value={<span className="text-lg">{e.current_driver || (e.status === 'parked' ? 'Parked' : ['inactive', 'sold'].includes(e.status) ? label(e.status) : 'In yard')}</span>} sub={e.current_driver_phone ? <a href={`tel:${e.current_driver_phone}`} className="text-blue-700">{phone(e.current_driver_phone)}</a> : e.out_at ? `out since ${dateTime(e.out_at)}` : inYard(e) ? <YardReady e={e} /> : undefined} />
+            <Stat label="Driver" value={<span className="text-lg">{e.current_driver || (e.status === 'parked' ? 'Parked' : ['inactive', 'sold'].includes(e.status) ? label(e.status) : e.gps_away ? '🛣 On the road' : 'In yard')}</span>} sub={e.current_driver_phone ? <a href={`tel:${e.current_driver_phone}`} className="text-blue-700">{phone(e.current_driver_phone)}</a> : e.out_at ? `out since ${dateTime(e.out_at)}` : e.gps_away ? <span className="font-semibold text-amber-700">Not checked out · GPS {Math.round(e.miles_from_yard)} mi from yard</span> : inYard(e) ? <YardReady e={e} /> : undefined} />
             <Stat label="Open defects" value={openDefects.length} tone={e.critical_defects ? 'red' : openDefects.length ? 'yellow' : 'green'} />
             {!['trailer', 'reefer'].includes(e.type) && e.oil_status ? <Stat label="Oil change" onClick={can('pm.inspect') ? () => setOilModal('new') : undefined} tone={e.oil_status === 'overdue' ? 'red' : e.oil_status === 'due_soon' ? 'yellow' : undefined}
               value={<span className="text-2xl">{e.oil_miles_left == null ? '—' : e.oil_miles_left < 0 ? `${num(-e.oil_miles_left)} over` : `${num(e.oil_miles_left)} mi`}</span>}
@@ -392,7 +392,7 @@ function TrailerPanel({ e, onChanged }: { e: any; onChanged: () => void }) {
 }
 
 /** A truck is "in the yard" when it is active, not a trailer and not checked out. */
-const inYard = (e: any) => e.status === 'active' && !e.current_driver && !['trailer', 'reefer'].includes(e.type);
+const inYard = (e: any) => e.status === 'active' && !e.current_driver && !e.gps_away && !['trailer', 'reefer'].includes(e.type);
 
 function YardReady({ e }: { e: any }) {
   if (e.yard_ready === true) return <span className="font-semibold text-emerald-700">✅ Ready to use{e.yard_note ? ` — ${e.yard_note}` : ''}</span>;
@@ -503,7 +503,7 @@ export function Board() {
   const [filter, setFilter] = useSearchParam('f', 'all');
   const rows = (data || []).filter((r) => filter === 'all' || r.board_status === filter || (filter === 'trailers' && ['trailer', 'reefer'].includes(r.type)));
   const counts = (k: string) => (data || []).filter((r) => r.board_status === k).length;
-  const tone: Record<string, string> = { out: 'border-blue-300 bg-blue-50', in_yard: 'border-emerald-200 bg-white', in_shop: 'border-amber-300 bg-amber-50', oos: 'border-red-300 bg-red-50' };
+  const tone: Record<string, string> = { out: 'border-blue-300 bg-blue-50', on_road: 'border-orange-300 bg-orange-50', in_yard: 'border-emerald-200 bg-white', in_shop: 'border-amber-300 bg-amber-50', oos: 'border-red-300 bg-red-50' };
   return (
     <>
       <PageHeader title="Status board" subtitle="Live — refreshes every 30 seconds" />
