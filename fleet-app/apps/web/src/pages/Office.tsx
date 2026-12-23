@@ -68,8 +68,8 @@ export function InvoiceForm({ id }: { id?: string }) {
   const [items, setItems] = useState<any[]>([]);
   const [check, setCheck] = useState<any>(null);
   const { data: cats } = useApi<any[]>('/api/repair-prices/categories');
-  const linesBody = () => items.filter((x) => (x.description || '').trim()).map((x) => ({ kind: x.kind || 'part', category: x.category || null, description: x.description.trim(),
-    qty: Number(x.qty) > 0 ? Number(x.qty) : 1, unit_cents: toCents(x.unit) || null, amount_cents: toCents(x.unit) && Number(x.qty) > 0 ? Math.round(toCents(x.unit)! * Number(x.qty)) : toCents(x.amount) || null }));
+  const linesBody = () => items.filter((x) => (x.description || '').trim()).map((x) => ({ kind: x.kind || 'part', category: x.category || null, description: x.description.trim().slice(0, 300),
+    qty: Number(x.qty) > 0 ? Math.min(Number(x.qty), 100000) : 1, unit_cents: toCents(x.unit) || null, amount_cents: toCents(x.unit) && Number(x.qty) > 0 ? Math.round(toCents(x.unit)! * Number(x.qty)) : toCents(x.amount) || null }));
   useEffect(() => {
     const body = linesBody();
     if (!body.length) { setCheck(null); return; }
@@ -121,7 +121,7 @@ export function InvoiceForm({ id }: { id?: string }) {
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
   const save = async () => {
     setBusy(true); setErr(null);
-    const body: any = { vendor_id: f.vendor_id, invoice_number: f.invoice_number, invoice_date: f.invoice_date, equipment_id: f.equipment_id || null, odometer: f.odometer || null, work_description: f.work_description || null,
+    const body: any = { vendor_id: f.vendor_id, invoice_number: f.invoice_number, invoice_date: f.invoice_date, equipment_id: f.equipment_id || null, odometer: Math.round(Number(String(f.odometer ?? '').replace(/[^0-9.]/g, ''))) || null, work_description: f.work_description || null,
       service_type: f.service_type || 'shop', service_location: f.service_location || null, parts_description: f.parts_description || null, notes: f.notes || null,
       parts_cents: toCents(f.parts) || 0, labor_cents: toCents(f.labor) || 0, tax_cents: toCents(f.tax) || 0, other_cents: toCents(f.other) || 0, total_cents: toCents(f.total),
       due_date: f.due_date || null, warranty_claim: !!f.warranty_claim, work_order_id: f.work_order_id || null, file_ids: files.map((x) => x.id), duplicate_override_reason: dup && override ? override : null };
@@ -209,7 +209,7 @@ export function InvoiceForm({ id }: { id?: string }) {
                         <option value="part">Part</option><option value="labor">Labor</option><option value="fee">Fee</option><option value="other">Other</option></Select>
                       <button type="button" className="col-span-12 text-right text-sm text-slate-400 hover:text-red-600 sm:col-span-2" onClick={() => setItems(items.filter((_, j) => j !== i))}>Remove</button>
                       <Input className="col-span-4 sm:col-span-2" inputMode="decimal" placeholder={x.kind === 'labor' ? 'hours' : 'qty'} value={x.qty} onChange={(e) => setX('qty', e.target.value.replace(/[^0-9.]/g, ''))} />
-                      <div className="col-span-8 flex items-center gap-1 sm:col-span-3"><span className="text-slate-500">$</span><Input inputMode="decimal" placeholder={x.kind === 'labor' ? 'rate / hour' : 'price each'} value={x.unit} onChange={(e) => setX('unit', e.target.value.replace(/[^0-9.]/g, ''))} /></div>
+                      <div className="col-span-8 flex items-center gap-1 sm:col-span-3"><span className="text-slate-500">$</span><Input inputMode="decimal" placeholder={x.kind === 'labor' ? 'rate / hour' : 'price each'} value={x.unit} onChange={(e) => setX('unit', e.target.value.replace(/[^0-9.-]/g, ''))} /></div>
                       <div className="col-span-12 flex items-center justify-between gap-2 sm:col-span-7">
                         <span className="text-sm text-slate-600">{line != null ? <>= <b>{money(Math.round(line * 100))}</b></> : ''}</span>
                         {c && <Verdict v={c.verdict} />}
