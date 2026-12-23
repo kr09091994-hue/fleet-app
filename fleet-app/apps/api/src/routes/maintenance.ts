@@ -84,6 +84,10 @@ export function registerMaintenance(r: Router) {
       const note = [b.where ? whereTxt : null, b.location, b.notes].filter(Boolean).join(' · ') || null;
       await markPmDone(db, ctx.params.id, ps.pm_schedule_id, new Date(b.done_on + 'T12:00:00Z'), odo, null, null);
       await db.query(`UPDATE equipment_pm_status SET last_done_note = $3 WHERE equipment_id = $1 AND pm_schedule_id = $2`, [ctx.params.id, ps.pm_schedule_id, note]);
+      // The oil change mileage is a real reading: if it is higher than what the app has (no Samsara / old reading),
+      // it becomes the truck's current mileage, so "next oil change in …" is counted from the right number.
+      const cur = await one(`SELECT current_odometer FROM equipment WHERE id = $1`, [ctx.params.id], db);
+      if (b.odometer != null && (cur?.current_odometer == null || b.odometer > cur.current_odometer)) await recordOdometer(db, ctx, ctx.params.id, b.odometer, 'manual');
       const after = await one(`SELECT * FROM equipment_pm_status WHERE equipment_id = $1 AND pm_schedule_id = $2`, [ctx.params.id, ps.pm_schedule_id], db);
       await audit(db, ctx, 'equipment_pm_status', after.id, 'update', ps, after, b.edit ? 'Oil change corrected' : 'Oil change recorded');
       return { after, odo, note };
