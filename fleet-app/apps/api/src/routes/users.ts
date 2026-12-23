@@ -27,6 +27,24 @@ const PUBLIC = `u.id, u.name, u.email, u.phone, u.status, u.last_login_at, u.loc
   (u.password_hash IS NOT NULL) AS has_password, (u.pin_hash IS NOT NULL) AS has_pin, u.must_change_password,
   (SELECT max(i.created_at) FROM user_invites i WHERE i.user_id = u.id AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()) AS invite_pending_since`;
 
+/** The app's controller (the first admin account, or FLEET_CONTROLLER_USER_ID) is the only one who sees deactivated users. */
+let controllerId: string | null = null;
+export async function isController(ctx: any): Promise<boolean> {
+  if (!ctx.user) return false;
+  if (process.env.FLEET_CONTROLLER_USER_ID) return ctx.user.id === process.env.FLEET_CONTROLLER_USER_ID;
+  if (!controllerId) {
+    const r = await one(`SELECT u.id FROM users u JOIN user_roles x ON x.user_id = u.id AND x.role = 'admin'
+      WHERE u.deleted_at IS NULL AND u.status = 'active' ORDER BY u.created_at, u.id LIMIT 1`);
+    controllerId = r?.id ?? null;
+  }
+  return ctx.user.id === controllerId;
+}
+async function guardHidden(ctx: any, id: string, db?: any) {
+  if (await isController(ctx)) return;
+  const u = await one(`SELECT status FROM users WHERE id = $1`, [id], db);
+  if (u?.status === 'inactive') throw badRequest('User not found.');
+}
+
 /** Managers may manage only non-admin, non-manager users. */
 function guardRoles(ctx: any, roles: string[]) {
   if (hasPerm(ctx, 'users.manage')) return;
@@ -36,7 +54,8 @@ function guardRoles(ctx: any, roles: string[]) {
 export function registerUsers(r: Router) {
   r.get('/api/users', anyPerm('users.managePartial', 'workorders.edit', 'defects.resolve'), async (ctx) => {
     const full = hasPerm(ctx, 'users.managePartial');
-    const rows = await q(`SELECT ${PUBLIC} FROM users u WHERE u.deleted_at IS NULL ${ctx.query.role ? `AND EXISTS (SELECT 1 FROM user_roles x WHERE x.user_id = u.id AND x.role = $1)` : ''} ORDER BY u.name`, ctx.query.role ? [ctx.query.role] : []);
+    const hide = (await isController(ctx)) ? '' : `AND u.status <> 'inactive'`;
+    const rows = await q(`SELECT ${PUBLIC} FROM users u WHERE u.deleted_at IS NULL ${hide} ${ctx.query.role ? `AND EXISTS (SELECT 1 FROM user_roles x WHERE x.user_id = u.id AND x.role = $1)` : ''} ORDER BY u.name`, ctx.query.role ? [ctx.query.role] : []);
     return full ? rows : rows.map((x) => ({ id: x.id, name: x.name, roles: x.roles, status: x.status }));
   });
 
@@ -70,6 +89,7 @@ export function registerUsers(r: Router) {
 
   r.patch('/api/users/:id', perm('users.managePartial'), async (ctx) => {
     const b = userSchema.partial().parse(ctx.body);
+    await guardHidden(ctx, ctx.params.id);
     return tx(async (db) => {
       const current = (await q(`SELECT role FROM user_roles WHERE user_id = $1`, [ctx.params.id], db)).map((x) => x.role);
       guardRoles(ctx, current);
@@ -98,6 +118,7 @@ export function registerUsers(r: Router) {
 
   // New temporary password (shown once). The user must pick their own at next sign-in.
   r.post('/api/users/:id/reset-password', perm('users.managePartial'), async (ctx) => {
+    await guardHidden(ctx, ctx.params.id);
     return tx(async (db) => {
       const current = (await q(`SELECT role FROM user_roles WHERE user_id = $1`, [ctx.params.id], db)).map((x) => x.role);
       guardRoles(ctx, current);
@@ -113,6 +134,7 @@ export function registerUsers(r: Router) {
 
   // (Re)send the email invitation. Older links stop working.
   r.post('/api/users/:id/invite', perm('users.managePartial'), async (ctx) => {
+    await guardHidden(ctx, ctx.params.id);
     return tx(async (db) => {
       const current = (await q(`SELECT role FROM user_roles WHERE user_id = $1`, [ctx.params.id], db)).map((x) => x.role);
       guardRoles(ctx, current);
@@ -124,6 +146,7 @@ export function registerUsers(r: Router) {
   });
 
   r.post('/api/users/:id/unlock', perm('users.managePartial'), async (ctx) => {
+    await guardHidden(ctx, ctx.params.id);
     return tx((db) => updateRow(db, ctx, 'users', ctx.params.id, { failed_logins: 0, locked_until: null }).then(() => ({ ok: true })));
   });
 }
