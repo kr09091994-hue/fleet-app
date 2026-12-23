@@ -174,7 +174,7 @@ export async function syncStatsFeed() {
         if (meters) {
           const miles = Math.round(Number(meters) / M_PER_MI);
           // Samsara is the source of truth for mileage (imported/typed values may be off), so it always wins.
-          const r = await one(`UPDATE equipment SET current_odometer = $2, odometer_updated_at = now() WHERE id = $1 AND current_odometer IS DISTINCT FROM $2 RETURNING id`, [eq.id, miles]);
+          const r = await one(`UPDATE equipment SET current_odometer = $2, odometer_updated_at = now() WHERE id = $1 AND current_odometer IS DISTINCT FROM $2 AND (eld_provider IS NULL OR eld_provider NOT ILIKE 'motive%') RETURNING id`, [eq.id, miles]);
           if (r) { await q(`INSERT INTO odometer_readings (equipment_id, reading, source) VALUES ($1,$2,'samsara')`, [eq.id, miles]); touched.add(eq.id); }
         }
         if (eng?.value) await q(`UPDATE equipment SET current_engine_hours = round($2::numeric / 3600, 1) WHERE id = $1`, [eq.id, eng.value]);
@@ -239,7 +239,30 @@ export async function upsertEvent(e: EventIn, db: Db = pool) {
     const unit = e.equipment_id ? (await one(`SELECT unit_number FROM equipment WHERE id = $1`, [e.equipment_id], db))?.unit_number : null;
     await notifyRoles(['dispatcher', 'manager'], { type: 'alert_high', title: `⚠️ ${e.event_type}${unit ? ' — Unit ' + unit : ''}`, body: e.description ?? undefined, link: `/alerts?id=${row.id}`, dedupeKey: `alert:${row.id}` }, db);
   }
+  if (row) await telegramViolation(row, db).catch((err) => console.error('[telegram] violation', (err as Error).message));
   return row;
+}
+
+// Violations go to the Telegram group right away (Samsara and Motive alike). Only new ones (last 6 hours), so a first import does not flood the chat.
+const TG_VIOLATION = /stop sign|rolling|red light|phone|mobile|seat ?belt|distract|drows|collision|crash|unsafe lane|severe speeding|^hos/i;
+async function telegramViolation(row: any, db: Db) {
+  if (Date.now() - Date.parse(row.occurred_at) > 6 * 3600_000) return;
+  // Engine fault codes stay in the app (they repeat every day while the light is on); violations go to Telegram.
+  if (!(row.category === 'hos' || (row.category === 'safety' && TG_VIOLATION.test(row.event_type || '')))) return;
+  const { broadcast, telegramEnabled } = await import('./telegram.js');
+  if (!telegramEnabled()) return;
+  const x = await one(`SELECT e.unit_number, d.name AS driver FROM samsara_events s LEFT JOIN equipment e ON e.id = s.equipment_id LEFT JOIN drivers d ON d.id = s.driver_id WHERE s.id = $1`, [row.id], db);
+  const esc = (t: any) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const when = new Date(row.occurred_at).toLocaleString('en-US', { timeZone: config.timezone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const src = String(row.samsara_event_id).startsWith('motive:') ? 'Motive' : 'Samsara';
+  const icon = row.category === 'hos' ? '⏱' : '🚨';
+  const text = `${icon} <b>${esc(String(row.event_type).toUpperCase())}</b>${x?.unit_number ? ` — Unit ${esc(x.unit_number)}` : ''}\n`
+    + (x?.driver ? `👤 Driver: ${esc(x.driver)}\n` : '')
+    + `🕒 ${when}\n`
+    + (row.address ? `📍 ${esc(row.address)}\n` : row.lat ? `📍 https://maps.google.com/?q=${row.lat},${row.lng}\n` : '')
+    + (row.description && row.description !== row.event_type ? `ℹ️ ${esc(row.description)}\n` : '')
+    + `📡 ${src} · ${config.appUrl}/alerts?id=${row.id}`;
+  await broadcast(text, db);
 }
 
 async function idsFor(vehicleId?: string, driverId?: string) {
