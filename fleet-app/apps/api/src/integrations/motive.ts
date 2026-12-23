@@ -10,6 +10,7 @@ import { saveState, upsertEvent } from './samsara.js';
 
 export const motiveEnabled = () => !!config.motive.apiKey;
 
+export const motiveGet = (path: string, params: Record<string, string | number> = {}) => mget(path, params);
 async function mget(path: string, params: Record<string, string | number> = {}): Promise<any> {
   const url = new URL(path, config.motive.baseUrl);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
