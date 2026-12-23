@@ -60,7 +60,7 @@ export async function fuelWeek(week: string, opts: { refresh?: boolean } = {}) {
     const gallons = mg ?? (sg && sg >= 1 ? sg : null);
     const miles = u.miles && u.miles > 0 ? u.miles : (f.samsara_miles ?? u.miles ?? null); // odometer gap → Samsara's own miles
     return {
-      equipment_id: u.equipment_id, unit_number: u.unit_number, make: u.make, model: u.model, year: u.year, company: u.company, ownership: u.ownership, status: u.status,
+      equipment_id: u.equipment_id, unit_number: u.unit_number, make: u.make, model: u.model, year: u.year, company: u.company, ownership: u.ownership, unit_category: u.unit_category, status: u.status,
       driver: u.driver, miles, gallons, source: mg != null ? 'manual' : gallons != null ? 'samsara' : null,
       samsara_gallons: sg, manual_gallons: mg, idle_hours: f.idle_hours == null ? null : Number(f.idle_hours),
       // Samsara's gallons and its own miles cover the same window (it lags ~3 days), so MPG uses them together when we can.

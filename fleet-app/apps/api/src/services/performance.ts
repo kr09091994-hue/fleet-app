@@ -32,7 +32,7 @@ export async function weekPerformance(week: string, equipmentId?: string) {
   const unitFilter = equipmentId ? (p.push(equipmentId), `AND e.id = $${p.length}`) : `AND e.type IN ('tractor','straight_truck') AND e.status NOT IN ('sold')`;
   const units = await q(`
     WITH b AS (SELECT ($1::date)::timestamp AT TIME ZONE $2 AS t0, ($1::date + 7)::timestamp AT TIME ZONE $2 AS t1)
-    SELECT e.id, e.unit_number, e.make, e.model, e.year, e.company, e.ownership, e.status, e.type,
+    SELECT e.id, e.unit_number, e.make, e.model, e.year, e.company, e.ownership, e.unit_category, e.status, e.type,
       (SELECT o.reading FROM odometer_readings o WHERE o.equipment_id = e.id AND o.ignored_at IS NULL AND o.recorded_at < b.t0 ORDER BY o.recorded_at DESC LIMIT 1) AS odo_before,
       (SELECT o.recorded_at FROM odometer_readings o WHERE o.equipment_id = e.id AND o.ignored_at IS NULL AND o.recorded_at < b.t0 ORDER BY o.recorded_at DESC LIMIT 1) AS odo_before_at,
       (SELECT min(o.reading) FROM odometer_readings o WHERE o.equipment_id = e.id AND o.ignored_at IS NULL AND o.recorded_at >= b.t0 AND o.recorded_at < b.t1) AS odo_min,
@@ -75,7 +75,7 @@ export async function weekPerformance(week: string, equipmentId?: string) {
     const driver = [...drivers.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || u.check_driver || null;
     const score = safetyScore(points, miles);
     return {
-      equipment_id: u.id, unit_number: u.unit_number, make: u.make, model: u.model, year: u.year, company: u.company, ownership: u.ownership, status: u.status,
+      equipment_id: u.id, unit_number: u.unit_number, make: u.make, model: u.model, year: u.year, company: u.company, ownership: u.ownership, unit_category: u.unit_category, status: u.status,
       driver, other_drivers: [...drivers.keys()].filter((n) => n !== driver),
       miles, partial_from: partialFrom, events: evs.length, high, points: Math.round(points * 10) / 10,
       per_1000: miles && miles > 0 ? Math.round((evs.length / (miles / 1000)) * 10) / 10 : null,
