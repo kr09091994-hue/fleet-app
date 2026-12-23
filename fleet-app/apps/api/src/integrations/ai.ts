@@ -83,3 +83,99 @@ export async function readInvoice(data: Buffer, mime: string): Promise<InvoiceRe
     })),
   };
 }
+
+// ── Work orders: fill a work order from the shop's invoice / repair order, a photo of it, or the mechanic's own notes ──
+export const WO_CATEGORIES = ['engine', 'brakes', 'tires', 'electrical', 'lights', 'suspension', 'steering', 'body', 'cab', 'reefer', 'hvac', 'exhaust', 'transmission', 'pm', 'dot', 'pretrip', 'other'];
+export type WorkOrderRead = {
+  shop_name: string | null; document_number: string | null; date: string | null;
+  unit_number: string | null; vin: string | null; odometer: number | null; engine_hours: number | null;
+  category: string | null; complaint: string | null; work_performed: string | null;
+  parts: { description: string; part_number: string | null; serial_number: string | null; qty: number; unit_price: number | null; amount: number | null; warranty_months: number | null; warranty_miles: number | null; category: string | null }[];
+  labor: { description: string; hours: number | null; rate: number | null; amount: number | null }[];
+  labor_hours: number | null; labor_rate: number | null; labor_total: number | null;
+  parts_total: number | null; tax_total: number | null; fees_total: number | null; discount_total: number | null; grand_total: number | null;
+  warranty: boolean; oil_change: boolean; oil_type: string | null; notes: string | null; unsure: string[];
+};
+
+const WO_PROMPT = (source: 'document' | 'notes') => `You help a trucking company fill in a truck REPAIR WORK ORDER.
+${source === 'document' ? 'Read the attached shop invoice / repair order / receipt carefully (all pages).' : 'Below are the mechanic\'s own notes about the job, in their words (may be short, informal, with typos).'}
+Return ONLY one JSON object, no other text, with these keys:
+{
+ "shop_name": shop that did the work or null,
+ "document_number": invoice / RO / work order number as printed, or null,
+ "date": "YYYY-MM-DD" of the service, or null,
+ "unit_number": our truck/trailer unit number if shown ("Unit 125", "Truck #0027" -> "125", "0027"), else null,
+ "vin": VIN if shown else null,
+ "odometer": miles as a whole number if shown else null,
+ "engine_hours": engine hours as a number if shown else null,
+ "category": the main type of job, one of ${WO_CATEGORIES.map((c) => `"${c}"`).join(', ')} ("pm" = oil change / preventive maintenance service),
+ "complaint": what was wrong or what was asked for, short (one line per item),
+ "work_performed": what was actually done — plain English, one line per job (cause + correction), good enough for the mechanic to sign,
+ "parts": every part / fluid / filter used, one object each: {"description": name in plain words, "part_number": as printed or null, "serial_number": or null,
+   "qty": number (fluids: the quantity in the unit printed, e.g. 11 for 11 gal), "unit_price": price for one in dollars or null, "amount": line total in dollars or null,
+   "warranty_months": number if a warranty is printed for this part else null, "warranty_miles": number or null,
+   "category": one of "oil_change","tire_steer","tire_drive","tire_trailer","tire","tire_repair","battery","alignment","brake_chamber","brakes","air_bag","dpf_clean","aftertreatment","electrical","ac_heat","suspension","engine","transmission","body","shop_supplies","other"},
+ "labor": every labor line: {"description", "hours": number or null, "rate": dollars per hour or null, "amount": dollars or null},
+ "labor_hours": total labor hours (sum) or null, "labor_rate": dollars per hour or null, "labor_total": dollars or null,
+ "parts_total": dollars or null, "tax_total": dollars or null,
+ "fees_total": shop supplies, environmental / disposal, service call, mileage fees in dollars, or null,
+ "discount_total": discounts in dollars (positive number) or null,
+ "grand_total": final amount in dollars or null,
+ "warranty": true if the work is warranty / no charge warranty, else false,
+ "oil_change": true if the engine oil was changed (oil change / PM service), else false,
+ "oil_type": engine oil used, e.g. "Rotella T5 10W-30", or null,
+ "notes": anything else useful (technician, PO #, tire positions, fault codes, recommendations) or null,
+ "unsure": list of field names you could not read clearly
+}
+Numbers must be plain numbers (no $ or commas). If something is not given use null. Never invent prices, part numbers or mileage.`;
+
+export async function readWorkOrder(input: { data: Buffer; mime: string } | { text: string }): Promise<WorkOrderRead> {
+  if (!aiEnabled()) throw Object.assign(new Error('The AI reader is not set up yet. Add the ANTHROPIC_API_KEY variable in Railway.'), { status: 503 });
+  const content: any[] = [];
+  if ('data' in input) {
+    content.push(input.mime === 'application/pdf'
+      ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: input.data.toString('base64') } }
+      : { type: 'image', source: { type: 'base64', media_type: input.mime === 'image/jpg' ? 'image/jpeg' : input.mime, data: input.data.toString('base64') } });
+    content.push({ type: 'text', text: WO_PROMPT('document') });
+  } else {
+    content.push({ type: 'text', text: `${WO_PROMPT('notes')}\n\nMechanic's notes:\n"""\n${input.text.slice(0, 8000)}\n"""` });
+  }
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': KEY(), 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: MODEL(), max_tokens: 4000, messages: [{ role: 'user', content }] }),
+    signal: AbortSignal.timeout(90_000),
+  });
+  const j: any = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(`AI reader error: ${j?.error?.message || r.status}`), { status: 502 });
+  const text: string = (j.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n');
+  const m = text.match(/\{[\s\S]*\}/);
+  if (!m) throw Object.assign(new Error('The AI could not read this.'), { status: 422 });
+  const o = JSON.parse(m[0]);
+  const num = (v: any) => { if (v === null || v === undefined || v === '') return null; const n = Number(String(v).replace(/[$,\s]/g, '')); return Number.isFinite(n) ? n : null; };
+  const int = (v: any) => (num(v) != null ? Math.round(num(v)!) : null);
+  const str = (v: any) => (v === null || v === undefined || String(v).trim() === '' ? null : String(v).trim());
+  const day = (v: any) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+  const labor = (Array.isArray(o.labor) ? o.labor : []).filter((x: any) => x && str(x.description)).slice(0, 30)
+    .map((x: any) => ({ description: str(x.description)!, hours: num(x.hours), rate: num(x.rate), amount: num(x.amount) }));
+  const hoursSum = labor.reduce((s: number, x: any) => s + (x.hours || 0), 0);
+  const laborHours = num(o.labor_hours) ?? (hoursSum > 0 ? hoursSum : null);
+  const laborTotal = num(o.labor_total) ?? (labor.some((x: any) => x.amount != null) ? labor.reduce((s: number, x: any) => s + (x.amount || 0), 0) : null);
+  return {
+    shop_name: str(o.shop_name), document_number: str(o.document_number), date: day(o.date),
+    unit_number: str(o.unit_number), vin: str(o.vin), odometer: int(o.odometer), engine_hours: num(o.engine_hours),
+    category: WO_CATEGORIES.includes(o.category) ? o.category : null, complaint: str(o.complaint), work_performed: str(o.work_performed),
+    parts: (Array.isArray(o.parts) ? o.parts : []).filter((x: any) => x && str(x.description)).slice(0, 60).map((x: any) => {
+      const qty = num(x.qty) && num(x.qty)! > 0 ? num(x.qty)! : 1;
+      const amount = num(x.amount);
+      return { description: str(x.description)!, part_number: str(x.part_number), serial_number: str(x.serial_number), qty,
+        unit_price: num(x.unit_price) ?? (amount != null ? Math.round((amount / qty) * 100) / 100 : null), amount,
+        warranty_months: int(x.warranty_months), warranty_miles: int(x.warranty_miles), category: str(x.category) };
+    }),
+    labor, labor_hours: laborHours,
+    labor_rate: num(o.labor_rate) ?? (laborHours && laborTotal ? Math.round((laborTotal / laborHours) * 100) / 100 : null), labor_total: laborTotal,
+    parts_total: num(o.parts_total), tax_total: num(o.tax_total), fees_total: num(o.fees_total), discount_total: num(o.discount_total), grand_total: num(o.grand_total),
+    warranty: o.warranty === true, oil_change: o.oil_change === true, oil_type: str(o.oil_type), notes: str(o.notes),
+    unsure: Array.isArray(o.unsure) ? o.unsure.map(String) : [],
+  };
+}
