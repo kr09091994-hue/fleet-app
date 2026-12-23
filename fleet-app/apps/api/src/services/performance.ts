@@ -33,11 +33,11 @@ export async function weekPerformance(week: string, equipmentId?: string) {
   const units = await q(`
     WITH b AS (SELECT ($1::date)::timestamp AT TIME ZONE $2 AS t0, ($1::date + 7)::timestamp AT TIME ZONE $2 AS t1)
     SELECT e.id, e.unit_number, e.make, e.model, e.year, e.company, e.ownership, e.status, e.type,
-      (SELECT o.reading FROM odometer_readings o WHERE o.equipment_id = e.id AND o.recorded_at < b.t0 ORDER BY o.recorded_at DESC LIMIT 1) AS odo_before,
-      (SELECT o.recorded_at FROM odometer_readings o WHERE o.equipment_id = e.id AND o.recorded_at < b.t0 ORDER BY o.recorded_at DESC LIMIT 1) AS odo_before_at,
-      (SELECT min(o.reading) FROM odometer_readings o WHERE o.equipment_id = e.id AND o.recorded_at >= b.t0 AND o.recorded_at < b.t1) AS odo_min,
-      (SELECT min(o.recorded_at) FROM odometer_readings o WHERE o.equipment_id = e.id AND o.recorded_at >= b.t0 AND o.recorded_at < b.t1) AS odo_first_at,
-      (SELECT max(o.reading) FROM odometer_readings o WHERE o.equipment_id = e.id AND o.recorded_at >= b.t0 AND o.recorded_at < b.t1) AS odo_max,
+      (SELECT o.reading FROM odometer_readings o WHERE o.equipment_id = e.id AND o.ignored_at IS NULL AND o.recorded_at < b.t0 ORDER BY o.recorded_at DESC LIMIT 1) AS odo_before,
+      (SELECT o.recorded_at FROM odometer_readings o WHERE o.equipment_id = e.id AND o.ignored_at IS NULL AND o.recorded_at < b.t0 ORDER BY o.recorded_at DESC LIMIT 1) AS odo_before_at,
+      (SELECT min(o.reading) FROM odometer_readings o WHERE o.equipment_id = e.id AND o.ignored_at IS NULL AND o.recorded_at >= b.t0 AND o.recorded_at < b.t1) AS odo_min,
+      (SELECT min(o.recorded_at) FROM odometer_readings o WHERE o.equipment_id = e.id AND o.ignored_at IS NULL AND o.recorded_at >= b.t0 AND o.recorded_at < b.t1) AS odo_first_at,
+      (SELECT max(o.reading) FROM odometer_readings o WHERE o.equipment_id = e.id AND o.ignored_at IS NULL AND o.recorded_at >= b.t0 AND o.recorded_at < b.t1) AS odo_max,
       (SELECT d.name FROM check_events c JOIN drivers d ON d.id = c.driver_id WHERE c.equipment_id = e.id AND c.deleted_at IS NULL AND c.occurred_at < b.t1
          AND (c.type = 'out' OR c.occurred_at >= b.t0) ORDER BY c.occurred_at DESC LIMIT 1) AS check_driver
     FROM equipment e, b WHERE e.deleted_at IS NULL ${unitFilter} ORDER BY e.unit_number`, p);

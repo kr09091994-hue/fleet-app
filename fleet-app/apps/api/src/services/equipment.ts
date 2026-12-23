@@ -60,8 +60,16 @@ export async function recordOdometer(db: Db, ctx: C, equipmentId: string, readin
   const flags: string[] = [];
   if (reading === null || reading === undefined) return { flags };
   if (!Number.isInteger(reading) || reading < 0 || reading > 5_000_000) throw badRequest('Odometer reading is not valid.');
-  const eq = await one(`SELECT current_odometer FROM equipment WHERE id = $1 FOR UPDATE`, [equipmentId], db);
+  const eq = await one(`SELECT current_odometer, samsara_vehicle_id FROM equipment WHERE id = $1 FOR UPDATE`, [equipmentId], db);
   const last = eq?.current_odometer as number | null;
+  // A number far from the real mileage (typo / misread invoice) is kept on record but never changes the truck's mileage.
+  // Trucks with Samsara: Samsara is the truth, so anything more than 5,000 mi off is wrong. Others: a jump over 50,000 mi.
+  if (source !== 'samsara' && last != null && (eq?.samsara_vehicle_id ? Math.abs(reading - last) > 5000 : reading - last > 50000)) {
+    await q(`INSERT INTO odometer_readings (equipment_id, reading, source, recorded_by, ignored_at, ignored_reason) VALUES ($1,$2,$3,$4,now(),$5)`,
+      [equipmentId, reading, source, ctx?.user?.id ?? null, `Too far from the truck's mileage (${last.toLocaleString('en-US')} mi) — not used`], db);
+    flags.push('odometer_ignored');
+    return { flags, last, ignored: true };
+  }
   if (last !== null && last !== undefined && reading < last) {
     if (!opts.allowLower) {
       throw badRequest(`Odometer ${reading.toLocaleString()} is lower than the last reading (${last.toLocaleString()}). Please re-check the dash.`, { field: 'odometer', last });
