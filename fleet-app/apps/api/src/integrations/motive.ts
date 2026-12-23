@@ -95,8 +95,9 @@ export async function syncMotiveLocations() {
       const at = loc.located_at || new Date().toISOString();
       // Location: only if Motive's fix is newer than what we have (Samsara trucks keep Samsara GPS unless Motive is fresher).
       if (loc.lat != null && loc.lon != null) {
-        await q(`UPDATE equipment SET last_lat = $2, last_lng = $3, last_location = COALESCE($4, last_location), location_updated_at = $5
-          WHERE id = $1 AND (location_updated_at IS NULL OR location_updated_at < $5)`, [eq.id, Number(loc.lat), Number(loc.lon), loc.description ?? null, at]);
+        await q(`UPDATE equipment SET last_lat = $2, last_lng = $3, last_location = COALESCE($4, last_location), location_updated_at = $5, last_speed_mph = $6
+          WHERE id = $1 AND (location_updated_at IS NULL OR location_updated_at < $5)`, [eq.id, Number(loc.lat), Number(loc.lon), loc.description ?? null, at,
+          loc.speed != null && Number.isFinite(Number(loc.speed)) ? Math.round(Number(loc.speed)) : null]);
       }
       const fuel = loc.fuel_primary_remaining_percentage ?? loc.fuel_remaining_percentage;
       if (fuel != null && eq.motive_main) await q(`UPDATE equipment SET fuel_pct = $2 WHERE id = $1`, [eq.id, Math.round(Number(fuel))]);

@@ -197,8 +197,9 @@ export async function syncStatsFeed() {
         const eq = map.get(String(v.id)); if (!eq) continue;
         const fuel = lastVal(v.fuelPercents), gps = lastVal(v.gps);
         if (fuel?.value !== undefined) await q(`UPDATE equipment SET fuel_pct = $2 WHERE id = $1`, [eq.id, Math.round(fuel.value)]);
-        if (gps) await q(`UPDATE equipment SET last_lat = $2, last_lng = $3, last_location = $4, location_updated_at = $5 WHERE id = $1`,
-          [eq.id, gps.latitude ?? null, gps.longitude ?? null, gps.reverseGeo?.formattedLocation ?? null, gps.time ?? new Date().toISOString()]);
+        if (gps) await q(`UPDATE equipment SET last_lat = $2, last_lng = $3, last_location = $4, location_updated_at = $5, last_speed_mph = $6 WHERE id = $1`,
+          [eq.id, gps.latitude ?? null, gps.longitude ?? null, gps.reverseGeo?.formattedLocation ?? null, gps.time ?? new Date().toISOString(),
+           gps.speedMilesPerHour != null ? Math.round(Number(gps.speedMilesPerHour)) : null]);
         if (s.samsara_import_types.includes('fault')) {
           for (const f of v.faultCodes ?? []) await ingestFaultCodes(eq, f);
         }
@@ -257,14 +258,14 @@ const TG_VIOLATION = /stop sign|rolling|red light|phone|mobile|seat ?belt|distra
 async function telegramViolation(row: any, db: Db) {
   if (Date.now() - Date.parse(row.occurred_at) > 6 * 3600_000) return;
   // Engine fault codes stay in the app (they repeat every day while the light is on); violations go to Telegram.
-  if (!(row.category === 'hos' || (row.category === 'safety' && TG_VIOLATION.test(row.event_type || '')))) return;
+  if (!(row.category === 'hos' || row.category === 'device' || (row.category === 'safety' && TG_VIOLATION.test(row.event_type || '')))) return;
   const { broadcast, telegramEnabled } = await import('./telegram.js');
   if (!telegramEnabled()) return;
   const x = await one(`SELECT e.unit_number, d.name AS driver FROM samsara_events s LEFT JOIN equipment e ON e.id = s.equipment_id LEFT JOIN drivers d ON d.id = s.driver_id WHERE s.id = $1`, [row.id], db);
   const esc = (t: any) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const when = new Date(row.occurred_at).toLocaleString('en-US', { timeZone: config.timezone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const src = String(row.samsara_event_id).startsWith('motive:') ? 'Motive' : 'Samsara';
-  const icon = row.category === 'hos' ? '⏱' : '🚨';
+  const icon = row.category === 'hos' ? '⏱' : row.category === 'device' ? '🔌' : '🚨';
   const text = `${icon} <b>${esc(String(row.event_type).toUpperCase())}</b>${x?.unit_number ? ` — Unit ${esc(x.unit_number)}` : ''}\n`
     + (x?.driver ? `👤 Driver: ${esc(x.driver)}\n` : '')
     + `🕒 ${when}\n`
