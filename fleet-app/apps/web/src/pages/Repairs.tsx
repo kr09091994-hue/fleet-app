@@ -9,6 +9,7 @@ import { Link, navigate, useSearchParam } from '../lib/router';
 import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Segmented, Select, StatusBadge, Table, Textarea, cx, useToast } from '../components/ui';
 import { FileThumbs, History, PhotoGrid, PhotoPicker, SignaturePad, UnitSelect, UserSelect } from '../components/widgets';
 import { uploadFile } from '../lib/upload';
+import { PriceCheckRows, PriceCheckSummary } from '../components/PriceCheck';
 
 const CATEGORIES = ['engine', 'brakes', 'tires', 'electrical', 'lights', 'suspension', 'steering', 'body', 'cab', 'reefer', 'hvac', 'exhaust', 'transmission', 'pm', 'dot', 'pretrip', 'other'];
 
@@ -240,6 +241,8 @@ export function WorkOrderDetail({ id }: { id: string }) {
             <div className="space-y-4 lg:col-span-2">
               <Card title="Work"><p className="whitespace-pre-wrap text-slate-800">{w.description}</p>{w.resolution && <p className="mt-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900"><b>Work performed:</b> {w.resolution}<br /><span className="text-xs">Signed by {w.signed_by_name} · {dateTime(w.signed_at)}</span></p>}</Card>
               {w.defects.length > 0 && <Card title="Defects on this work order" pad={false}><Table rows={w.defects} onRow={(r: any) => navigate(`/defects/${r.id}`)} cols={[{ key: 'description', header: 'Defect', mobile: 'title' }, { key: 'severity', header: 'Severity', render: (r: any) => <StatusBadge value={r.severity} /> }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }]} /></Card>}
+              {editable && <AiFill w={w} costs={costs} canOil={can('pm.inspect')} onApplied={(m) => { reload(); toast(m); }} />}
+              {w.files?.length > 0 && <Card title={`📎 Documents (${w.files.length})`}><FileThumbs files={w.files} /></Card>}
               <Card title="Parts" pad={false}>
                 <Table rows={w.parts} empty="No parts added." cols={[{ key: 'description', header: 'Part', mobile: 'title', render: (r: any) => <div>{r.description}{r.supplier && <div className="text-xs text-slate-500">from {r.supplier}</div>}</div> },
                   { key: 'part_number', header: 'Part #', render: (r: any) => <div>{r.part_number || '—'}{r.serial_number && <div className="font-mono text-xs text-slate-500">SN {r.serial_number}</div>}</div> }, { key: 'qty', header: 'Qty' },
@@ -300,6 +303,169 @@ export function WorkOrderDetail({ id }: { id: string }) {
         </>
       );
     }}</Loadable>
+  );
+}
+
+// ── 🤖 AI auto-fill: upload the shop invoice / repair order (PDF or photo) or write what was done → preview → apply ──
+const d2 = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '' : n.toFixed(2));
+const todayLocal = () => new Date().toLocaleDateString('en-CA');
+function AiFill({ w, costs, canOil, onApplied }: { w: any; costs: boolean; canOil: boolean; onApplied: (msg: string) => void }) {
+  const { data: st } = useApi<any>('/api/work-orders/ai-status');
+  const [mode, setMode] = useState<'file' | 'text'>('file');
+  const [files, setFiles] = useState<any[]>([]);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const [x, setX] = useState<any>(null);
+  const [d, setD] = useState<any>(null);
+  const [fileId, setFileId] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const read = async (body: any) => {
+    setBusy(true); setErr(null); setX(null); setD(null);
+    try {
+      const r = await post(`/api/work-orders/${w.id}/ai-read`, body);
+      const aiText = [r.complaint && `Complaint: ${r.complaint}`, r.work_performed && `Work done: ${r.work_performed}`, r.notes && `Notes: ${r.notes}`].filter(Boolean).join('\n');
+      setX(r);
+      setD({
+        description: aiText && !String(w.description).includes(aiText) ? `${w.description}\n\n${aiText}` : w.description,
+        category: r.category || w.category,
+        odometer: r.odometer != null ? String(r.odometer) : '', engine_hours: r.engine_hours != null ? String(r.engine_hours) : '',
+        labor_hours: r.labor_hours != null ? String(r.labor_hours) : '', labor_rate: d2(r.labor_rate),
+        tax: d2(r.tax_total), fee: d2(r.fees_total), discount: d2(r.discount_total), warranty: !!r.warranty,
+        parts: r.parts.map((p: any) => ({ on: !p.duplicate, duplicate: p.duplicate, description: p.description, part_number: p.part_number || '', serial_number: p.serial_number || '',
+          qty: String(p.qty ?? 1), cost: d2(p.unit_price), warranty_months: p.warranty_months != null ? String(p.warranty_months) : '', warranty_miles: p.warranty_miles != null ? String(p.warranty_miles) : '' })),
+        oil: !!(r.oil_change && r.oil_schedule && canOil), oil_date: r.date && r.date <= todayLocal() ? r.date : todayLocal(),
+      });
+    } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  const lastRead = React.useRef('');
+  useEffect(() => {
+    const last = files[files.length - 1];
+    if (!st?.enabled || !last || last.id === lastRead.current) return;
+    lastRead.current = last.id; setFileId(last.id); read({ file_id: last.id });
+  }, [files, st?.enabled]);
+  if (!st) return null;
+  const setP = (i: number, k: string, v: any) => setD((o: any) => ({ ...o, parts: o.parts.map((p: any, j: number) => (j === i ? { ...p, [k]: v } : p)) }));
+  const chosen = d?.parts.filter((p: any) => p.on && p.description.trim()) ?? [];
+  const partsSum = chosen.reduce((s: number, p: any) => s + (Number(p.qty) || 0) * (Number(p.cost) || 0), 0);
+  const laborSum = (Number(d?.labor_hours) || 0) * (Number(d?.labor_rate) || 0);
+  const total = partsSum + laborSum + (Number(d?.tax) || 0) + (Number(d?.fee) || 0) - (Number(d?.discount) || 0);
+  const diff = x?.grand_total != null ? Math.round((total - x.grand_total) * 100) / 100 : null;
+  const apply = async () => {
+    setSaving(true); setErr(null);
+    try {
+      const num = (v: string) => (v === '' || v == null ? null : Number(String(v).replace(/[,\s]/g, '')));
+      await post(`/api/work-orders/${w.id}/ai-apply`, {
+        file_id: fileId, description: d.description?.trim() || null, category: d.category || null,
+        odometer: num(d.odometer) != null ? Math.round(num(d.odometer)!) : null, engine_hours: num(d.engine_hours), labor_hours: num(d.labor_hours),
+        labor_rate_cents: costs && d.labor_rate !== '' ? toCents(d.labor_rate) : null,
+        tax_cents: costs && d.tax !== '' ? toCents(d.tax) : null, fee_cents: costs && d.fee !== '' ? toCents(d.fee) : null, discount_cents: costs && d.discount !== '' ? toCents(d.discount) : null,
+        warranty: d.warranty,
+        parts: chosen.map((p: any) => ({ description: p.description.trim(), part_number: p.part_number || null, serial_number: p.serial_number || null, supplier: x.shop_name || null,
+          qty: Number(p.qty) > 0 ? Number(p.qty) : 1, unit_cost_cents: toCents(p.cost) || 0,
+          warranty_months: p.warranty_months ? Number(p.warranty_months) : null, warranty_miles: p.warranty_miles ? Number(String(p.warranty_miles).replace(/\D/g, '')) : null })),
+      });
+      let msg = `🤖 Filled in: ${chosen.length} part${chosen.length === 1 ? '' : 's'}${d.labor_hours ? `, ${d.labor_hours} h labor` : ''}`;
+      if (d.oil) {
+        const r = await post<any>(`/api/equipment/${w.equipment_id}/oil-change`, { done_on: d.oil_date, odometer: num(d.odometer) != null ? Math.round(num(d.odometer)!) : null, where: 'shop',
+          location: x.shop_name || null, notes: [`WO #${w.wo_number}`, x.oil_type].filter(Boolean).join(' · ') });
+        msg += ` · 🛢 oil change recorded${r?.telegram ? ' and sent to Telegram' : ''}`;
+      }
+      setX(null); setD(null); setFiles([]); setText(''); setFileId(null); setOpen(false); lastRead.current = '';
+      onApplied(msg);
+    } catch (e) { setErr(e); } finally { setSaving(false); }
+  };
+  return (
+    <Card title={<span>🤖 AI auto-fill</span>} actions={!open && !x ? <Button size="sm" onClick={() => setOpen(true)}>Fill with AI</Button> : <button className="text-sm text-slate-500 hover:text-slate-800" onClick={() => { setOpen(false); setX(null); setD(null); setErr(null); }}>Close</button>}>
+      {!open && !x ? (
+        <p className="text-sm text-slate-600">Upload the shop's <b>invoice / repair order</b> (PDF or photo), or just <b>write what was done</b>. The AI fills in the work done, every part with part # and price, labor, taxes and mileage — you check it before anything is saved.</p>
+      ) : !st.enabled ? (
+        <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">The AI reader is not switched on (the ANTHROPIC_API_KEY variable is missing in Railway). You can still add the parts by hand below.</p>
+      ) : (
+        <div className="space-y-3">
+          {!x && <>
+            <Segmented value={mode} onChange={(v: any) => setMode(v)} options={[{ value: 'file', label: '📄 Upload PDF / photo' }, { value: 'text', label: '📝 Describe the work' }] as any} />
+            {mode === 'file' ? (
+              <div><p className="mb-2 text-sm text-slate-600">The shop's invoice, repair order or receipt. Reading starts as soon as it is uploaded.</p>
+                <PhotoPicker value={files} onChange={setFiles} accept="image/*,application/pdf" label="Upload PDF / photo" capture={false} max={1} /></div>
+            ) : (
+              <div className="space-y-2">
+                <Textarea rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder="e.g. Changed oil 11 gal Rotella T5 10W-30 $28/gal, oil filter LF14000NN $45, fuel filters FS19932 x2 $38 each, greased chassis, 2.5 h labor at $120. Miles 410,200." />
+                <Button loading={busy} disabled={text.trim().length < 5} onClick={() => read({ text })}>🤖 Fill from my notes</Button>
+              </div>
+            )}
+          </>}
+          {busy && <div className="flex items-center gap-2 rounded-lg bg-blue-50 p-3 text-sm font-semibold text-blue-800"><span className="h-4 w-4 animate-spin rounded-full border-2 border-blue-600 border-t-transparent" /> AI is reading… (10–30 seconds)</div>}
+          <ErrorBox error={err} />
+          {x && d && (
+            <div className="space-y-4">
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+                <b>✅ Read{x.shop_name ? `: ${x.shop_name}` : ''}{x.document_number ? ` · #${x.document_number}` : ''}{x.date ? ` · ${date(x.date)}` : ''}{x.grand_total != null && costs ? ` · ${money(Math.round(x.grand_total * 100))}` : ''}</b>
+                <div>Check everything below, change what's wrong, untick lines you don't want, then press <b>Apply to work order</b>. Nothing is saved before that.</div>
+              </div>
+              {x.unit_mismatch && <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-900">⚠️ The document says unit <b>{x.unit_mismatch}</b>, but this work order is for unit <b>{x.this_unit}</b>. Make sure it's the right paper.</div>}
+              {x.unsure?.length > 0 && <div className="rounded-lg bg-amber-50 p-2 text-sm text-amber-900">Not sure about: {x.unsure.join(', ')} — double-check these.</div>}
+              <Field label="Work (what was wrong and what was done)"><Textarea rows={5} value={d.description} onChange={(e) => setD({ ...d, description: e.target.value })} /></Field>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <Field label="Category"><Select value={d.category} onChange={(e) => setD({ ...d, category: e.target.value })}>{CATEGORIES.map((c) => <option key={c} value={c}>{label(c)}</option>)}</Select></Field>
+                <Field label="Odometer"><Input inputMode="numeric" value={d.odometer} onChange={(e) => setD({ ...d, odometer: e.target.value })} placeholder="miles" /></Field>
+                <Field label="Labor hours"><Input inputMode="decimal" value={d.labor_hours} onChange={(e) => setD({ ...d, labor_hours: e.target.value })} /></Field>
+                {costs && <Field label="Rate $/h"><Input inputMode="decimal" value={d.labor_rate} onChange={(e) => setD({ ...d, labor_rate: e.target.value })} /></Field>}
+              </div>
+              <div>
+                <div className="mb-1 flex items-center justify-between"><b className="text-sm text-slate-800">🔩 Parts ({chosen.length} of {d.parts.length} selected)</b>
+                  <button className="text-xs font-semibold text-blue-700" onClick={() => setD({ ...d, parts: [...d.parts, { on: true, description: '', part_number: '', serial_number: '', qty: '1', cost: '', warranty_months: '', warranty_miles: '' }] })}>+ Add a line</button></div>
+                {!d.parts.length && <p className="text-sm text-slate-500">No parts found.</p>}
+                <div className="space-y-2">
+                  {d.parts.map((p: any, i: number) => (
+                    <div key={i} className={cx('rounded-lg border p-2', p.on ? 'border-slate-200 bg-white' : 'border-slate-200 bg-slate-50 opacity-60')}>
+                      <div className="grid grid-cols-[auto_1fr] items-start gap-2 sm:grid-cols-[auto_1fr_120px_70px_100px]">
+                        <input type="checkbox" className="mt-2.5 h-5 w-5 accent-blue-600" checked={p.on} onChange={(e) => setP(i, 'on', e.target.checked)} />
+                        <Input value={p.description} onChange={(e) => setP(i, 'description', e.target.value)} placeholder="Part" />
+                        <Input value={p.part_number} onChange={(e) => setP(i, 'part_number', e.target.value)} placeholder="Part #" className="col-start-2 sm:col-start-auto" />
+                        <Input value={p.qty} inputMode="decimal" onChange={(e) => setP(i, 'qty', e.target.value)} placeholder="Qty" className="col-start-2 sm:col-start-auto" />
+                        {costs ? <Input value={p.cost} inputMode="decimal" onChange={(e) => setP(i, 'cost', e.target.value)} placeholder="$ each" className="col-start-2 sm:col-start-auto" /> : <span />}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 pl-7 text-xs text-slate-500">
+                        {p.duplicate && <Badge tone="yellow">Already on this work order</Badge>}
+                        {p.serial_number && <span>SN {p.serial_number}</span>}
+                        {(p.warranty_months || p.warranty_miles) && <Badge tone="purple">🛡 {[p.warranty_months && `${p.warranty_months} mo`, p.warranty_miles && `${p.warranty_miles} mi`].filter(Boolean).join(' / ')}</Badge>}
+                        {costs && Number(p.qty) > 0 && Number(p.cost) > 0 && <span>= {money(Math.round(Number(p.qty) * Number(p.cost) * 100))}</span>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {costs && <div className="grid grid-cols-3 gap-3">
+                <Field label="Tax $"><Input inputMode="decimal" value={d.tax} onChange={(e) => setD({ ...d, tax: e.target.value })} /></Field>
+                <Field label="Fees $ (shop supplies…)"><Input inputMode="decimal" value={d.fee} onChange={(e) => setD({ ...d, fee: e.target.value })} /></Field>
+                <Field label="Discount $"><Input inputMode="decimal" value={d.discount} onChange={(e) => setD({ ...d, discount: e.target.value })} /></Field>
+              </div>}
+              {costs && <div className={cx('rounded-lg p-3 text-sm', diff != null && Math.abs(diff) > 0.5 ? 'bg-amber-50 text-amber-900' : 'bg-slate-50 text-slate-800')}>
+                Parts {money(Math.round(partsSum * 100))} + labor {money(Math.round(laborSum * 100))}{Number(d.tax) ? ` + tax ${money(toCents(d.tax))}` : ''}{Number(d.fee) ? ` + fees ${money(toCents(d.fee))}` : ''}{Number(d.discount) ? ` − discount ${money(toCents(d.discount))}` : ''} = <b>{money(Math.round(total * 100))}</b>
+                {diff != null && (Math.abs(diff) <= 0.5 ? <span className="ml-2 font-semibold text-emerald-700">✅ matches the shop total</span> : <span className="ml-2 font-semibold">⚠️ shop total is {money(Math.round(x.grand_total * 100))} ({diff > 0 ? '+' : ''}{money(Math.round(diff * 100))}) — check the lines</span>)}
+              </div>}
+              {costs && x.check?.items?.length > 0 && <div className="space-y-2"><b className="text-sm text-slate-800">💲 Price check</b><PriceCheckSummary check={x.check} /><PriceCheckRows check={x.check} /></div>}
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-5 w-5 accent-purple-600" checked={d.warranty} onChange={(e) => setD({ ...d, warranty: e.target.checked })} /> 🛡 This is a warranty repair</label>
+              {x.oil_change && x.oil_schedule && canOil && (
+                <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm">
+                  <label className="flex items-start gap-2"><input type="checkbox" className="mt-0.5 h-5 w-5 accent-blue-600" checked={d.oil} onChange={(e) => setD({ ...d, oil: e.target.checked })} />
+                    <span><b>🛢 Also record the oil change</b> — resets the 25,000-mile countdown and tells the Telegram group.{x.oil_type ? ` Oil: ${x.oil_type}.` : ''}
+                      {x.oil_last?.last_done_odometer ? <span className="text-slate-600"> Last one: {miles(x.oil_last.last_done_odometer)} on {date(x.oil_last.last_done_at)}.</span> : null}</span></label>
+                  {d.oil && <div className="mt-2 grid grid-cols-2 gap-2 pl-7"><Field label="Date"><Input type="date" max={todayLocal()} value={d.oil_date} onChange={(e) => setD({ ...d, oil_date: e.target.value })} /></Field>
+                    <Field label="Mileage" hint={d.odometer ? undefined : 'Type the odometer above'}><Input disabled value={d.odometer ? Number(String(d.odometer).replace(/\D/g, '')).toLocaleString('en-US') : ''} /></Field></div>}
+                </div>
+              )}
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button variant="secondary" onClick={() => { setX(null); setD(null); setFiles([]); setFileId(null); lastRead.current = ''; }}>Start over</Button>
+                <Button variant="success" loading={saving} disabled={d.oil && !d.odometer} onClick={apply}>✅ Apply to work order</Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
   );
 }
 
