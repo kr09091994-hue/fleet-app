@@ -43,10 +43,10 @@ export function registerRecords(r: Router) {
 
   // Dashcam video for a safety event (speeding, harsh brake, rolling stop…). Samsara links expire, so get fresh ones.
   r.get('/api/alerts/:id/video', perm('alerts.view'), async (ctx) => {
-    const ev = await one(`SELECT id, video_url, raw FROM samsara_events WHERE id = $1`, [ctx.params.id]);
+    const ev = await one(`SELECT id, samsara_event_id, video_url, raw FROM samsara_events WHERE id = $1`, [ctx.params.id]);
     if (!ev) throw notFound();
-    let fresh: { forward: string | null; inward: string | null } | null = null;
-    if (samsaraEnabled()) fresh = await freshSafetyVideo(ev.raw).catch(() => null);
+    // Samsara and Motive dashcam clips (both give links that expire, so get fresh ones).
+    const fresh = await (await import('../services/alertsTelegram.js')).eventVideo(ev);
     if (fresh?.forward && fresh.forward !== ev.video_url) await q(`UPDATE samsara_events SET video_url = $2 WHERE id = $1`, [ev.id, fresh.forward]).catch(() => {});
     return { forward: fresh?.forward ?? ev.video_url ?? ev.raw?.downloadForwardVideoUrl ?? null, inward: fresh?.inward ?? ev.raw?.downloadInwardVideoUrl ?? null, fresh: !!fresh };
   });

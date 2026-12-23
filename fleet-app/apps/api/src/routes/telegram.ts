@@ -6,7 +6,7 @@ import { Router, badRequest } from '../lib/http.js';
 import { readStored } from '../lib/storage.js';
 import { config } from '../lib/config.js';
 import crypto from 'node:crypto';
-import { checkPhotosLink, photoSig, botUsername, checkinBotEnabled, checkinBotUsername, broadcast, chatHealth, newLinkCode, probeChats, oilStatus, summaryMessage, telegramEnabled } from '../integrations/telegram.js';
+import { alertsBotEnabled, alertsBotUsername, checkPhotosLink, photoSig, botUsername, checkinBotEnabled, checkinBotUsername, broadcast, chatHealth, newLinkCode, probeChats, oilStatus, summaryMessage, telegramEnabled } from '../integrations/telegram.js';
 
 export function registerTelegram(r: Router) {
   r.get('/api/telegram', perm('settings.manage'), async (ctx) => {
@@ -15,7 +15,8 @@ export function registerTelegram(r: Router) {
     if (ctx.query.probe && telegramEnabled()) await probeChats();
     const chats = (await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_chats ORDER BY linked_at`)).map((c: any) => ({ ...c, health: chatHealth.get(c.chat_id) ?? null }));
     return { enabled: telegramEnabled(), bot: await botUsername(), linkCode: code, chats,
-      checkin: { enabled: checkinBotEnabled(), bot: await checkinBotUsername(), chats: checkinBotEnabled() ? await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_checkin_chats ORDER BY linked_at`) : [] } };
+      checkin: { enabled: checkinBotEnabled(), bot: await checkinBotUsername(), chats: checkinBotEnabled() ? await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_checkin_chats ORDER BY linked_at`) : [] },
+      alerts: { enabled: alertsBotEnabled(), bot: await alertsBotUsername(), chats: alertsBotEnabled() ? await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_alert_chats ORDER BY linked_at`) : [] } };
   });
   r.post('/api/telegram/code', perm('settings.manage'), async () => ({ linkCode: await newLinkCode() }));
   r.post('/api/telegram/test', perm('settings.manage'), async (ctx) => {
@@ -33,7 +34,7 @@ export function registerTelegram(r: Router) {
   });
   r.post('/api/telegram/chats/:id/remove', perm('settings.manage'), async (ctx) => {
     const id = z.string().regex(/^-?\d+$/).parse(ctx.params.id);
-    await q(`UPDATE ${ctx.query.bot === 'checkin' ? 'telegram_checkin_chats' : 'telegram_chats'} SET active = false WHERE chat_id = $1::bigint`, [id]);
+    await q(`UPDATE ${ctx.query.bot === 'checkin' ? 'telegram_checkin_chats' : ctx.query.bot === 'alerts' ? 'telegram_alert_chats' : 'telegram_chats'} SET active = false WHERE chat_id = $1::bigint`, [id]);
     await audit(await import('../lib/db.js').then((m) => m.pool), ctx, 'telegram_chats', null, 'update', { chat_id: id, active: true }, { chat_id: id, active: false });
     return { ok: true };
   });
