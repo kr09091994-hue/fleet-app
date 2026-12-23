@@ -286,6 +286,8 @@ export function registerOperations(r: Router) {
     return q(`${WO_SELECT(costs)} WHERE ${where.join(' AND ')} ORDER BY CASE w.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, w.opened_at DESC LIMIT 500`, p);
   });
 
+  // (before /:id so the router does not read 'ai-status' as an id)
+  r.get('/api/work-orders/ai-status', perm('workorders.edit'), async () => ({ enabled: (await import('../integrations/ai.js')).aiEnabled() }));
   r.get('/api/work-orders/:id', perm('workorders.view'), async (ctx) => {
     const costs = hasPerm(ctx, 'costs.view');
     const wo = await one(`${WO_SELECT(costs)} WHERE w.id = $1`, [ctx.params.id]);
@@ -296,7 +298,8 @@ export function registerOperations(r: Router) {
       wo.invoice_id && costs ? one(`SELECT i.id, i.invoice_number, i.total_cents, i.status, v.name AS vendor_name FROM invoices i JOIN vendors v ON v.id = i.vendor_id WHERE i.id = $1`, [wo.invoice_id]) : null,
     ]);
     const unitWarranties = await partWarranties(wo.equipment_id, wo.id);
-    return { ...wo, parts, defects, invoice, unit_warranties: unitWarranties };
+    const files = await q(`SELECT id, filename, mime_type, uploaded_at FROM files WHERE linked_type = 'work_order' AND linked_id = $1 AND deleted_at IS NULL ORDER BY uploaded_at`, [wo.id]);
+    return { ...wo, parts, defects, invoice, unit_warranties: unitWarranties, files };
   });
 
   r.post('/api/work-orders', perm('workorders.edit'), async (ctx) => {
@@ -356,6 +359,91 @@ export function registerOperations(r: Router) {
   r.get('/api/equipment/:id/part-warranties', perm('workorders.view'), async (ctx) => partWarranties(ctx.params.id, null));
 
   r.delete('/api/work-orders/:id/parts/:partId', perm('workorders.edit'), async (ctx) => tx((db) => removePart(db, ctx, ctx.params.id, ctx.params.partId).then(() => ({ ok: true }))));
+
+  // ── 🤖 AI auto-fill: read the shop invoice / repair order (PDF or photo) or the mechanic's notes, show a preview, then apply ──
+  r.post('/api/work-orders/:id/ai-read', perm('workorders.edit'), async (ctx) => {
+    const { readWorkOrder, aiEnabled } = await import('../integrations/ai.js');
+    if (!aiEnabled()) throw badRequest('The AI reader is not set up yet — add the ANTHROPIC_API_KEY variable in Railway.');
+    const b = z.object({ file_id: z.string().uuid().optional().nullable(), text: z.string().trim().max(8000).optional().nullable() }).parse(ctx.body);
+    const wo = await one(`SELECT w.*, e.unit_number, e.vin AS unit_vin FROM work_orders w JOIN equipment e ON e.id = w.equipment_id WHERE w.id = $1 AND w.deleted_at IS NULL`, [ctx.params.id]);
+    if (!wo) throw notFound();
+    let x;
+    if (b.file_id) {
+      const f = await one(`SELECT * FROM files WHERE id = $1 AND deleted_at IS NULL AND status = 'uploaded'`, [b.file_id]);
+      if (!f) throw badRequest('File not found.');
+      if (!/^(application\/pdf|image\/(jpeg|jpg|png|webp|gif))$/.test(f.mime_type)) throw badRequest('Upload a PDF or a photo (JPG / PNG).');
+      const { readStored } = await import('../lib/storage.js');
+      const data = await readStored(f.storage_key);
+      if (data.length > 30_000_000) throw badRequest('The file is too big for the AI reader (max 30 MB).');
+      if (f.mime_type !== 'application/pdf' && data.length > 5_000_000) throw badRequest('The photo is too big (max 5 MB). Take it again smaller, or upload a PDF.');
+      x = await readWorkOrder({ data, mime: f.mime_type });
+    } else if (b.text && b.text.length >= 5) x = await readWorkOrder({ text: b.text });
+    else throw badRequest('Upload a PDF / photo, or write what was done.');
+    // Is the document about this truck?
+    const norm = (v: string | null) => (v || '').toUpperCase().replace(/^(UNIT|TRUCK|TRAILER|TRACTOR|#|NO\.?)\s*/i, '').replace(/[^A-Z0-9]/g, '').replace(/^0+/, '');
+    const unitMismatch = (x.unit_number && norm(x.unit_number) !== norm(wo.unit_number)) ? x.unit_number
+      : (x.vin && wo.unit_vin && x.vin.replace(/\s/g, '').toUpperCase().slice(-6) !== String(wo.unit_vin).toUpperCase().slice(-6)) ? `VIN …${x.vin.slice(-6)}` : null;
+    // Parts already on this work order (same part # or same name).
+    const existing = await q(`SELECT part_number, description FROM work_order_parts WHERE work_order_id = $1 AND deleted_at IS NULL`, [wo.id]);
+    const key = (v: string | null) => (v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const parts = x.parts.map((p) => ({ ...p, duplicate: existing.some((e: any) => (p.part_number && key(e.part_number) === key(p.part_number)) || key(e.description) === key(p.description)) }));
+    // Price check: every part, labor and fee against the market and what we paid before.
+    const { checkItems } = await import('../services/repairPrices.js');
+    const lines = [
+      ...parts.map((p) => ({ kind: 'part' as const, description: p.description, category: p.category, qty: p.qty, unit_cents: p.unit_price != null ? Math.round(p.unit_price * 100) : null, amount_cents: p.amount != null ? Math.round(p.amount * 100) : null })),
+      ...(x.labor.length ? x.labor.map((l) => ({ kind: 'labor' as const, description: l.description, category: 'labor_shop', qty: l.hours, unit_cents: l.rate != null ? Math.round(l.rate * 100) : null, amount_cents: l.amount != null ? Math.round(l.amount * 100) : null }))
+        : x.labor_hours ? [{ kind: 'labor' as const, description: 'Labor', category: 'labor_shop', qty: x.labor_hours, unit_cents: x.labor_rate != null ? Math.round(x.labor_rate * 100) : null, amount_cents: x.labor_total != null ? Math.round(x.labor_total * 100) : null }] : []),
+    ].filter((l) => l.unit_cents != null || l.amount_cents != null);
+    const check = lines.length ? await checkItems(lines, { service_type: 'shop' }) : null;
+    const oil = x.oil_change ? await one(`SELECT ps.last_done_at, ps.last_done_odometer FROM equipment_pm_status ps JOIN pm_schedules s ON s.id = ps.pm_schedule_id AND s.active AND s.deleted_at IS NULL
+      WHERE ps.equipment_id = $1 AND s.name ILIKE 'oil%' ORDER BY s.notify_telegram DESC LIMIT 1`, [wo.equipment_id]) : null;
+    return { ...x, parts, unit_mismatch: unitMismatch, this_unit: wo.unit_number, check, oil_schedule: !!oil, oil_last: oil };
+  });
+
+  r.post('/api/work-orders/:id/ai-apply', perm('workorders.edit'), async (ctx) => {
+    const b = z.object({
+      file_id: z.string().uuid().optional().nullable(),
+      description: zOptStr, category: z.string().trim().max(40).optional().nullable(),
+      odometer: zOptInt, engine_hours: zOptNum, labor_hours: zOptNum, labor_rate_cents: z.number().int().min(0).optional().nullable(),
+      tax_cents: z.number().int().min(0).optional().nullable(), fee_cents: z.number().int().min(0).optional().nullable(), discount_cents: z.number().int().min(0).optional().nullable(),
+      warranty: z.boolean().optional(),
+      parts: z.array(z.object({ description: z.string().trim().min(1).max(300), part_number: zOptStr, serial_number: zOptStr, supplier: zOptStr,
+        qty: z.number().positive().max(100000).default(1), unit_cost_cents: z.number().int().min(0).default(0), warranty_months: zOptInt, warranty_miles: zOptInt })).max(60).default([]),
+    }).parse(ctx.body);
+    const costs = hasPerm(ctx, 'costs.view');
+    return tx(async (db) => {
+      const wo = await one(`SELECT * FROM work_orders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [ctx.params.id], db);
+      if (!wo) throw notFound();
+      const patch: any = {};
+      if (b.description) patch.description = b.description;
+      if (b.category) patch.category = b.category;
+      if (b.odometer != null) patch.odometer = b.odometer;
+      if (b.engine_hours != null) patch.engine_hours = b.engine_hours;
+      if (b.labor_hours != null) patch.labor_hours = b.labor_hours;
+      if (costs && b.labor_rate_cents != null) patch.labor_rate_cents = b.labor_rate_cents;
+      if (b.warranty) patch.warranty = true;
+      if (Object.keys(patch).length) await updateWorkOrder(db, ctx, wo.id, patch);
+      for (const p of b.parts) await addPart(db, ctx, wo.id, { ...p, unit_cost_cents: costs ? p.unit_cost_cents : 0 });
+      if (costs && (b.tax_cents != null || b.fee_cents != null || b.discount_cents != null)) {
+        const t: any = {};
+        if (b.tax_cents != null) { t.tax_mode = 'amt'; t.tax_value = b.tax_cents / 100; }
+        if (b.fee_cents != null) { t.fee_mode = 'amt'; t.fee_value = b.fee_cents / 100; }
+        if (b.discount_cents != null) { t.discount_mode = 'amt'; t.discount_value = b.discount_cents / 100; }
+        await updateRow(db, ctx, 'work_orders', wo.id, t, { reason: 'Taxes / fees / discounts filled by AI' });
+        await recalcTotals(db, wo.id);
+      }
+      // A real mileage from the shop paper also updates the truck (only if higher than what the app has).
+      if (b.odometer != null) {
+        const cur = await one(`SELECT current_odometer FROM equipment WHERE id = $1`, [wo.equipment_id], db);
+        if (cur?.current_odometer == null || b.odometer > cur.current_odometer) {
+          const { recordOdometer } = await import('../services/equipment.js');
+          await recordOdometer(db, ctx, wo.equipment_id, b.odometer, 'work_order');
+        }
+      }
+      if (b.file_id) await db.query(`UPDATE files SET linked_type = 'work_order', linked_id = $1 WHERE id = $2 AND (linked_id IS NULL OR linked_type = 'work_order')`, [wo.id, b.file_id]);
+      return one(`SELECT * FROM work_orders WHERE id = $1`, [wo.id], db);
+    });
+  });
 
   r.post('/api/work-orders/:id/complete', perm('workorders.edit'), async (ctx) => {
     const b = z.object({ resolution: z.string(), signature_name: z.string(), signature_file_id: z.string().uuid().optional().nullable(), labor_hours: zOptNum, odometer: zOptInt }).parse(ctx.body);
