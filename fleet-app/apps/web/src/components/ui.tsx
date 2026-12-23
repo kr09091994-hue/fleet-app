@@ -56,9 +56,9 @@ export function Stat({ label: l, value, sub, tone = 'default', to, icon, onClick
   const ring = active ? 'ring-2 ring-blue-500 border-blue-500' : tone === 'red' ? 'ring-1 ring-red-200 bg-red-50/40' : '';
   const body = (
     <div className={cx('h-full rounded-xl border border-slate-200 bg-white p-4 text-left shadow-sm transition', (to || onClick) && 'hover:border-blue-300 hover:shadow', ring)}>
-      <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wide text-slate-500"><span>{l}</span><span className="text-slate-400">{icon}</span></div>
-      <div className={cx('mt-1 text-3xl font-bold', t)}>{value}</div>
-      {sub && <div className="mt-0.5 text-xs text-slate-500">{sub}</div>}
+      <div className="flex items-start justify-between gap-2"><span className="text-[15px] font-semibold leading-snug text-slate-800">{l}</span><span className="mt-0.5 shrink-0 text-lg text-slate-400">{icon}</span></div>
+      <div className={cx('mt-1 text-2xl font-bold leading-tight', t)}>{value}</div>
+      {sub && <div className="mt-1 text-sm leading-snug text-slate-600">{sub}</div>}
     </div>
   );
   if (onClick) return <button type="button" onClick={onClick} aria-pressed={!!active} className="block w-full">{body}</button>;
