@@ -156,14 +156,18 @@ export function registerEquipment(r: Router) {
       costs ? q(`SELECT * FROM (
           SELECT 'invoice' AS kind, i.id, i.invoice_number AS ref, i.invoice_date AS day, i.total_cents, i.parts_cents, i.labor_cents, i.tax_cents, i.other_cents, i.status,
                  i.service_type, i.service_location, i.work_description, i.parts_description, i.notes, i.odometer, v.name AS vendor_name,
-                 i.invoice_number, i.invoice_date, i.work_order_id, w.wo_number, u.name AS entered_by
+                 i.invoice_number, i.invoice_date, i.work_order_id, w.wo_number, u.name AS entered_by,
+                 (SELECT json_agg(json_build_object('id', f.id, 'filename', f.filename, 'mime_type', f.mime_type) ORDER BY f.uploaded_at) FROM files f
+                   WHERE f.linked_type = 'invoice' AND f.linked_id = i.id AND f.deleted_at IS NULL AND f.status = 'uploaded') AS files
             FROM invoices i JOIN vendors v ON v.id = i.vendor_id LEFT JOIN work_orders w ON w.id = i.work_order_id LEFT JOIN users u ON u.id = i.created_by
             WHERE i.equipment_id = $1 AND i.deleted_at IS NULL
           UNION ALL
           SELECT 'work_order', w.id, '#' || w.wo_number, COALESCE(w.completed_at, w.opened_at)::date, COALESCE(w.total_cost_cents, 0), NULL, NULL, NULL, NULL, w.status,
                  'in_house', NULL, w.description,
                  (SELECT string_agg(p.qty::numeric(10,0) || '× ' || p.description || COALESCE(' (' || p.part_number || ')', ''), ', ') FROM work_order_parts p WHERE p.work_order_id = w.id AND p.deleted_at IS NULL),
-                 w.resolution, w.odometer, 'In-house shop', NULL, NULL, NULL, w.wo_number, u.name
+                 w.resolution, w.odometer, 'In-house shop', NULL, NULL, NULL, w.wo_number, u.name,
+                 (SELECT json_agg(json_build_object('id', f.id, 'filename', f.filename, 'mime_type', f.mime_type) ORDER BY f.uploaded_at) FROM files f
+                   WHERE f.linked_type = 'work_order' AND f.linked_id = w.id AND f.deleted_at IS NULL AND f.status = 'uploaded')
             FROM work_orders w LEFT JOIN users u ON u.id = w.created_by
             WHERE w.equipment_id = $1 AND w.deleted_at IS NULL AND w.invoice_id IS NULL
               AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.work_order_id = w.id AND i.deleted_at IS NULL)

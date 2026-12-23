@@ -395,7 +395,19 @@ export function registerMaintenance(r: Router) {
     if (ctx.query.from) { p.push(ctx.query.from); where.push(`i.invoice_date >= $${p.length}::date`); }
     if (ctx.query.to) { p.push(ctx.query.to); where.push(`i.invoice_date <= $${p.length}::date`); }
     if (ctx.query.search) { p.push(`%${ctx.query.search}%`); where.push(`(i.invoice_number ILIKE $${p.length} OR v.name ILIKE $${p.length} OR e.unit_number ILIKE $${p.length} OR i.work_description ILIKE $${p.length})`); }
-    return q(`${INV} WHERE ${where.join(' AND ')} ORDER BY i.invoice_date DESC, i.created_at DESC LIMIT 500`, p);
+    // Each row carries its PDF / photos, so the list can show the bill itself as proof.
+    return q(`SELECT x.*, (SELECT json_agg(json_build_object('id', f.id, 'filename', f.filename, 'mime_type', f.mime_type) ORDER BY f.uploaded_at) FROM files f
+        WHERE f.linked_type = 'invoice' AND f.linked_id = x.id AND f.deleted_at IS NULL AND f.status = 'uploaded') AS files
+      FROM (${INV} WHERE ${where.join(' AND ')} ORDER BY i.invoice_date DESC, i.created_at DESC LIMIT 500) x ORDER BY x.invoice_date DESC, x.created_at DESC`, p);
+  });
+
+  // Attach the bill (PDF / photo) to an invoice that was saved without it.
+  r.post('/api/invoices/:id/files', perm('invoices.enter'), async (ctx) => {
+    const b = z.object({ file_ids: z.array(z.string().uuid()).min(1).max(10) }).parse(ctx.body);
+    const inv = await one(`SELECT id FROM invoices WHERE id = $1 AND deleted_at IS NULL`, [ctx.params.id]);
+    if (!inv) throw notFound();
+    const rows = await q(`UPDATE files SET linked_type = 'invoice', linked_id = $1 WHERE id = ANY($2::uuid[]) AND linked_id IS NULL AND status = 'uploaded' RETURNING id`, [inv.id, b.file_ids]);
+    return { attached: rows.length };
   });
 
   r.get('/api/invoices/check-duplicate', perm('invoices.enter'), async (ctx) => {
