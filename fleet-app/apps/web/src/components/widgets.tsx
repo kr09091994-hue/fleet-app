@@ -6,6 +6,27 @@ import { useApi } from '../lib/hooks';
 import { fileUrl, uploadFile } from '../lib/upload';
 import { Button, Card, Empty, Select, Spinner, cx } from './ui';
 
+/** Proof buttons for a bill: one button per uploaded PDF / photo, opens it in a new tab. Shows a warning when nothing is attached. */
+export function ProofButtons({ files, missing = true }: { files?: { id: string; filename: string; mime_type: string }[] | null; missing?: boolean }) {
+  const list = files || [];
+  if (!list.length) return missing ? <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-200" title="No PDF or photo of the bill attached">⚠️ No PDF</span> : null;
+  const open = async (ev: React.MouseEvent, id: string) => {
+    ev.stopPropagation();
+    const w = window.open('', '_blank'); // open now, so the browser does not block the pop-up
+    try { const url = await fileUrl(id); if (w) w.location.href = url; else window.location.href = url; } catch { w?.close(); alert('This file could not be opened.'); }
+  };
+  return (
+    <span className="flex flex-wrap gap-1.5">
+      {list.map((f, i) => {
+        const pdf = f.mime_type === 'application/pdf';
+        return <button key={f.id} type="button" title={f.filename} onClick={(ev) => open(ev, f.id)}
+          className={cx('inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-semibold ring-1 transition', pdf ? 'bg-red-50 text-red-700 ring-red-200 hover:bg-red-100' : 'bg-blue-50 text-blue-700 ring-blue-200 hover:bg-blue-100')}>
+          {pdf ? '📄 PDF' : '🖼 Photo'}{list.length > 1 ? ` ${i + 1}` : ''}</button>;
+      })}
+    </span>
+  );
+}
+
 /** Take/attach photos (phone camera) or PDFs; uploads immediately and returns file ids. */
 export function PhotoPicker({ value, onChange, accept = 'image/*', label: l = 'Add photo', capture = true, max = 8 }: { value: { id: string; preview?: string; filename?: string }[]; onChange: (v: { id: string; preview?: string; filename?: string }[]) => void; accept?: string; label?: string; capture?: boolean; max?: number }) {
   const ref = useRef<HTMLInputElement>(null);
