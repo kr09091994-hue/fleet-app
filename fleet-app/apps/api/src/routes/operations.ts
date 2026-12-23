@@ -70,6 +70,21 @@ async function partWarranties(equipmentId: string, excludeWoId: string | null) {
 
 export function registerOperations(r: Router) {
   // ── Check in / out ──
+  /** Owner-operator: find his truck by number, or add it (ownership = owner-operator) so he can check out / in with it. */
+  r.post('/api/checkin/owner-op-truck', perm('checkin.submit'), async (ctx) => {
+    const b = z.object({ unit_number: z.string().trim().min(1, 'Type your truck number').max(30), plate: zOptStr, plate_state: zOptStr, company: zOptStr, make: zOptStr }).parse(ctx.body);
+    const u = requireUser(ctx);
+    const found = await one(`SELECT id, unit_number, ownership FROM equipment WHERE deleted_at IS NULL AND lower(unit_number) = lower($1)`, [b.unit_number]);
+    if (found) {
+      if (found.ownership !== 'owner_operator') throw badRequest(`Unit ${found.unit_number} is one of our company trucks. If your own truck has the same number, add your company name to it (e.g. "${b.unit_number}-${(b.company || 'OO').slice(0, 6).toUpperCase()}").`);
+      return { id: found.id, unit_number: found.unit_number, existed: true };
+    }
+    const { insertRow } = await import('../lib/crud.js');
+    const row = await tx((db) => insertRow(db, ctx, 'equipment', { unit_number: b.unit_number, type: 'tractor', status: 'active', ownership: 'owner_operator', unit_category: 'owner_operator',
+      plate: b.plate ?? null, plate_state: b.plate_state ?? null, company: b.company ?? null, make: b.make ?? null, notes: `Owner-operator truck — added at check-in/out by ${u.name}` }));
+    return { id: row.id, unit_number: row.unit_number, existed: false };
+  });
+
   r.get('/api/checkin/blockers/:equipmentId', perm('checkin.submit'), async (ctx) => {
     const u = requireUser(ctx);
     const driverId = ctx.query.driver_id || u.driverId;
