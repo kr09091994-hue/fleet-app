@@ -73,9 +73,9 @@ function HeroStat({ emoji, label: l, value, sub, onClick, active, tone = 'defaul
   return (
     <button type="button" onClick={onClick} aria-pressed={!!active}
       className={cx('group relative flex flex-col items-start gap-1 px-4 py-4 text-left transition hover:bg-white/10', active && 'bg-white/15')}>
-      <span className="flex items-center gap-2 text-[15px] font-semibold text-blue-50"><span className="text-xl">{emoji}</span>{l}</span>
+      <span className="flex items-center gap-2 text-[15px] font-semibold text-emerald-50"><span className="text-xl">{emoji}</span>{l}</span>
       <span className={cx('text-3xl font-bold tabular-nums leading-tight', tone === 'red' ? 'text-red-200' : tone === 'yellow' ? 'text-amber-200' : 'text-white')}>{value}</span>
-      {sub && <span className="text-sm leading-snug text-blue-100/90">{sub}</span>}
+      {sub && <span className="text-sm leading-snug text-emerald-100/90">{sub}</span>}
       {active && <span className="absolute inset-x-4 bottom-0 h-1 rounded-t bg-white" />}
     </button>
   );
@@ -208,16 +208,16 @@ function OfficeDashboard() {
         return (
           <div className="space-y-7">
             {fleet.data && (
-              <section className="overflow-hidden rounded-2xl bg-gradient-to-br from-blue-700 via-blue-700 to-indigo-800 text-white shadow-lg">
+              <section className="overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-600 via-emerald-700 to-green-800 text-white shadow-lg">
                 <div className="flex items-center justify-between gap-2 px-4 pt-3">
                   <h2 className="text-lg font-bold">🚛 Fleet at a glance</h2>
-                  <span className="text-sm text-blue-100">Tap a number to see the trucks</span>
+                  <span className="text-sm text-emerald-100">Tap a number to see the trucks</span>
                 </div>
                 <div className="grid grid-cols-2 divide-white/15 sm:grid-cols-3 lg:grid-cols-5 lg:divide-x">
                   <HeroStat emoji="✅" label="Active trucks" value={fleetRows.length} sub={`${n('parked')} parked / home time`} onClick={() => showActive('all')} active={!inactiveOpen && filter === 'all'} />
                   <HeroStat emoji="🛣️" label="On the road" value={n('out')} sub="Checked out to drivers" onClick={() => pick('out')} active={!inactiveOpen && filter === 'out'} />
                   <HeroStat emoji="🅿️" label="In the yard" value={inYard.length} sub={`${ready} ready · ${inYard.length - ready} not ready`} onClick={() => pick('in_yard')} active={!inactiveOpen && filter === 'in_yard'} />
-                  <HeroStat emoji="🔧" label="Shop / OOS" value={<>{c.in_shop}<span className="text-blue-200"> / </span>{c.oos}</>} sub={late ? `${late} late in shop` : 'In shop / out of service'} onClick={() => pick('shop')} active={!inactiveOpen && filter === 'shop'} tone={c.oos ? 'red' : 'default'} />
+                  <HeroStat emoji="🔧" label="Shop / OOS" value={<>{c.in_shop}<span className="text-emerald-200"> / </span>{c.oos}</>} sub={late ? `${late} late in shop` : 'In shop / out of service'} onClick={() => pick('shop')} active={!inactiveOpen && filter === 'shop'} tone={c.oos ? 'red' : 'default'} />
                   <HeroStat emoji="💤" label="Inactive" value={inactive.data?.length ?? '…'} sub={inactive.data?.some((r: any) => r.status === 'sold') ? `${inactive.data.filter((r: any) => r.status === 'sold').length} sold` : 'Not in the fleet list'} onClick={showInactive} active={inactiveOpen} />
                 </div>
               </section>
