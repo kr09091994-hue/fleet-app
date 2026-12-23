@@ -434,3 +434,49 @@ export async function fuelEnergyReport(startYmd: string, endYmd: string, tz: str
   }
   return { rows, errors };
 }
+
+// ── Past mileage: Samsara's last known odometer at the start of every week (Monday 00:00), for every truck in every account ──
+// The app only keeps readings from the day it was connected; this fills the weeks before that, so weekly miles, MPG and cost per mile
+// also work for older weeks. Safe to run again: a reading is only added where the app has none near that time.
+export async function backfillOdometerHistory(weeks = 26) {
+  const tz = config.timezone;
+  const map = new Map<string, { id: string }>(Array.from((await vehicleMap()).entries()).map(([k, v]) => [k, { id: v.id }]));
+  for (const a of await q(`SELECT samsara_vehicle_id, equipment_id FROM samsara_vehicle_aliases`)) map.set(a.samsara_vehicle_id, { id: a.equipment_id });
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: tz });
+  const d0 = new Date(today + 'T12:00:00Z'); d0.setUTCDate(d0.getUTCDate() - ((d0.getUTCDay() + 6) % 7)); // this Monday
+  const times: string[] = [];
+  for (let i = 0; i <= weeks; i++) { const d = new Date(d0); d.setUTCDate(d.getUTCDate() - 7 * i); const ymd = d.toISOString().slice(0, 10); times.push(`${ymd}T00:00:00${tzOffset(ymd, tz)}`); }
+  const points = new Map<string, Map<string, number>>(); // equipment id -> (point time -> miles)
+  const errors: { org: string; error: string }[] = [];
+  for (const org of samsaraOrgs()) {
+    await orgCtx.run(org, async () => {
+      try {
+        for (const time of times) {
+          for await (const v of paged('/fleet/vehicles/stats', { types: 'obdOdometerMeters,gpsOdometerMeters', time })) {
+            const eq = map.get(String(v.id)); if (!eq) continue;
+            const p = v.obdOdometerMeters?.value ? v.obdOdometerMeters : v.gpsOdometerMeters?.value ? v.gpsOdometerMeters : null;
+            if (!p?.time) continue;
+            if (!points.has(eq.id)) points.set(eq.id, new Map());
+            points.get(eq.id)!.set(new Date(p.time).toISOString(), Math.round(Number(p.value) / M_PER_MI));
+          }
+        }
+      } catch (e) { errors.push({ org: org.key, error: (e as Error).message.slice(0, 300) }); }
+    });
+  }
+  let inserted = 0, found = 0; const units = new Set<string>();
+  for (const [eqId, pts] of points) {
+    for (const [time, miles] of [...pts.entries()].sort()) {
+      found++;
+      const r = await one(`INSERT INTO odometer_readings (equipment_id, reading, source, recorded_at)
+        SELECT $1, $2, 'samsara', $3::timestamptz
+        WHERE NOT EXISTS (SELECT 1 FROM odometer_readings o WHERE o.equipment_id = $1 AND o.recorded_at BETWEEN $3::timestamptz - interval '30 minutes' AND $3::timestamptz + interval '30 minutes')
+          AND NOT EXISTS (SELECT 1 FROM odometer_readings o WHERE o.equipment_id = $1 AND o.ignored_at IS NULL AND o.recorded_at > $3::timestamptz AND o.reading < $2 - 50)
+          AND NOT EXISTS (SELECT 1 FROM odometer_readings o WHERE o.equipment_id = $1 AND o.ignored_at IS NULL AND o.recorded_at < $3::timestamptz AND o.reading > $2 + 50)
+        RETURNING id`, [eqId, miles, time]);
+      if (r) { inserted++; units.add(eqId); }
+    }
+  }
+  const summary = { at: new Date().toISOString(), weeks, trucks: points.size, readings_found: found, readings_added: inserted, trucks_updated: units.size, errors };
+  await saveState('history_backfill', errors.length === 0, JSON.stringify(summary), errors.length ? errors.map((e) => `${e.org}: ${e.error}`).join(' | ') : undefined);
+  return summary;
+}
