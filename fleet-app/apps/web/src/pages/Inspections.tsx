@@ -215,7 +215,7 @@ export function YardHistory() {
   const { data, loading, error, reload } = useApi<any[]>(can('yard.view') ? '/api/yard-checks' : null);
   return (
     <>
-      <PageHeader title="Yard checks" actions={can('yard.submit') && <LinkButton to="/yard/new" icon={<LuClipboardCheck />}>Start yard check</LinkButton>} />
+      <PageHeader back="/yard" title="📜 Yard checks" actions={can('yard.submit') && <LinkButton to="/yard/new" icon={<LuClipboardCheck />}>Start yard check</LinkButton>} />
       {can('yard.view') ? (
         <Card pad={false}>
           <Loadable loading={loading} error={error} onRetry={reload}>{() => (
@@ -338,7 +338,7 @@ export function YardDetail({ id }: { id: string }) {
   return (
     <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
       <>
-        <PageHeader back="/yard" title="Yard check" subtitle={`${dateTime(data.submitted_at)} by ${data.performed_by_name}`} />
+        <PageHeader back="/yard/checks" title="Yard check" subtitle={`${dateTime(data.submitted_at)} by ${data.performed_by_name}`} />
         <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Stat label="Present" value={data.summary.present ?? 0} tone="green" /><Stat label="Not found" value={data.summary.missing ?? 0} tone={data.summary.missing ? 'red' : 'green'} />
           <Stat label="Not on list" value={data.summary.unexpected ?? 0} tone={data.summary.unexpected ? 'yellow' : 'default'} /><Stat label="Defects created" value={data.summary.defects ?? 0} />

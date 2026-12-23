@@ -60,6 +60,24 @@ const pathLen = (pts: Pt[]) => pts.slice(1).reduce((s, b, i) => s + Math.hypot(b
 const SNAP = 'yardmap:v1';
 type Ghost = { id: string; unit: string; trailer: boolean; pts: Pt[]; start: number; dur: number };
 
+/** Today's yard check: done or not, with the button to start one and the list of past checks. */
+function YardCheckBar() {
+  const { can } = useAuth();
+  const { data } = useApi<any>(can('yard.submit') || can('yard.view') ? '/api/dashboard' : null, { poll: 120_000 });
+  const c = data?.cards;
+  if (!c || (!can('yard.submit') && !can('yard.view'))) return null;
+  const done = !!c.yard_done_today;
+  return (
+    <div className={cx('mb-4 flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3', done ? 'border-emerald-200 bg-emerald-50' : 'border-amber-300 bg-amber-50')}>
+      <span className="text-2xl">{done ? '✅' : '📋'}</span>
+      <div className="min-w-0 flex-1 text-[15px]"><b>{done ? "Today's yard check is done" : "Today's yard check is not done yet"}</b>
+        <span className="text-slate-600"> · last one {c.last_yard_check ? ago(c.last_yard_check) : 'never'}</span></div>
+      {can('yard.view') && <Link to="/yard/checks" className="text-sm font-semibold text-blue-700 hover:underline">📜 Past yard checks</Link>}
+      {can('yard.submit') && <Link to="/yard/new" className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700">{done ? '➕ New yard check' : '📋 Start yard check'}</Link>}
+    </div>
+  );
+}
+
 export function YardMapPage() {
   const { can } = useAuth();
   const { data, loading, error, reload } = useApi<any>('/api/yard-map', { poll: 20_000 });
@@ -117,8 +135,9 @@ export function YardMapPage() {
 
   return (
     <>
-      <PageHeader title="Yard map" subtitle="Every truck and trailer on its spot. Trucks drive in through ENTER and leave through EXIT when their status changes."
+      <PageHeader title="🅿️ Yard" subtitle="Every truck and trailer on its spot. Trucks drive in through ENTER and leave through EXIT when their status changes."
         actions={<div className="flex gap-2"><Button variant={is3d ? 'primary' : 'secondary'} onClick={toggle3d}>{is3d ? '🗺 2D view' : '🧊 3D view'}</Button><Button variant="secondary" onClick={replay}>▶ Show trucks driving in</Button></div>} />
+      <YardCheckBar />
       <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
           <Card pad={false}>
