@@ -42,8 +42,8 @@ function TrendCharts() {
           {last && <p className="mt-3 text-sm text-slate-600">Last week: <b>{last.gallons != null ? `${last.gallons.toLocaleString('en-US')} gal` : '—'}</b>{last.mpg ? <> · <b>{last.mpg.toFixed(2)}</b> MPG</> : ''}</p>}
         </Card>
         <Card title="🛡️ Safety events per week" actions={<Link to="/performance" className="text-sm font-semibold text-blue-700">Performance →</Link>}>
-          <WeekBars color="#d97706" data={w.map((x) => ({ label: lbl(x), value: x.events, partial: x.partial,
-            tip: <>Week of {shortDay(x.week)}: <b>{x.events}</b> events ({x.high} high) · <b>{Math.round(x.miles).toLocaleString('en-US')}</b> miles · fleet score <b>{x.score}</b></> }))} />
+          <WeekBars color="#d97706" data={w.map((x) => ({ label: lbl(x), value: x.miles > 0 ? x.events : null, partial: x.partial,
+            tip: x.miles > 0 ? <>Week of {shortDay(x.week)}: <b>{x.events}</b> events ({x.high} high) · <b>{Math.round(x.miles).toLocaleString('en-US')}</b> miles · fleet score <b>{x.score}</b></> : <>Week of {shortDay(x.week)}: no Samsara mileage yet for this week</> }))} />
           {last && <p className="mt-3 text-sm text-slate-600">Last week: <b>{last.events}</b> events · fleet score <b>{last.score}</b>/100 · {Math.round(last.miles).toLocaleString('en-US')} miles</p>}
         </Card>
         <Card title={`👤 Driver safety — week of ${shortDay(data.driver_week)}`} actions={<Link to="/performance?view=drivers" className="text-sm font-semibold text-blue-700">All drivers →</Link>}>
