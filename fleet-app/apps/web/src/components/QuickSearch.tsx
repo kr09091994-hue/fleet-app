@@ -52,6 +52,7 @@ function ResultCard({ r, onOpen }: { r: any; onOpen: () => void }) {
           <Row k="Device serial" v={r.eld_serial && <span className="font-mono">{r.eld_serial}</span>} />
           <Row k="PT30 ELD" v={r.pt30_serial && <span className="font-mono">{r.pt30_serial}</span>} />
           <Row k="Samsara gateway" v={r.samsara_gateway_serial && r.samsara_gateway_serial !== r.eld_serial && <span className="font-mono">{r.samsara_gateway_serial}{r.samsara_gateway_model ? ` (${r.samsara_gateway_model})` : ''}</span>} />
+          <Row k="Motive ELD" v={r.motive_eld_serial && r.motive_eld_serial !== r.eld_serial && <span className="font-mono">{r.motive_eld_serial}{r.motive_eld_model ? ` (${r.motive_eld_model})` : ''}</span>} />
           <Row k="PrePass" v={r.prepass_id && <span className="font-mono">{r.prepass_id}</span>} />
         </div>
         <div>
