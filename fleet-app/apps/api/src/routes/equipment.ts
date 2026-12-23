@@ -85,7 +85,7 @@ export function registerEquipment(r: Router) {
     if (status) { p.push(status.split(',')); where.push(`e.status = ANY($${p.length}::text[])`); }
     if (terminal_id) { p.push(terminal_id); where.push(`e.terminal_id = $${p.length}`); }
     if (search) { p.push(`%${search}%`); where.push(`(e.unit_number ILIKE $${p.length} OR e.vin ILIKE $${p.length} OR e.plate ILIKE $${p.length} OR e.make ILIKE $${p.length}
-      OR e.prepass_id ILIKE $${p.length} OR e.eld_serial ILIKE $${p.length} OR e.samsara_gateway_serial ILIKE $${p.length} OR e.company ILIKE $${p.length})`); }
+      OR e.prepass_id ILIKE $${p.length} OR e.eld_serial ILIKE $${p.length} OR e.samsara_gateway_serial ILIKE $${p.length} OR e.motive_eld_serial ILIKE $${p.length} OR e.company ILIKE $${p.length})`); }
     return q(`${EQ_LIST} WHERE ${where.join(' AND ')} ORDER BY e.unit_number`, p);
   });
 
