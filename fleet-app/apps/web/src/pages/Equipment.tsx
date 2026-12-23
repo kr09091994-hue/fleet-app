@@ -248,7 +248,10 @@ export function EquipmentDetail({ id }: { id: string }) {
                   ['Device serial #', e.eld_serial ? <span className="font-mono">{e.eld_serial}</span> : <span className="font-semibold text-red-700">Missing</span>],
                   ['PT30 ELD serial #', e.pt30_serial ? <span className="font-mono">{e.pt30_serial}</span> : '—'],
                   ['Samsara gateway (from Samsara)', e.samsara_gateway_serial ? <span className="font-mono">{e.samsara_gateway_serial}{e.samsara_gateway_model ? ` · ${e.samsara_gateway_model}` : ''}</span> : '—'],
-                  ['Motive', e.motive_vehicle_id ? <Badge tone="green">Linked</Badge> : '—']]} />
+                  ['Motive ELD (from Motive)', e.motive_eld_serial ? <span className="font-mono">{e.motive_eld_serial}{e.motive_eld_model ? ` · ${e.motive_eld_model}` : ''}</span> : '—'],
+                  ['Motive', e.motive_vehicle_id ? <span><Badge tone="green">Linked</Badge><span className="ml-2 text-xs text-slate-500">Vehicle ID {e.motive_vehicle_id}{e.motive_eld_id ? ` · Device ID ${e.motive_eld_id}` : ''}</span></span> : '—']]} />
+                {e.eld_serial && e.motive_eld_serial && /motive/i.test(e.eld_provider || '') && e.eld_serial.toUpperCase() !== e.motive_eld_serial.toUpperCase() && (
+                  <p className="mt-3 rounded-lg bg-amber-50 p-2 text-sm text-amber-800">⚠️ The serial on file ({e.eld_serial}) is different from the ELD Motive reports ({e.motive_eld_serial}). Check which device is in this truck.</p>)}
                 {e.eld_serial && e.samsara_gateway_serial && e.eld_serial.toUpperCase() !== e.samsara_gateway_serial.toUpperCase() && (
                   <p className="mt-3 rounded-lg bg-amber-50 p-2 text-sm text-amber-800">⚠️ The serial on file ({e.eld_serial}) is different from the gateway Samsara reports ({e.samsara_gateway_serial}). Check which device is in this truck.</p>)}
               </Card>
