@@ -207,6 +207,16 @@ export function registerRecords(r: Router) {
     return { results: await runMotiveSync('all') };
   });
 
+  // Read-only look at Motive's own answer for one API path (admin only) — used to check Motive's data formats.
+  r.get('/api/integrations/motive/probe', perm('integrations.manage'), async (ctx) => {
+    const path = String(ctx.query.path || '');
+    if (!/^\/v[0-9]\/[a-z0-9_\/]+$/i.test(path)) throw badRequest('path like /v1/vehicles');
+    const { motiveGet } = await import('../integrations/motive.js');
+    const params: Record<string, string> = {};
+    for (const [k, v] of Object.entries(ctx.query)) if (k !== 'path' && typeof v === 'string') params[k] = v;
+    try { return { ok: true, data: await motiveGet(path, params) }; } catch (e) { return { ok: false, error: (e as Error).message }; }
+  });
+
   // Fill past weeks' mileage from Samsara (runs in the background, result in the sync state as "history_backfill").
   r.post('/api/integrations/samsara/history', perm('integrations.manage'), async (ctx) => {
     if (!samsaraEnabled()) throw badRequest('Add SAMSARA_API_TOKEN to the server environment first.');
