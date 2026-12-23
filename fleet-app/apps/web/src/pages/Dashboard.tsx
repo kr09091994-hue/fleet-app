@@ -11,6 +11,49 @@ import { InactiveTrucks } from '../components/InactiveTrucks';
 import { EquipmentForm } from './Equipment';
 import { ShopList } from './Shop';
 import { Badge, Card, Empty, LinkButton, Loadable, PageHeader, Stat, StatusBadge, Table } from '../components/ui';
+import { DriverScores, WeekBars } from '../components/Charts';
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section>
+      <h2 className="mb-2 text-lg font-semibold text-slate-800">{title}</h2>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">{children}</div>
+    </section>
+  );
+}
+
+const shortDay = (ymd: string) => new Date(ymd + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+/** Fuel, miles, safety per week (last 8 weeks) and driver safety for last week. */
+function TrendCharts() {
+  const { data } = useApi<any>('/api/dashboard/charts');
+  if (!data) return <section><h2 className="mb-2 text-lg font-semibold text-slate-800">📈 Trends — last 8 weeks</h2><div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-400">Loading charts…</div></section>;
+  const w = data.weeks as any[];
+  const lbl = (x: any) => (x.partial ? 'now' : shortDay(x.week));
+  const full = w.filter((x) => !x.partial);
+  const last = full[full.length - 1];
+  const worst = data.drivers.slice(0, 8);
+  return (
+    <section>
+      <h2 className="mb-2 text-lg font-semibold text-slate-800">📈 Trends — last 8 weeks <span className="text-sm font-normal text-slate-500">(Monday – Sunday · the lighter bar is this week so far · tap a bar)</span></h2>
+      <div className="grid gap-3 lg:grid-cols-3">
+        <Card title="⛽ Fuel used (gallons)" actions={<Link to="/fuel" className="text-sm font-semibold text-blue-700">Fuel →</Link>}>
+          <WeekBars color="#2563eb" data={w.map((x) => ({ label: lbl(x), value: x.gallons, partial: x.partial,
+            tip: x.gallons == null ? 'No fuel data for this week' : <>Week of {shortDay(x.week)}: <b>{Math.round(x.gallons).toLocaleString('en-US')} gal</b>{x.mpg ? ` · ${x.mpg.toFixed(2)} MPG` : ''}{x.fuel_cost ? ` · $${x.fuel_cost.toLocaleString('en-US')}` : x.gallons ? ' · enter the diesel price on the Fuel page to see cost' : ''}</> }))} />
+          {last && <p className="mt-3 text-sm text-slate-600">Last week: <b>{last.gallons != null ? `${last.gallons.toLocaleString('en-US')} gal` : '—'}</b>{last.mpg ? <> · <b>{last.mpg.toFixed(2)}</b> MPG</> : ''}</p>}
+        </Card>
+        <Card title="🛡️ Safety events per week" actions={<Link to="/performance" className="text-sm font-semibold text-blue-700">Performance →</Link>}>
+          <WeekBars color="#d97706" data={w.map((x) => ({ label: lbl(x), value: x.events, partial: x.partial,
+            tip: <>Week of {shortDay(x.week)}: <b>{x.events}</b> events ({x.high} high) · <b>{Math.round(x.miles).toLocaleString('en-US')}</b> miles · fleet score <b>{x.score}</b></> }))} />
+          {last && <p className="mt-3 text-sm text-slate-600">Last week: <b>{last.events}</b> events · fleet score <b>{last.score}</b>/100 · {Math.round(last.miles).toLocaleString('en-US')} miles</p>}
+        </Card>
+        <Card title={`👤 Driver safety — week of ${shortDay(data.driver_week)}`} actions={<Link to="/performance?view=drivers" className="text-sm font-semibold text-blue-700">All drivers →</Link>}>
+          <p className="mb-2 text-sm text-slate-600">Lowest scores first (100 = no events). {data.drivers.length} drivers drove 300+ miles.</p>
+          <DriverScores rows={worst} onRow={() => navigate('/performance?view=drivers')} />
+        </Card>
+      </div>
+    </section>
+  );
+}
 
 export function Dashboard() {
   const { isDriverOnly } = useAuth();
@@ -89,23 +132,28 @@ function OfficeDashboard() {
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <Stat label="Units out" value={c.units_out} sub={`${c.active_units} active units${c.out_too_long ? ` · ${c.out_too_long} out too long` : ''}`} {...tile('out', '/board')} icon={<LuTruck />} tone={c.out_too_long ? 'yellow' : 'default'} />
-              <Stat label="In shop / OOS" value={<>{c.in_shop}<span className="text-slate-300"> / </span><span className={c.oos ? 'text-red-600' : ''}>{c.oos}</span></>} sub="In shop / out of service" to="/shop" icon={<LuWrench />} tone={c.oos ? 'red' : 'default'} />
+            <Section title="🔧 Maintenance & repairs">
               {can('pm.view') && <Stat label="PM overdue" value={c.pm_overdue} sub={`${c.pm_due_soon} due soon${c.pm_unknown ? ` · ${c.pm_unknown} need baseline` : ''}`} {...tile('pm_due', '/pm')} icon={<LuClipboardCheck />} tone={c.pm_overdue ? 'red' : c.pm_due_soon ? 'yellow' : 'green'} />}
-              <Stat label="Open defects" value={c.open_defects} sub={`${c.critical_defects} critical`} {...tile('defects', '/defects')} icon={<LuTriangleAlert />} tone={c.critical_defects ? 'red' : c.open_defects ? 'yellow' : 'green'} />
-              {can('alerts.view') && <Stat label="Unreviewed alerts" value={c.unreviewed_alerts} sub={`${c.high_alerts} high severity`} {...tile('alerts', '/alerts')} icon={<LuBell />} tone={c.high_alerts ? 'red' : c.unreviewed_alerts ? 'yellow' : 'green'} />}
               {fleet.data && <Stat label="Oil change due" value={n('oil_due')} sub="Within 3,000 mi or over" onClick={() => pick('oil_due')} active={filter === 'oil_due'} icon={<LuDroplet />} tone={n('oil_due') ? 'yellow' : 'green'} />}
+              <Stat label="Open defects" value={c.open_defects} sub={`${c.critical_defects} critical`} {...tile('defects', '/defects')} icon={<LuTriangleAlert />} tone={c.critical_defects ? 'red' : c.open_defects ? 'yellow' : 'green'} />
+              {can('workorders.view') && <Stat label="Open work orders" value={c.open_work_orders} to="/work-orders" icon={<LuWrench />} />}
+              {fleet.data && <Stat label="Fault codes" value={n('faults')} sub="Units with engine faults (30 days)" onClick={() => pick('faults')} active={filter === 'faults'} icon={<LuCpu />} tone={n('faults') ? 'red' : 'green'} />}
+              <Stat label="In shop / OOS" value={<>{c.in_shop}<span className="text-slate-300"> / </span><span className={c.oos ? 'text-red-600' : ''}>{c.oos}</span></>} sub="In shop / out of service" to="/shop" icon={<LuWrench />} tone={c.oos ? 'red' : 'default'} />
+            </Section>
+            <Section title="🚚 Trucks, trailers & devices">
+              <Stat label="Units out" value={c.units_out} sub={`${c.active_units} active units${c.out_too_long ? ` · ${c.out_too_long} out too long` : ''}`} {...tile('out', '/board')} icon={<LuTruck />} tone={c.out_too_long ? 'yellow' : 'default'} />
               {fleet.data && <Stat label="No ELD device" value={n('no_eld')} sub="Trucks without Samsara or Motive" onClick={() => pick('no_eld')} active={filter === 'no_eld'} icon={<LuCpu />} tone={n('no_eld') ? 'red' : 'green'} />}
+              {prepass.data && <Stat label="PrePass" value={<>{ppUsed}<span className="text-slate-300"> / </span>{ppTotal}</>} sub={`${ppUsed} in use · ${ppTotal - ppUsed} available — tap to see`} onClick={pickPrePass} active={ppOpen} icon={<LuRadioTower />} tone="blue" />}
               {trailers.data && <Stat label="Trailers ready in yard" value={trl.filter(trailerReady).length} sub={`Empty, usable · ${trl.filter((t) => trailerState(t) === 'yard' && t.load_status === 'loaded').length} loaded in yard · ${trl.length} total`} onClick={() => pickTrailer('ready')} active={tFilter === 'ready'} icon={<LuContainer />} tone="green" />}
               {trailers.data && <Stat label="Trailers in use" value={trl.filter((t) => trailerState(t) === 'in_use').length} sub={`Attached to a truck · ${n('bobtail')} trucks out bobtail`} onClick={() => pickTrailer('in_use')} active={tFilter === 'in_use'} icon={<LuContainer />} tone="blue" />}
-              {prepass.data && <Stat label="PrePass" value={<>{ppUsed}<span className="text-slate-300"> / </span>{ppTotal}</>} sub={`${ppUsed} in use · ${ppTotal - ppUsed} available — tap to see`} onClick={pickPrePass} active={ppOpen} icon={<LuRadioTower />} tone="blue" />}
-              {fleet.data && <Stat label="Fault codes" value={n('faults')} sub="Units with engine faults (30 days)" onClick={() => pick('faults')} active={filter === 'faults'} icon={<LuCpu />} tone={n('faults') ? 'red' : 'green'} />}
+            </Section>
+            <Section title="🛡️ Safety & office">
+              {can('alerts.view') && <Stat label="Unreviewed alerts" value={c.unreviewed_alerts} sub={`${c.high_alerts} high severity`} {...tile('alerts', '/alerts')} icon={<LuBell />} tone={c.high_alerts ? 'red' : c.unreviewed_alerts ? 'yellow' : 'green'} />}
               {can('invoices.view') && <Stat label="Invoices to approve" value={c.invoices_to_approve} sub={c.invoices_to_approve_cents !== undefined ? money(c.invoices_to_approve_cents) : undefined} to="/invoices?status=submitted" icon={<LuReceipt />} tone={c.invoices_to_approve ? 'blue' : 'green'} />}
-              {can('workorders.view') && <Stat label="Open work orders" value={c.open_work_orders} to="/work-orders" icon={<LuWrench />} />}
               {can('drivers.view') && <Stat label="Medical cards" value={(c.med_expired ?? 0) + (c.med_expiring ?? 0)} sub={`${c.med_expired ?? 0} expired · ${c.med_expiring ?? 0} expire within 30 days`} to={c.med_expired ? '/medical-cards?show=expired' : '/medical-cards?show=d30'} icon={<LuHeartPulse />} tone={c.med_expired ? 'red' : c.med_expiring ? 'yellow' : 'green'} />}
               {can('documents.view') && <Stat label="Docs expiring (30d)" value={c.docs_expiring} sub={`${c.docs_expired} expired · ${c.driver_docs_expiring} driver CDL/medical`} to="/documents" icon={<LuFileText />} tone={c.docs_expired ? 'red' : c.docs_expiring ? 'yellow' : 'green'} />}
-            </div>
+            </Section>
+            {can('board.view') && <TrendCharts />}
 
             {!!shop.data?.length && (
               <Card title={<span>In the shop now <span className="font-normal text-slate-500">· {shop.data.length}{shop.data.some((v) => v.eta_passed) ? ` · ${shop.data.filter((v) => v.eta_passed).length} late` : ''}</span></span>} pad={false}
