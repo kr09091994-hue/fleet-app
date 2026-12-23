@@ -140,6 +140,7 @@ export function registerEquipment(r: Router) {
     eq.status_change = await one(`SELECT a.changed_at, a.reason, u.name AS changed_by_name, a.before->>'status' AS from_status
       FROM audit_log a LEFT JOIN users u ON u.id = a.changed_by
       WHERE a.table_name = 'equipment' AND a.record_id = $1 AND a.action = 'status_change' ORDER BY a.changed_at DESC LIMIT 1`, [id]);
+    { const { yardCenter, milesFromYard } = await import('../services/yard.js'); const m = milesFromYard(await yardCenter(), eq); eq.miles_from_yard = m; eq.gps_away = !eq.out_at && m != null && m > 3; }
     eq.yard_ready_by_name = eq.yard_ready_by ? (await one(`SELECT name FROM users WHERE id = $1`, [eq.yard_ready_by]))?.name ?? null : null;
     const costs = hasPerm(ctx, 'costs.view');
     const [defects, workOrders, pm, checks, docs, alerts, inspections, invoices, downtime, odometer] = await Promise.all([

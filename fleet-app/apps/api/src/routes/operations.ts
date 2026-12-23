@@ -184,13 +184,15 @@ export function registerOperations(r: Router) {
 
   r.get('/api/board', perm('board.view'), async (ctx) => {
     const s = await getSettings();
-    const rows = await q(`SELECT e.id, e.unit_number, e.type, e.status, e.current_odometer, e.fuel_pct, e.last_location, e.location_updated_at, e.terminal_id,
+    const { yardCenter, boardStatus } = await import('../services/yard.js');
+    const yard = await yardCenter();
+    const rows = await q(`SELECT e.id, e.unit_number, e.type, e.status, e.current_odometer, e.fuel_pct, e.last_location, e.last_lat, e.last_lng, e.location_updated_at, e.terminal_id,
         ot.out_at, d.name AS driver_name, d.phone AS driver_phone, tr.unit_number AS trailer_number,
         EXTRACT(EPOCH FROM (now() - ot.out_at))/3600 AS hours_out,
         (SELECT count(*)::int FROM defects x WHERE x.equipment_id = e.id AND x.status IN ('open','assigned','in_repair') AND x.deleted_at IS NULL) AS open_defects
       FROM equipment e LEFT JOIN open_trips ot ON ot.equipment_id = e.id LEFT JOIN drivers d ON d.id = ot.driver_id LEFT JOIN equipment tr ON tr.id = ot.trailer_id
       WHERE e.deleted_at IS NULL AND e.status NOT IN ('sold','inactive') ORDER BY e.unit_number`);
-    return rows.map((x) => ({ ...x, board_status: x.status === 'oos' ? 'oos' : x.status === 'in_shop' ? 'in_shop' : x.status === 'parked' ? 'parked' : x.out_at ? 'out' : 'in_yard', too_long: x.hours_out > s.out_too_long_hours }));
+    return rows.map((x) => ({ ...x, board_status: boardStatus(x, yard), too_long: x.hours_out > s.out_too_long_hours }));
   });
 
   // ── Defects ──

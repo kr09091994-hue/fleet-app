@@ -274,8 +274,10 @@ export function registerReports(r: Router) {
           WHERE p.equipment_id = e.id AND ps.name ILIKE 'oil%' ORDER BY p.updated_at DESC LIMIT 1) oil ON true
       WHERE e.deleted_at IS NULL AND e.status NOT IN ('sold','inactive') AND e.type NOT IN ('trailer','reefer')
       ORDER BY e.unit_number`);
+    const { yardCenter, boardStatus, milesFromYard } = await import('../services/yard.js');
+    const yard = await yardCenter();
     return rows.map((x: any) => ({ ...x,
-      board_status: x.status === 'oos' ? 'oos' : x.status === 'in_shop' ? 'in_shop' : x.status === 'parked' ? 'parked' : x.out_at ? 'out' : 'in_yard',
+      board_status: boardStatus(x, yard), miles_from_yard: milesFromYard(yard, x),
       too_long: x.out_at ? x.hours_out > s.out_too_long_hours : false }));
   });
 
