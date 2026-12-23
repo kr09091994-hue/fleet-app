@@ -335,7 +335,7 @@ export function Alerts() {
       <Card pad={false}>
         <div className="flex flex-col gap-3 border-b border-slate-100 p-3 lg:flex-row lg:justify-between">
           <Chips value={one ? 'all' : status} onChange={(v) => { if (one) navigate('/alerts'); setStatus(v); }} options={[{ value: 'new', label: 'Needs review' }, { value: 'reviewed,actioned', label: 'Reviewed' }, { value: 'dismissed', label: 'Dismissed' }, { value: 'all', label: 'All' }]} />
-          <Chips value={category} onChange={setCategory} options={[{ value: '', label: 'All types' }, { value: 'safety', label: 'Safety' }, { value: 'fault', label: 'Engine faults' }, { value: 'hos', label: 'HOS' }, { value: 'geofence', label: 'Geofence' }, { value: 'dvir,fuel,device,other', label: 'Other' }]} />
+          <Chips value={category} onChange={setCategory} options={[{ value: '', label: 'All types' }, { value: 'safety', label: 'Safety' }, { value: 'fault', label: 'Engine faults' }, { value: 'hos', label: 'HOS' }, { value: 'geofence', label: 'Geofence' }, { value: 'device', label: '🔌 Device unplugged' }, { value: 'dvir,fuel,other', label: 'Other' }]} />
         </div>
         <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
           <Table rows={data!} onRow={setActive} empty="No alerts here. 👍" rowClass={(r: any) => (r.status === 'new' && r.severity === 'high' ? 'bg-red-50/60' : '')} cols={[
