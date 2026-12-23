@@ -356,7 +356,7 @@ function AlertVideo({ id }: { id: string }) {
   const { data, loading } = useApi<{ forward: string | null; inward: string | null }>(`/api/alerts/${id}/video`);
   const [cam, setCam] = useState<'forward' | 'inward'>('forward');
   if (loading && !data) return <div className="flex aspect-video items-center justify-center rounded-lg bg-slate-900 text-sm text-slate-300">Loading video…</div>;
-  if (!data?.forward && !data?.inward) return <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-500"><LuVideo className="mr-1 inline" /> No video for this event (Samsara only records video for some event types).</p>;
+  if (!data?.forward && !data?.inward) return <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-500"><LuVideo className="mr-1 inline" /> No video for this event (the dashcam only records video for some event types).</p>;
   const src = (cam === 'inward' ? data.inward : data.forward) || data.forward || data.inward!;
   return (
     <div className="space-y-2">

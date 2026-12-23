@@ -399,6 +399,22 @@ function Telegram() {
   if (loading || !data) return <Spinner />;
   return (
     <div className="grid gap-4 lg:grid-cols-2">
+      <Card title="🚨 Samsara / Motive alerts bot" className="lg:col-span-2">
+        {data.alerts?.enabled ? <div className="grid gap-4 text-sm md:grid-cols-2">
+          <div className="space-y-3">
+            <KV items={[['Bot', data.alerts.bot ? <a className="font-semibold text-blue-700" href={`https://t.me/${data.alerts.bot}`} target="_blank" rel="noreferrer">@{data.alerts.bot}</a> : <Badge tone="red">Token not working</Badge>], ['Linked chats', data.alerts.chats.filter((c: any) => c.active).length]]} />
+            <p className="text-slate-600">Driving violations (with the dashcam video), HOS violations and ELD / gateway disconnects from Samsara and Motive. These do not go to the PM service group.</p>
+            <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-slate-700">
+              <b>To link a group:</b> add <b>@{data.alerts.bot || 'the bot'}</b> to the group, then send in the group:
+              <div className="mt-1 font-mono text-lg font-bold text-blue-800">/start {data.linkCode}</div>
+            </div>
+          </div>
+          <Table rows={data.alerts.chats.map((c: any) => ({ ...c, id: c.chat_id }))} empty="No chats linked to this bot yet." cols={[
+            { key: 'name', header: 'Chat', mobile: 'title' }, { key: 'linked_at', header: 'Linked', render: (r: any) => dateTime(r.linked_at) },
+            { key: 'active', header: 'Status', render: (r: any) => r.active ? <Badge tone="green">Active</Badge> : <Badge>Removed</Badge> },
+            { key: 'x', header: '', render: (r: any) => r.active && <Button size="sm" variant="ghost" onClick={async () => { await post(`/api/telegram/chats/${r.chat_id}/remove?bot=alerts`); reload(); }}>Remove</Button> }]} />
+        </div> : <p className="text-sm text-slate-600">Not set up yet. Create a bot with <b>@BotFather</b> (for example "Samsara alert"), then add its token in Railway as <code>TELEGRAM_ALERTS_BOT_TOKEN</code>. Until then violations and disconnects show only in the app (not in the PM service group).</p>}
+      </Card>
       {data.checkin?.enabled && <Card title="📷 Check-in / check-out bot" className="lg:col-span-2">
         <div className="grid gap-4 text-sm md:grid-cols-2">
           <div className="space-y-3">
