@@ -13,7 +13,7 @@ const when = (t: any) => new Date(t).toLocaleString('en-US', { timeZone: config.
 const dur = (ms: number) => { const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.round(m / 1440)} days`; };
 
 async function tg(text: string) {
-  try { const t = await import('../integrations/telegram.js'); if (t.telegramEnabled()) await t.broadcast(text); }
+  try { const t = await import('../integrations/telegram.js'); await t.sendAlert(text); } // alerts group, not the PM service group
   catch (e) { console.error('[device watch] telegram', (e as Error).message); }
 }
 
@@ -96,6 +96,6 @@ export async function runDeviceWatch() {
       + (u.driver ? `👤 Driver: ${esc(u.driver)}\n` : '')
       + (u.last_location ? `📍 ${esc(u.last_location)}\n` : u.last_lat ? `📍 https://maps.google.com/?q=${u.last_lat},${u.last_lng}\n` : '')
       + `⚠️ Check if the device was unplugged.\n`
-      + (u.eventId ? `${config.appUrl}/alerts?id=${u.eventId}` : ''));
+      + (u.eventId ? `${(await import('../integrations/telegram.js')).publicBase()}/alerts?id=${u.eventId}` : ''));
   }
 }
