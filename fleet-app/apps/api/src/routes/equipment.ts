@@ -170,7 +170,7 @@ export function registerEquipment(r: Router) {
         ) x ORDER BY day DESC NULLS LAST`, [id]) : Promise.resolve([]),
       q(`SELECT dp.*, COALESCE(dp.shop_name, v.name) AS where_name, COALESCE(dp.shop_address, v.address) AS where_address, COALESCE(dp.shop_phone, v.phone) AS where_phone
          FROM downtime_periods dp LEFT JOIN vendors v ON v.id = dp.vendor_id WHERE dp.equipment_id = $1 ORDER BY dp.started_at DESC LIMIT 50`, [id]),
-      q(`SELECT reading, source, recorded_at FROM odometer_readings WHERE equipment_id = $1 ORDER BY recorded_at DESC LIMIT 20`, [id]),
+      q(`SELECT reading, source, recorded_at, ignored_at, ignored_reason FROM odometer_readings WHERE equipment_id = $1 ORDER BY recorded_at DESC LIMIT 20`, [id]),
     ]);
     let cost = null;
     if (costs) {
@@ -181,8 +181,8 @@ export function registerEquipment(r: Router) {
                  COALESCE((SELECT sum(total_cents) FROM invoices WHERE equipment_id = $1 AND status <> 'rejected' AND deleted_at IS NULL AND invoice_date >= date_trunc('year', now())),0)
                    + COALESCE((SELECT sum(total_cost_cents) FROM work_orders WHERE equipment_id = $1 AND status = 'completed' AND invoice_id IS NULL AND deleted_at IS NULL AND completed_at >= date_trunc('year', now())),0) AS this_year,
                  COALESCE((SELECT sum(total_cost_cents) FROM work_orders WHERE equipment_id = $1 AND status = 'completed' AND invoice_id IS NULL AND deleted_at IS NULL),0)::bigint AS internal,
-                 (SELECT min(reading) FROM odometer_readings WHERE equipment_id = $1) AS first_odo,
-                 (SELECT max(reading) FROM odometer_readings WHERE equipment_id = $1) AS last_odo)
+                 (SELECT min(reading) FROM odometer_readings WHERE equipment_id = $1 AND ignored_at IS NULL) AS first_odo,
+                 (SELECT max(reading) FROM odometer_readings WHERE equipment_id = $1 AND ignored_at IS NULL) AS last_odo)
         SELECT invoices, internal, pending, this_year::bigint, invoices + internal AS total, last_odo - first_odo AS miles,
                CASE WHEN last_odo - first_odo > 0 THEN round((invoices + internal)::numeric / (last_odo - first_odo), 1) END AS cents_per_mile FROM s`, [id]);
     }

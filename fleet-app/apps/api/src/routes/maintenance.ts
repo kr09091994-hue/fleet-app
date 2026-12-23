@@ -54,7 +54,7 @@ export function registerMaintenance(r: Router) {
   r.get('/api/equipment/:id/odometer-at', perm('pm.view'), async (ctx) => {
     const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).parse(ctx.query.date);
     const tz = (await import('../lib/config.js')).config.timezone;
-    const row = await one(`SELECT reading, source, recorded_at FROM odometer_readings WHERE equipment_id = $1
+    const row = await one(`SELECT reading, source, recorded_at FROM odometer_readings WHERE equipment_id = $1 AND ignored_at IS NULL
         ORDER BY CASE WHEN (recorded_at AT TIME ZONE $3)::date <= $2::date THEN 0 ELSE 1 END,
                  abs(extract(epoch FROM (recorded_at - (($2::date + 1)::timestamp AT TIME ZONE $3)))) LIMIT 1`, [ctx.params.id, day, tz]);
     return row ?? { reading: null };
@@ -76,7 +76,7 @@ export function registerMaintenance(r: Router) {
       if (!ps) throw badRequest('This unit has no oil change schedule.');
       let odo = b.odometer ?? null;
       if (odo === null) {
-        const r0 = await one(`SELECT reading FROM odometer_readings WHERE equipment_id = $1 AND (recorded_at AT TIME ZONE $3)::date <= $2::date ORDER BY recorded_at DESC LIMIT 1`, [ctx.params.id, b.done_on, tz], db);
+        const r0 = await one(`SELECT reading FROM odometer_readings WHERE equipment_id = $1 AND ignored_at IS NULL AND (recorded_at AT TIME ZONE $3)::date <= $2::date ORDER BY recorded_at DESC LIMIT 1`, [ctx.params.id, b.done_on, tz], db);
         odo = r0?.reading ?? null;
       }
       if (odo === null) throw badRequest('Enter the mileage — no mileage reading found for that date.');

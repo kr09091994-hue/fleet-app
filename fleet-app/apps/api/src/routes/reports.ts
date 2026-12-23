@@ -22,7 +22,7 @@ const REPORTS: Record<string, Report> = {
     title: 'Maintenance cost by unit', perm: 'reports.maintenance',
     sql: `WITH inv AS (SELECT equipment_id, sum(total_cents) c, count(*) n FROM invoices WHERE deleted_at IS NULL AND status IN ('approved','paid') AND invoice_date BETWEEN $1 AND $2 GROUP BY 1),
       wo AS (SELECT equipment_id, sum(total_cost_cents) c, count(*) n FROM work_orders WHERE deleted_at IS NULL AND status = 'completed' AND invoice_id IS NULL AND completed_at::date BETWEEN $1 AND $2 GROUP BY 1),
-      mi AS (SELECT equipment_id, max(reading) - min(reading) AS miles FROM odometer_readings WHERE recorded_at::date BETWEEN $1 AND $2 GROUP BY 1)
+      mi AS (SELECT equipment_id, max(reading) - min(reading) AS miles FROM odometer_readings WHERE ignored_at IS NULL AND recorded_at::date BETWEEN $1 AND $2 GROUP BY 1)
       SELECT e.unit_number, e.type, COALESCE(inv.c,0) AS outside_cents, COALESCE(wo.c,0) AS internal_cents, COALESCE(inv.c,0)+COALESCE(wo.c,0) AS total_cents,
         COALESCE(inv.n,0)+COALESCE(wo.n,0) AS repairs, mi.miles,
         CASE WHEN mi.miles > 0 THEN round((COALESCE(inv.c,0)+COALESCE(wo.c,0))::numeric / mi.miles / 100, 3) END AS cost_per_mile
@@ -326,6 +326,36 @@ export function registerReports(r: Router) {
                (regexp_replace(COALESCE(${exactCol}, ''), '[^A-Za-z0-9]', '', 'g') ILIKE $1 || '%') DESC,
                e.status IN ('sold','inactive'), length(e.unit_number), e.unit_number
       LIMIT 12`, [qn, raw]);
+  });
+
+  // ── Dashboard charts: fuel, miles, safety per week (last 8 weeks) and driver safety for last week. Cached 15 min. ──
+  let chartCache: { at: number; data: any } | null = null;
+  r.get('/api/dashboard/charts', perm('board.view'), async () => {
+    if (chartCache && Date.now() - chartCache.at < 15 * 60_000) return chartCache.data;
+    const { addDays, byDriver, mondayOf, weekPerformance } = await import('../services/performance.js');
+    const cur = mondayOf();
+    const weeks = Array.from({ length: 8 }, (_, i) => addDays(cur, -7 * (7 - i)));
+    const fuel = await q(`SELECT week_start::text AS week, sum(COALESCE(manual_gallons, CASE WHEN samsara_gallons >= 1 THEN samsara_gallons END))::float AS gallons,
+        sum(CASE WHEN COALESCE(manual_gallons, CASE WHEN samsara_gallons >= 1 THEN samsara_gallons END) IS NOT NULL THEN samsara_miles END)::float AS fuel_miles
+      FROM fuel_weekly f JOIN equipment e ON e.id = f.equipment_id AND e.deleted_at IS NULL WHERE week_start = ANY($1::date[]) GROUP BY 1`, [weeks]);
+    const fuelBy = new Map(fuel.map((r: any) => [r.week, r]));
+    const prices = await q(`SELECT week_start::text AS week, price::float FROM fuel_prices WHERE week_start = ANY($1::date[])`, [weeks]);
+    const priceBy = new Map(prices.map((r: any) => [r.week, r.price]));
+    const out = [];
+    let lastFull: any = null;
+    for (const w of weeks) {
+      const p = await weekPerformance(w);
+      const f: any = fuelBy.get(w) || {};
+      out.push({ week: w, partial: w === cur, miles: p.totals.miles, events: p.totals.events, high: p.totals.high, score: p.totals.score, trucks_moving: p.totals.trucks_moving,
+        gallons: f.gallons != null ? Math.round(f.gallons) : null, mpg: f.gallons && f.fuel_miles ? Math.round((f.fuel_miles / f.gallons) * 100) / 100 : null,
+        price: priceBy.get(w) ?? null, fuel_cost: f.gallons && priceBy.get(w) ? Math.round(f.gallons * (priceBy.get(w) as number)) : null });
+      if (w === addDays(cur, -7)) lastFull = p;
+    }
+    const drivers = lastFull ? byDriver(lastFull.units).filter((d: any) => d.miles >= 300)
+      .map((d: any) => ({ driver: d.driver, units: d.units, miles: d.miles, events: d.events, score: d.score, grade: d.grade })) : [];
+    const data = { weeks: out, driver_week: addDays(cur, -7), drivers: drivers.sort((a: any, b: any) => a.score - b.score || b.events - a.events) };
+    chartCache = { at: Date.now(), data };
+    return data;
   });
 
   r.get('/api/dashboard', async (ctx) => {
