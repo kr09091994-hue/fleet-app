@@ -18,9 +18,16 @@ export function registerTelegram(r: Router) {
       checkin: { enabled: checkinBotEnabled(), bot: await checkinBotUsername(), chats: checkinBotEnabled() ? await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_checkin_chats ORDER BY linked_at`) : [] } };
   });
   r.post('/api/telegram/code', perm('settings.manage'), async () => ({ linkCode: await newLinkCode() }));
-  r.post('/api/telegram/test', perm('settings.manage'), async () => {
+  r.post('/api/telegram/test', perm('settings.manage'), async (ctx) => {
     if (!telegramEnabled()) throw badRequest('Add TELEGRAM_BOT_TOKEN in Railway first.');
-    const sent = await broadcast(summaryMessage(await oilStatus()));
+    // ?rules=1: start with the oil change rule (used to announce it to the group).
+    const rows = await oilStatus();
+    const miles = rows.find((r: any) => r.interval_miles)?.interval_miles ?? 25000;
+    const rules = ctx.query.rules
+      ? `🛢 <b>Oil change rule (updated)</b>\nEvery truck: oil change every <b>${Number(miles).toLocaleString('en-US')} miles</b>.\n`
+        + `This bot reminds the group:\n🟢 at 3,000 mi left\n🟡 at 2,000 mi left\n🟠 at 1,000 mi left\n🔴 then every day until the oil change is recorded in the app.\n\n`
+      : '';
+    const sent = await broadcast(rules + summaryMessage(rows));
     if (!sent) throw badRequest('No linked chats yet. In Telegram, send your bot: /start ' + ((await one(`SELECT value FROM settings WHERE key = 'telegram_link_code'`))?.value ?? 'CODE'));
     return { sent };
   });
