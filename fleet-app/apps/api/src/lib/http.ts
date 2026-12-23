@@ -10,7 +10,7 @@ export const forbidden = (m = 'You do not have permission to do this.') => new H
 export const notFound = (m = 'Not found') => new HttpError(404, m);
 export const conflict = (m: string, d?: unknown) => new HttpError(409, m, d);
 
-export type SessionUser = { id: string; name: string; email: string | null; phone: string | null; roles: string[]; driverId: string | null; sessionId: string };
+export type SessionUser = { id: string; name: string; email: string | null; phone: string | null; roles: string[]; driverId: string | null; sessionId: string; perms?: Set<string> };
 
 export type Ctx = {
   req: http.IncomingMessage;

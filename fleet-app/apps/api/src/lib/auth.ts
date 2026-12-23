@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { one, q } from './db.js';
 import { config } from './config.js';
 import { Ctx, HttpError, forbidden, setCookie } from './http.js';
-import { can, Permission } from './permissions.js';
+import { can, effectivePermissions, Permission } from './permissions.js';
 
 const scrypt = promisify(crypto.scrypt) as (pw: string, salt: Buffer, len: number) => Promise<Buffer>;
 export const SESSION_COOKIE = 'fleet_session';
@@ -67,6 +67,7 @@ export async function loadSessionUser(ctx: Ctx) {
     `SELECT s.id AS session_id, u.id, u.name, u.email, u.phone,
             COALESCE((SELECT array_agg(role) FROM user_roles r WHERE r.user_id = u.id), '{}') AS roles,
             (SELECT d.id FROM drivers d WHERE d.user_id = u.id AND d.deleted_at IS NULL LIMIT 1) AS driver_id,
+            (SELECT json_object_agg(p.section, p.level) FROM user_permissions p WHERE p.user_id = u.id) AS access,
             s.last_seen_at
        FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
@@ -77,7 +78,7 @@ export async function loadSessionUser(ctx: Ctx) {
   if (Date.now() - new Date(row.last_seen_at).getTime() > 5 * 60_000) {
     q(`UPDATE sessions SET last_seen_at = now() WHERE id = $1`, [row.session_id]).catch(() => {});
   }
-  return { id: row.id, name: row.name, email: row.email, phone: row.phone, roles: row.roles, driverId: row.driver_id, sessionId: row.session_id };
+  return { id: row.id, name: row.name, email: row.email, phone: row.phone, roles: row.roles, driverId: row.driver_id, sessionId: row.session_id, perms: effectivePermissions(row.roles, row.access) };
 }
 
 /** Throws 423 if locked; records failures; resets on success. */
@@ -105,14 +106,17 @@ export function requireUser(ctx: Ctx) {
   return ctx.user;
 }
 
+/** Role permissions with the person's own section settings applied. */
+const allowed = (u: { roles: string[]; perms?: Set<string> }, p: Permission) => (u.perms ? u.perms.has(p) : can(u.roles, p));
+
 export const perm = (p: Permission) => (ctx: Ctx) => {
   const u = requireUser(ctx);
-  if (!can(u.roles, p)) throw forbidden();
+  if (!allowed(u, p)) throw forbidden();
 };
 
 export const anyPerm = (...ps: Permission[]) => (ctx: Ctx) => {
   const u = requireUser(ctx);
-  if (!ps.some((p) => can(u.roles, p))) throw forbidden();
+  if (!ps.some((p) => allowed(u, p))) throw forbidden();
 };
 
-export const hasPerm = (ctx: Ctx, p: Permission) => !!ctx.user && can(ctx.user.roles, p);
+export const hasPerm = (ctx: Ctx, p: Permission) => !!ctx.user && allowed(ctx.user, p);
