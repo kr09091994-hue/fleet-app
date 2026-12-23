@@ -70,7 +70,7 @@ const TONES: Record<string, string> = {
   green: 'bg-emerald-100 text-emerald-800 ring-emerald-200', yellow: 'bg-amber-100 text-amber-900 ring-amber-200', red: 'bg-red-100 text-red-800 ring-red-200',
   blue: 'bg-blue-100 text-blue-800 ring-blue-200', gray: 'bg-slate-100 text-slate-700 ring-slate-200', purple: 'bg-violet-100 text-violet-800 ring-violet-200', orange: 'bg-orange-100 text-orange-800 ring-orange-200',
 };
-const STATUS_TONE: Record<string, string> = {
+const STATUS_TONE: Record<string, string> = { on_road: 'orange',
   active: 'green', in_shop: 'yellow', oos: 'red', parked: 'purple', inactive: 'gray', sold: 'gray', terminated: 'gray',
   open: 'red', assigned: 'orange', in_repair: 'yellow', repaired: 'blue', closed: 'green', no_repair_needed: 'gray',
   in_progress: 'yellow', waiting_parts: 'purple', completed: 'green', cancelled: 'gray',

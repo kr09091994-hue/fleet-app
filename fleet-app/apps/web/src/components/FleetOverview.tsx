@@ -11,11 +11,12 @@ export const noEld = (r: any) => !['trailer', 'reefer'].includes(r.type)
   && (!r.eld_provider || /^(none|other)$/i.test(r.eld_provider))
   && !r.in_samsara && !r.samsara_vehicle_id && !r.motive_vehicle_id && !r.pt30_serial;
 
-export type FleetFilter = 'all' | 'no_eld' | 'cat_company' | 'cat_investor' | 'out' | 'bobtail' | 'in_yard' | 'yard_ready' | 'yard_not_ready' | 'parked' | 'shop' | 'too_long' | 'oil_due' | 'pm_due' | 'defects' | 'faults' | 'alerts' | 'no_samsara';
+export type FleetFilter = 'all' | 'no_eld' | 'cat_company' | 'cat_investor' | 'out' | 'on_road' | 'bobtail' | 'in_yard' | 'yard_ready' | 'yard_not_ready' | 'parked' | 'shop' | 'too_long' | 'oil_due' | 'pm_due' | 'defects' | 'faults' | 'alerts' | 'no_samsara';
 
 export const FLEET_FILTERS: { value: FleetFilter; label: string; test: (r: any) => boolean }[] = [
   { value: 'all', label: 'All units', test: () => true },
-  { value: 'out', label: 'Out', test: (r) => r.board_status === 'out' },
+  { value: 'out', label: 'Out', test: (r) => r.board_status === 'out' || r.board_status === 'on_road' },
+  { value: 'on_road', label: '🛣 On the road, not checked out', test: (r) => r.board_status === 'on_road' },
   { value: 'bobtail', label: 'Out bobtail', test: (r) => r.board_status === 'out' && !r.trailer_number },
   { value: 'in_yard', label: 'In yard', test: (r) => r.board_status === 'in_yard' },
   { value: 'yard_ready', label: 'Ready to use', test: (r) => r.board_status === 'in_yard' && r.yard_ready === true },
@@ -34,7 +35,7 @@ export const FLEET_FILTERS: { value: FleetFilter; label: string; test: (r: any) 
   { value: 'cat_investor', label: 'Investor units', test: (r) => r.unit_category === 'investor' },
 ];
 
-const STATUS_TEXT: Record<string, string> = { out: 'Out', in_yard: 'In yard', parked: 'Parked / home time', in_shop: 'In shop', oos: 'Out of service' };
+const STATUS_TEXT: Record<string, string> = { out: 'Out', on_road: 'On the road', in_yard: 'In yard', parked: 'Parked / home time', in_shop: 'In shop', oos: 'Out of service' };
 const OIL_RANK: Record<string, number> = { overdue: 0, due_soon: 1, ok: 2, unknown: 3 };
 
 type SortKey = 'unit_number' | 'board_status' | 'driver_name' | 'location_updated_at' | 'current_odometer' | 'oil_miles_left' | 'open_defects' | 'open_faults' | 'last_check_at';
@@ -98,6 +99,7 @@ export function FleetOverview({ rows, filter, onFilter, onChanged }: { rows: any
           { key: 'board_status', header: <H k="board_status">Status</H>, render: (r: any) => (
             <div><StatusBadge value={r.board_status} text={STATUS_TEXT[r.board_status]} />
               {r.out_at && <div className={cx('mt-0.5 text-xs', r.too_long ? 'font-semibold text-amber-700' : 'text-slate-500')}>{duration(r.hours_out)}</div>}
+              {r.board_status === 'on_road' && <div className="mt-0.5 max-w-[180px] text-xs font-semibold text-amber-700">⚠️ Not checked out · GPS {Math.round(r.miles_from_yard)} mi from yard</div>}
               {r.board_status === 'in_yard' && (r.yard_ready === true ? <div className="mt-0.5 text-xs font-semibold text-emerald-700">✅ Ready to use</div>
                 : r.yard_ready === false ? <div className="mt-0.5 max-w-[180px] text-xs font-semibold text-amber-700" title={r.yard_note || ''}>⚠️ Not ready{r.yard_note ? `: ${r.yard_note}` : ''}</div>
                 : <div className="mt-0.5 text-xs text-slate-400">Ready? not set</div>)}</div>) },
