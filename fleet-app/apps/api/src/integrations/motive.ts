@@ -68,6 +68,11 @@ export async function syncMotiveVehicles() {
         await q(`UPDATE equipment SET motive_vehicle_id = NULL WHERE motive_vehicle_id = $1 AND id <> $2`, [String(v.id), ex.id]);
         await q(`UPDATE equipment SET motive_vehicle_id = $2, vin = COALESCE(vin, $3), make = COALESCE(make, $4), model = COALESCE(model, $5), year = COALESCE(year, $6),
           plate = COALESCE(plate, $7), updated_at = now() WHERE id = $1`, [ex.id, String(v.id), vin, v.make ?? null, v.model ?? null, v.year ? Number(v.year) || null : null, v.license_plate_number ?? null]);
+        // The Motive ELD (vehicle gateway) on this truck: serial, model and Motive's device id.
+        const eld = v.eld_device;
+        await q(`UPDATE equipment SET motive_eld_serial = $2, motive_eld_model = $3, motive_eld_id = $4,
+            eld_serial = CASE WHEN (eld_serial IS NULL OR eld_serial = '') AND eld_provider ILIKE 'motive%' THEN $2 ELSE eld_serial END WHERE id = $1`,
+          [ex.id, eld?.identifier ? String(eld.identifier).toUpperCase() : null, eld?.model ?? null, eld?.id != null ? String(eld.id) : null]);
       } else if (addNew && num) {
         const clash = await one(`SELECT id FROM equipment WHERE lower(unit_number) = lower($1) AND deleted_at IS NULL`, [num]);
         await q(`INSERT INTO equipment (unit_number, type, vin, make, model, year, plate, motive_vehicle_id, notes) VALUES ($1,'tractor',$2,$3,$4,$5,$6,$7,'Imported from Motive')`,
