@@ -202,7 +202,6 @@ function OfficeDashboard() {
         if (fleet.data && n('faults')) todo.push({ emoji: '⚙️', tone: 'red', onClick: () => pick('faults'), text: <><b>{n('faults')} truck{n('faults') === 1 ? '' : 's'} with engine fault codes</b> · last 30 days</> });
         if (can('alerts.view') && c.high_alerts) todo.push({ emoji: '🔔', tone: 'red', to: '/alerts', text: <><b>{c.high_alerts} high-severity alert{c.high_alerts === 1 ? '' : 's'}</b> not reviewed</> });
         if (late) todo.push({ emoji: '⏰', tone: 'yellow', to: '/shop', text: <><b>{late} truck{late === 1 ? '' : 's'} late in the shop</b> · past the promised date</> });
-        if (c.out_too_long) todo.push({ emoji: '🕒', tone: 'yellow', ...tile('too_long', '/board'), text: <><b>{c.out_too_long} unit{c.out_too_long === 1 ? '' : 's'} out too long</b></> });
         if (can('drivers.view') && c.med_expired) todo.push({ emoji: '🩺', tone: 'red', to: '/medical-cards?show=expired', text: <><b>{c.med_expired} medical card{c.med_expired === 1 ? '' : 's'} expired</b></> });
         if (can('documents.view') && c.docs_expired) todo.push({ emoji: '📄', tone: 'red', to: '/documents', text: <><b>{c.docs_expired} document{c.docs_expired === 1 ? '' : 's'} expired</b></> });
         if (can('invoices.view') && c.invoices_to_approve) todo.push({ emoji: '🧾', tone: 'blue', to: '/invoices?status=submitted', text: <><b>{c.invoices_to_approve} invoice{c.invoices_to_approve === 1 ? '' : 's'} to approve</b>{c.invoices_to_approve_cents !== undefined ? ` · ${money(c.invoices_to_approve_cents)}` : ''}</> });
@@ -216,7 +215,7 @@ function OfficeDashboard() {
                 </div>
                 <div className="grid grid-cols-2 divide-white/15 sm:grid-cols-3 lg:grid-cols-5 lg:divide-x">
                   <HeroStat emoji="✅" label="Active trucks" value={fleetRows.length} sub={`${n('parked')} parked / home time`} onClick={() => showActive('all')} active={!inactiveOpen && filter === 'all'} />
-                  <HeroStat emoji="🛣️" label="On the road" value={n('out')} sub={`${n('bobtail')} bobtail${c.out_too_long ? ` · ${c.out_too_long} too long` : ''}`} onClick={() => pick('out')} active={!inactiveOpen && filter === 'out'} />
+                  <HeroStat emoji="🛣️" label="On the road" value={n('out')} sub="Checked out to drivers" onClick={() => pick('out')} active={!inactiveOpen && filter === 'out'} />
                   <HeroStat emoji="🅿️" label="In the yard" value={inYard.length} sub={`${ready} ready · ${inYard.length - ready} not ready`} onClick={() => pick('in_yard')} active={!inactiveOpen && filter === 'in_yard'} />
                   <HeroStat emoji="🔧" label="Shop / OOS" value={<>{c.in_shop}<span className="text-blue-200"> / </span>{c.oos}</>} sub={late ? `${late} late in shop` : 'In shop / out of service'} onClick={() => pick('shop')} active={!inactiveOpen && filter === 'shop'} tone={c.oos ? 'red' : 'default'} />
                   <HeroStat emoji="💤" label="Inactive" value={inactive.data?.length ?? '…'} sub={inactive.data?.some((r: any) => r.status === 'sold') ? `${inactive.data.filter((r: any) => r.status === 'sold').length} sold` : 'Not in the fleet list'} onClick={showInactive} active={inactiveOpen} />
