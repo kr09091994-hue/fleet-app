@@ -207,6 +207,15 @@ export function registerRecords(r: Router) {
     return { results: await runMotiveSync('all') };
   });
 
+  // Fill past weeks' mileage from Samsara (runs in the background, result in the sync state as "history_backfill").
+  r.post('/api/integrations/samsara/history', perm('integrations.manage'), async (ctx) => {
+    if (!samsaraEnabled()) throw badRequest('Add SAMSARA_API_TOKEN to the server environment first.');
+    const weeks = Math.min(52, Math.max(1, Number(ctx.query.weeks) || 26));
+    const { backfillOdometerHistory } = await import('../integrations/samsara.js');
+    backfillOdometerHistory(weeks).catch((e) => console.error('[samsara] history backfill', e));
+    return { started: true, weeks };
+  });
+
   r.post('/api/integrations/samsara/sync', perm('integrations.manage'), async () => {
     if (!samsaraEnabled()) throw badRequest('Add SAMSARA_API_TOKEN to the server environment first.');
     return runFullSync('all');
