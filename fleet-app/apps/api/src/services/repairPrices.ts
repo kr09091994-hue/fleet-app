@@ -176,8 +176,9 @@ export async function saveItems(db: Db, invoiceId: string, items: Item[], servic
     const kind = ['part', 'labor', 'fee', 'other'].includes(it.kind || '') ? it.kind! : 'part';
     const category = it.category && CAT_LABEL[it.category] ? it.category : categorize(it.description, kind, serviceType);
     const qty = Number(it.qty) > 0 ? Number(it.qty) : 1;
-    const unit = it.unit_cents != null && it.unit_cents > 0 ? Math.round(it.unit_cents) : null;
-    const amount = it.amount_cents != null && it.amount_cents > 0 ? Math.round(it.amount_cents) : unit != null ? Math.round(unit * qty) : 0;
+    // Discounts / core credits are kept as minus lines.
+    const unit = it.unit_cents != null && it.unit_cents !== 0 ? Math.round(it.unit_cents) : null;
+    const amount = it.amount_cents != null && it.amount_cents !== 0 ? Math.round(it.amount_cents) : unit != null ? Math.round(unit * qty) : 0;
     await db.query(`INSERT INTO invoice_items (invoice_id, category, kind, description, qty, unit_cents, amount_cents) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
       [invoiceId, category, kind, it.description.trim().slice(0, 300), qty, unit, amount]);
   }
