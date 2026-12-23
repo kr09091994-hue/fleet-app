@@ -4,7 +4,8 @@ import { hasPerm, hashSecret, perm, anyPerm, tempPassword, validatePassword, val
 import { insertRow, updateRow, zOptStr } from '../lib/crud.js';
 import { one, q, tx } from '../lib/db.js';
 import { Router, badRequest, forbidden } from '../lib/http.js';
-import { ROLES } from '../lib/permissions.js';
+import { FULL_ACCESS_ROLES, ROLES, SECTIONS, roleLevel } from '../lib/permissions.js';
+import { isController } from '../lib/controller.js';
 import { normPhone } from './auth.js';
 import { createInvite } from '../services/invites.js';
 
@@ -27,18 +28,6 @@ const PUBLIC = `u.id, u.name, u.email, u.phone, u.status, u.last_login_at, u.loc
   (u.password_hash IS NOT NULL) AS has_password, (u.pin_hash IS NOT NULL) AS has_pin, u.must_change_password,
   (SELECT max(i.created_at) FROM user_invites i WHERE i.user_id = u.id AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()) AS invite_pending_since`;
 
-/** The app's controller (the first admin account, or FLEET_CONTROLLER_USER_ID) is the only one who sees deactivated users. */
-let controllerId: string | null = null;
-export async function isController(ctx: any): Promise<boolean> {
-  if (!ctx.user) return false;
-  if (process.env.FLEET_CONTROLLER_USER_ID) return ctx.user.id === process.env.FLEET_CONTROLLER_USER_ID;
-  if (!controllerId) {
-    const r = await one(`SELECT u.id FROM users u JOIN user_roles x ON x.user_id = u.id AND x.role = 'admin'
-      WHERE u.deleted_at IS NULL AND u.status = 'active' ORDER BY u.created_at, u.id LIMIT 1`);
-    controllerId = r?.id ?? null;
-  }
-  return ctx.user.id === controllerId;
-}
 async function guardHidden(ctx: any, id: string, db?: any) {
   if (await isController(ctx)) return;
   const u = await one(`SELECT status FROM users WHERE id = $1`, [id], db);
@@ -142,6 +131,38 @@ export function registerUsers(r: Router) {
       if (!u) throw badRequest('User not found.');
       if (!u.email) throw badRequest('Add an email for this user first.');
       return createInvite(db, ctx, ctx.params.id);
+    });
+  });
+
+  // Per-person access by section. Only the controller can see or change it.
+  r.get('/api/users/:id/access', perm('users.managePartial'), async (ctx) => {
+    if (!(await isController(ctx))) throw forbidden('Only the app controller sets access.');
+    const roles = (await q(`SELECT role FROM user_roles WHERE user_id = $1`, [ctx.params.id])).map((x) => x.role);
+    const rows = await q(`SELECT section, level FROM user_permissions WHERE user_id = $1`, [ctx.params.id]);
+    const set = Object.fromEntries(rows.map((x) => [x.section, x.level]));
+    return {
+      full_access: roles.some((r) => FULL_ACCESS_ROLES.includes(r)),
+      sections: SECTIONS.map((s) => ({ key: s.key, label: s.label, help: s.help, has_view: s.view.length > 0, has_edit: s.edit.length > 0,
+        role_level: roleLevel(roles, s.key), level: set[s.key] ?? null })),
+    };
+  });
+
+  r.put('/api/users/:id/access', perm('users.managePartial'), async (ctx) => {
+    if (!(await isController(ctx))) throw forbidden('Only the app controller sets access.');
+    if (ctx.params.id === ctx.user!.id) throw badRequest('You always keep full access.');
+    const b = z.record(z.string(), z.enum(['none', 'view', 'edit', 'default'])).parse(ctx.body);
+    const keys = new Set(SECTIONS.map((s) => s.key));
+    return tx(async (db) => {
+      const before = await q(`SELECT section, level FROM user_permissions WHERE user_id = $1`, [ctx.params.id], db);
+      for (const [k, v] of Object.entries(b)) {
+        if (!keys.has(k)) continue;
+        if (v === 'default') await db.query(`DELETE FROM user_permissions WHERE user_id = $1 AND section = $2`, [ctx.params.id, k]);
+        else await db.query(`INSERT INTO user_permissions (user_id, section, level, updated_by) VALUES ($1,$2,$3,$4)
+          ON CONFLICT (user_id, section) DO UPDATE SET level = EXCLUDED.level, updated_at = now(), updated_by = EXCLUDED.updated_by`, [ctx.params.id, k, v, ctx.user!.id]);
+      }
+      const after = await q(`SELECT section, level FROM user_permissions WHERE user_id = $1`, [ctx.params.id], db);
+      await audit(db, ctx, 'users', ctx.params.id, 'update', { access: before }, { access: after });
+      return { ok: true };
     });
   });
 

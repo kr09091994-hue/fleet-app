@@ -4,6 +4,7 @@ import { checkLogin, createSession, destroySession, hashSecret, requireUser, val
 import { one, pool, q } from '../lib/db.js';
 import { HttpError, Router, badRequest, rateLimit } from '../lib/http.js';
 import { permissionsFor } from '../lib/permissions.js';
+import { isController } from '../lib/controller.js';
 import { getSettings } from '../services/settings.js';
 import { emailEnabled, findInvite } from '../services/invites.js';
 
@@ -73,7 +74,8 @@ export function registerAuth(r: Router) {
     if (!ctx.user) return { user: null };
     const u = ctx.user;
     const extra = await one(`SELECT notification_prefs, terminal_id, must_change_password FROM users WHERE id = $1`, [u.id]);
-    return { user: { ...u, permissions: permissionsFor(u.roles), notification_prefs: extra?.notification_prefs, terminal_id: extra?.terminal_id, mustChangePassword: !!extra?.must_change_password } };
+    const { perms, ...pub } = u;
+    return { user: { ...pub, permissions: perms ? [...perms] : permissionsFor(u.roles), controller: await isController(ctx), notification_prefs: extra?.notification_prefs, terminal_id: extra?.terminal_id, mustChangePassword: !!extra?.must_change_password } };
   });
 
   r.post('/api/auth/change-password', async (ctx) => {
