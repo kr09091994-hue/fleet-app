@@ -109,12 +109,65 @@ function TempPasswordModal({ temp, onClose }: { temp: { name: string; email: str
   );
 }
 
+type Access = { full_access: boolean; sections: { key: string; label: string; help: string; has_view: boolean; has_edit: boolean; role_level: 'none' | 'view' | 'edit'; level: 'none' | 'view' | 'edit' | null }[] };
+const LEVEL_TEXT: Record<string, string> = { none: 'No access', view: 'View only', edit: 'Can edit' };
+
+/** Per-person access by section. Only the controller sees this. Changes are kept here and saved with the user. */
+function AccessPanel({ data, value, onChange }: { data: Access; value: Record<string, string>; onChange: (v: Record<string, string>) => void }) {
+  if (data.full_access) return (
+    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">✅ <b>Full access.</b> Fleet assistants and owners always see and edit every fleet section. Nothing to set here.</div>
+  );
+  const cur = (k: string) => value[k] ?? data.sections.find((s) => s.key === k)!.level ?? 'default';
+  const setAll = (lv: string) => onChange(Object.fromEntries(data.sections.map((s) => [s.key, lv === 'view' && !s.has_view ? 'none' : lv === 'edit' && !s.has_edit ? (s.has_view ? 'view' : 'none') : lv])));
+  return (
+    <div className="rounded-xl border border-slate-200">
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2">
+        <span className="mr-auto text-sm font-semibold text-slate-700">Quick set:</span>
+        <Button size="sm" variant="secondary" onClick={() => setAll('default')}>↩️ As their role</Button>
+        <Button size="sm" variant="secondary" onClick={() => setAll('view')}>👁 Everything view only</Button>
+        <Button size="sm" variant="secondary" onClick={() => setAll('none')}>🚫 Nothing</Button>
+      </div>
+      <ul className="divide-y divide-slate-100">
+        {data.sections.map((s) => {
+          const v = cur(s.key);
+          const eff = v === 'default' ? s.role_level : v;
+          return (
+            <li key={s.key} className="grid gap-2 px-3 py-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2"><b className="text-[15px] text-slate-900">{s.label}</b>
+                  <Badge tone={eff === 'edit' ? 'green' : eff === 'view' ? 'blue' : 'gray'}>{LEVEL_TEXT[eff]}</Badge></div>
+                <div className="text-xs text-slate-500">{s.help}</div>
+              </div>
+              <Segmented value={v} onChange={(x: any) => onChange({ ...value, [s.key]: x })} options={[
+                { value: 'default', label: `Role (${LEVEL_TEXT[s.role_level].toLowerCase()})` },
+                { value: 'none', label: '🚫 None', tone: 'red' },
+                ...(s.has_view ? [{ value: 'view', label: '👁 View' }] : []),
+                ...(s.has_edit ? [{ value: 'edit', label: '✏️ Edit', tone: 'green' }] : []),
+              ] as any} />
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+const newPassword = () => {
+  const w = ['Truck', 'Diesel', 'Road', 'Fleet', 'Mile', 'Cargo', 'Route', 'Wheel', 'Union', 'Atlas'];
+  const r = (n: number) => crypto.getRandomValues(new Uint32Array(1))[0] % n;
+  return `${w[r(w.length)]}-${1000 + r(9000)}-${w[r(w.length)]}`;
+};
+
 function UserModal({ user, onClose, onSaved, onTemp }: { user: any; onClose: () => void; onSaved: () => void; onTemp: (t: { name: string; email: string; password?: string; link?: string; sent?: boolean; error?: string | null }) => void }) {
-  const { can } = useAuth();
+  const { can, user: me } = useAuth();
   const [f, setF] = useState<any>({});
   const [err, setErr] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const { data: appSettings } = useApi<any>('/api/settings');
+  const showAccess = !!me?.controller && !!user?.id && user.id !== me.id;
+  const { data: access } = useApi<Access>(showAccess ? `/api/users/${user.id}/access` : null);
+  const [acc, setAcc] = useState<Record<string, string>>({});
+  useEffect(() => { setAcc({}); }, [user?.id]);
   const driverLogin = !!appSettings?.driver_login_enabled;
   useEffect(() => { if (user) { setF({ ...user, password: '', pin: '' }); setErr(null); } }, [user]);
   if (!user) return null;
@@ -145,13 +198,21 @@ function UserModal({ user, onClose, onSaved, onTemp }: { user: any; onClose: () 
         if (f.pin) body.pin = f.pin;
         try {
           const r: any = isNew ? await post('/api/users', body) : await patch(`/api/users/${user.id}`, body);
+          if (showAccess && Object.keys(acc).length) await put(`/api/users/${user.id}/access`, acc);
           onSaved();
-          if (isNew && f.password && f.email) onTemp({ name: r.name, email: r.email, password: f.password, mine: true } as any);
+          if ((isNew || f.password) && f.password && f.email) onTemp({ name: r.name, email: r.email, password: f.password, mine: true } as any);
           else if (r?.temp_password) onTemp({ name: r.name, email: r.email, password: r.temp_password });
           else if (r?.invite) onTemp({ name: r.name, email: r.invite.email, link: r.invite.link, sent: r.invite.sent, error: r.invite.error });
         } catch (e) { setErr(e); } finally { setBusy(false); }
       }}>Save</Button></>}>
       <div className="space-y-3">
+        {!isNew && user.status === 'inactive' && (
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-300 bg-slate-100 p-3">
+            <span className="text-2xl">💤</span>
+            <div className="min-w-0 flex-1 text-sm"><b>{user.name} is deactivated.</b> Only you can see this person. Activate to give access back; all their information is kept.</div>
+            <Button variant="success" loading={busy} onClick={async () => { setBusy(true); setErr(null); try { await patch(`/api/users/${user.id}`, { status: 'active' }); onSaved(); } catch (e) { setErr(e); } finally { setBusy(false); } }}>✅ Activate</Button>
+          </div>
+        )}
         <Field label="Full name" required error={err?.fields?.name}><Input value={f.name || ''} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
         <Field label="Roles" required>
           <div className="grid grid-cols-2 gap-2">{ROLES.filter((r) => (can('users.manage') || !['admin', 'manager', 'owner'].includes(r)) && (r !== 'driver' || driverLogin || f.roles?.includes('driver'))).map((r) => (
@@ -167,13 +228,21 @@ function UserModal({ user, onClose, onSaved, onTemp }: { user: any; onClose: () 
             </Field>
           )}
           {(office || f.email) && (!isNew || (f.access || 'password') === 'password') && (
-            <Field label={isNew ? 'Password' : 'New password'} required={isNew} hint={isNew ? 'At least 10 characters. Send them the app link, their email and this password; they can sign in right away.' : 'Leave blank to keep their current password.'}>
-              <Input type="text" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
+            <Field label={isNew ? 'Password' : '🔑 Change password'} required={isNew} className={isNew ? '' : 'sm:col-span-2'} hint={isNew ? 'At least 10 characters. Send them the app link, their email and this password; they can sign in right away.' : 'Type a new password (10+ characters) or tap Generate, then Save. Their old password stops working and they are signed out. Leave blank to keep it.'}>
+              <div className="flex gap-2"><Input type="text" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} placeholder={isNew ? '' : 'New password'} />
+                <Button type="button" variant="secondary" onClick={() => setF({ ...f, password: newPassword() })}>🎲 Generate</Button></div>
             </Field>
           )}
           {(f.roles?.includes('driver') || f.phone) && <Field label={isNew ? '6-digit PIN' : 'New PIN'} hint="Driver signs in with phone + PIN"><Input inputMode="numeric" maxLength={6} value={f.pin} onChange={(e) => setF({ ...f, pin: e.target.value.replace(/\D/g, '') })} /></Field>}
         </div>
-        {!isNew && <Field label="Status"><Segmented value={f.status} onChange={(v) => setF({ ...f, status: v })} options={[{ value: 'active', label: 'Active', tone: 'green' }, { value: 'inactive', label: 'Deactivated' }] as any} /></Field>}
+        {!isNew && <Field label="Status" hint={f.status === 'inactive' && user.status !== 'inactive' ? 'After saving, this person can no longer sign in and disappears for everyone except you. Their information is kept.' : undefined}><Segmented value={f.status} onChange={(v) => setF({ ...f, status: v })} options={[{ value: 'active', label: '✅ Active', tone: 'green' }, { value: 'inactive', label: '💤 Deactivated' }] as any} /></Field>}
+        {showAccess && (
+          <Field label="🔐 What they can see and do">
+            {access ? <AccessPanel data={access} value={acc} onChange={setAcc} /> : <Spinner />}
+            {access && !access.full_access && <p className="mt-1 text-xs text-slate-500"><b>Role</b> = what their role gives. <b>View</b> = they can open and read it but not change anything. Saved with the Save button.</p>}
+          </Field>
+        )}
+        {isNew && me?.controller && <p className="text-xs text-slate-500">🔐 After saving, open this person again to set exactly what they can see and edit.</p>}
         {isNew && f.roles?.includes('driver') && <p className="text-xs text-slate-500">A driver profile is created automatically (or linked to an existing driver with the same phone number).</p>}
         <ErrorBox error={err} />
       </div>
