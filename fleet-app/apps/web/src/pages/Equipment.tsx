@@ -11,7 +11,7 @@ import { DRIVER_TYPES, ago, date, dateTime, duration, label, miles, money, num, 
 import { useApi, useDebounced } from '../lib/hooks';
 import { Link, navigate, useSearchParam } from '../lib/router';
 import { Badge, Button, Card, Chips, ErrorBox, Field, Input, KV, LinkButton, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Select, Stat, StatusBadge, Table, Tabs, Textarea, cx, useToast } from '../components/ui';
-import { FileThumbs, History, PhotoGrid } from '../components/widgets';
+import { FileThumbs, History, PhotoGrid, ProofButtons } from '../components/widgets';
 import { PrePassHistoryModal } from '../components/PrePassOverview';
 import { get } from '../lib/api';
 import { DriverContactModal } from '../components/DriverContact';
@@ -303,7 +303,7 @@ export function EquipmentDetail({ id }: { id: string }) {
               </div>
               <Card title={`Maintenance history — every cost on this ${['trailer', 'reefer'].includes(e.type) ? 'trailer' : 'truck'}`} pad={false}
                 actions={can('invoices.enter') && <div className="flex flex-wrap gap-2"><LinkButton size="sm" to={`/invoices/new?unit=${e.id}&type=shop`} icon={<LuPlus />}>🔧 Shop invoice</LinkButton><LinkButton size="sm" variant="secondary" to={`/invoices/new?unit=${e.id}&type=road_service`} icon={<LuPlus />}>🛻 Road service</LinkButton></div>}>
-                <p className="border-b border-slate-100 px-4 py-2 text-xs text-slate-500">Tap a row to open it, see the invoice photos and <b>edit</b> it. Records stay here for good — also after the truck is sold or made inactive.</p>
+                <p className="border-b border-slate-100 px-4 py-2 text-xs text-slate-500">Tap <b>📄 PDF</b> / <b>🖼 Photo</b> to see the bill itself. Tap a row to open it and <b>edit</b> it. Records stay here for good — also after the truck is sold or made inactive.</p>
                 <Table rows={invoices} onRow={(r: any) => navigate(r.kind === 'invoice' ? `/invoices/${r.id}` : `/work-orders/${r.id}`)} empty="No maintenance costs yet. Add an invoice every time the truck is at a shop or gets road service." cols={[
                   { key: 'day', header: 'When', mobile: 'title', render: (r: any) => <div><div className="font-semibold">{date(r.day)}</div><div className="text-xs text-slate-500">{r.kind === 'invoice' ? serviceTypeText(r.service_type) : '🛠 In-house work order'}</div>{r.odometer ? <div className="text-xs text-slate-500">{num(r.odometer)} mi</div> : null}</div> },
                   { key: 'work_description', header: 'Why / what was done', render: (r: any) => <div className="max-w-md text-sm">
@@ -311,6 +311,7 @@ export function EquipmentDetail({ id }: { id: string }) {
                       {r.parts_description && <div className="mt-1 text-xs text-slate-600"><b>Parts:</b> {r.parts_description}</div>}
                       {r.notes && <div className="mt-1 text-xs text-slate-500"><b>Notes:</b> {r.notes}</div>}</div> },
                   { key: 'vendor_name', header: 'Where', render: (r: any) => <div className="text-sm"><div className="font-medium">{r.vendor_name}</div>{r.service_location && <div className="text-xs text-slate-500">📍 {r.service_location}</div>}<div className="text-xs text-slate-400">{r.kind === 'invoice' ? `Invoice #${r.ref}` : `WO ${r.ref}`}{r.wo_number && r.kind === 'invoice' ? ` · WO #${r.wo_number}` : ''}</div></div> },
+                  { key: 'files', header: 'Bill / proof', render: (r: any) => <ProofButtons files={r.files} missing={r.kind === 'invoice'} /> },
                   { key: 'total_cents', header: 'Amount', render: (r: any) => <div><b className="text-base">{money(r.total_cents)}</b>{r.kind === 'invoice' && (r.parts_cents || r.labor_cents) ? <div className="text-xs text-slate-500">Parts {money(r.parts_cents)} · Labor {money(r.labor_cents)}</div> : null}</div> },
                   { key: 'status', header: 'Status', render: (r: any) => <div className="flex flex-col items-start gap-1"><StatusBadge value={r.status} />{can('costs.manage') && <span className="flex gap-3">
                       <button className="text-xs font-semibold text-blue-700" onClick={(ev) => { ev.stopPropagation(); navigate(r.kind === 'invoice' ? `/invoices/${r.id}/edit` : `/work-orders/${r.id}`); }}>✏️ Edit</button>

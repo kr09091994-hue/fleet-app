@@ -7,7 +7,7 @@ import { ago, date, dateTime, daysFromToday, fromCents, label, money, toCents, t
 import { useApi, useDebounced } from '../lib/hooks';
 import { Link, navigate, useSearchParam } from '../lib/router';
 import { Badge, Button, Card, Checkbox, Chips, ErrorBox, Field, Input, KV, Loadable, Modal, PageHeader, ReasonModal, SearchBox, Select, Spinner, Stat, StatusBadge, Table, Textarea, useToast, cx } from '../components/ui';
-import { FileThumbs, History, PhotoPicker, UnitSelect } from '../components/widgets';
+import { FileThumbs, History, PhotoPicker, ProofButtons, UnitSelect } from '../components/widgets';
 import { PriceCheckRows, PriceCheckSummary, Verdict } from '../components/PriceCheck';
 
 // ── Invoices ──
@@ -36,6 +36,7 @@ export function InvoicesList() {
               { key: 'service_type', header: 'Type', render: (r: any) => <span className="whitespace-nowrap text-sm">{serviceTypeText(r.service_type)}</span> },
               { key: 'work_description', header: 'Work', mobile: false, render: (r: any) => <span className="line-clamp-1">{r.work_description}</span> },
               { key: 'total', header: 'Amount', render: (r: any) => <b>{money(r.total_cents)}</b>, className: 'text-right' },
+              { key: 'files', header: 'Bill', render: (r: any) => <ProofButtons files={r.files} /> },
               { key: 'status', header: 'Status', render: (r: any) => <StatusBadge value={r.status} /> }]} />
             {data!.length > 0 && <div className="border-t border-slate-100 px-4 py-2.5 text-right text-sm text-slate-600">{data!.length} invoices · <b>{money(total)}</b></div>}
           </>
@@ -292,7 +293,7 @@ export function InvoiceDetail({ id }: { id: string }) {
         {i.status === 'rejected' && <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900"><b>Rejected:</b> {i.rejected_reason}. Edit and re-submit to send it for approval again.</div>}
         <div className="mt-2 grid gap-4 lg:grid-cols-3">
           <div className="space-y-4 lg:col-span-2">
-            <Card title="Invoice file"><FileThumbs files={i.files} /></Card>
+            <BillCard i={i} canAdd={can('invoices.enter')} onAdded={() => { reload(); toast('Bill attached'); }} />
             <Card title={`What was done · ${serviceTypeText(i.service_type)}`}>{i.service_location && <p className="mb-2 text-sm text-slate-500">📍 {i.service_location}</p>}<p className="whitespace-pre-wrap text-slate-800">{i.work_description || '—'}</p>
               {i.parts_description && <p className="mt-3 whitespace-pre-wrap text-sm"><b>Parts:</b> {i.parts_description}</p>}
               {i.notes && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600"><b>Notes:</b> {i.notes}</p>}</Card>
@@ -501,5 +502,23 @@ export function Reports() {
         </Card>
       </div>
     </>
+  );
+}
+
+/** The bill itself (PDF / photo) as proof: open buttons, thumbnails, and an upload when it is missing. */
+function BillCard({ i, canAdd, onAdded }: { i: any; canAdd: boolean; onAdded: () => void }) {
+  const [up, setUp] = useState<any[]>([]);
+  const [err, setErr] = useState<any>(null);
+  const has = (i.files || []).length > 0;
+  useEffect(() => {
+    if (!up.length) return;
+    post(`/api/invoices/${i.id}/files`, { file_ids: up.map((x) => x.id) }).then(() => { setUp([]); onAdded(); }).catch(setErr);
+  }, [up]);
+  return (
+    <Card title={<span>📄 Bill / proof</span>} actions={has ? <ProofButtons files={i.files} /> : null}>
+      {has ? <FileThumbs files={i.files} /> : <p className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">⚠️ No PDF or photo of the bill is attached to this invoice yet.</p>}
+      {canAdd && <div className={has ? 'mt-3' : ''}><PhotoPicker value={up} onChange={setUp} accept="image/*,application/pdf" label={has ? 'Add another PDF / photo' : 'Upload the bill (PDF / photo)'} capture={false} max={5} /></div>}
+      <ErrorBox error={err} />
+    </Card>
   );
 }
