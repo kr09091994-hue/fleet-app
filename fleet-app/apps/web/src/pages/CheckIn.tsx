@@ -30,15 +30,35 @@ export const TRUCK_PHOTOS: [string, string][] = [
   ['Samsara gateway', 'Samsara box under the dash — serial number visible'], ['PrePass', 'PrePass on the windshield — number visible (no PrePass: photo of that spot)'],
 ];
 
+// Our trailer, when an owner-operator takes it out or brings it back.
+export const TRAILER_PHOTOS: [string, string][] = [
+  ['Trailer — front', 'Front of the trailer, number visible'], ['Trailer — left side', 'Whole left side'], ['Trailer — right side', 'Whole right side'],
+  ['Trailer — rear doors', 'Back doors closed'], ['Seal', 'Seal on the doors, number visible (no seal: photo of the lock)'], ['Inside', 'Open the doors — empty or loaded'],
+  ['Trailer tires — left', 'All left tires'], ['Trailer tires — right', 'All right tires'], ['Trailer lights', 'Rear lights on'], ['Landing gear', 'Legs and crank'],
+];
+const TRAILER_CHECK = ['Lights & reflectors', 'Tires & wheels', 'Brakes / air lines (glad hands)', 'Doors, hinges & seal', 'Landing gear', 'Mud flaps & ICC bumper', 'Floor & walls (inside)'];
+type OO = '' | 'trailer' | 'truck' | 'both';
+const OO_TEXT: Record<string, { out: string; in: string }> = {
+  trailer: { out: 'Taking our trailer with his own truck', in: 'Bringing back / dropping our trailer' },
+  truck: { out: 'Taking his own truck out of our yard', in: 'Parking his own truck in our yard' },
+  both: { out: 'Taking his own truck + our trailer', in: 'Bringing back his truck + our trailer' },
+};
+
 const FUEL = [{ v: 100, l: 'Full' }, { v: 75, l: '¾' }, { v: 50, l: '½' }, { v: 25, l: '¼' }, { v: 10, l: 'Low' }];
 
 export function CheckInOut() {
   const { user, can } = useAuth();
   const [unitId, setUnitId] = useSearchParam('unit');
   const [mode, setMode] = useSearchParam('mode');
-  const { data: units, loading } = useApi<any[]>('/api/equipment?type=tractor,straight_truck,other');
+  const [oo, setOo] = useSearchParam('oo');
+  const { data: units, loading, reload } = useApi<any[]>('/api/equipment?type=tractor,straight_truck,other');
   const [filter, setFilter] = useState('');
-  if (unitId) return <CheckForm unitId={unitId} want={mode === 'in' || mode === 'out' ? mode : undefined} onBack={() => setUnitId('')} onSwitch={(m) => setMode(m)} />;
+  const isOO = ['trailer', 'truck', 'both'].includes(oo);
+  if (unitId) return <CheckForm unitId={unitId} want={mode === 'in' || mode === 'out' ? mode : undefined} oo={(isOO ? oo : '') as OO} onBack={() => setUnitId('')} onSwitch={(m) => setMode(m)} />;
+  // Owner-operator: what is he doing?
+  if (mode === 'oo') return <OwnerOpChoice onBack={() => setMode('')} onPick={(m, kind) => { setOo(kind); setMode(m); }} />;
+  if (isOO && (mode === 'in' || mode === 'out')) return <OwnerOpTruckPick mode={mode} oo={oo as OO} units={units || []} loading={loading} reload={reload}
+    onBack={() => { setOo(''); setMode('oo'); }} onPick={(id) => setUnitId(id)} />;
   // Step 1: what is the driver doing?
   if (mode !== 'in' && mode !== 'out') return (
     <div className="mx-auto max-w-xl">
@@ -48,6 +68,8 @@ export function CheckInOut() {
           <div className="text-3xl font-bold">🚛 Check OUT</div><div className="mt-1 text-blue-100">I'm taking a truck out of the yard</div></button>
         <button onClick={() => setMode('in')} className="rounded-2xl bg-emerald-600 p-6 text-left text-white shadow active:scale-[0.99]">
           <div className="text-3xl font-bold">🅿️ Check IN</div><div className="mt-1 text-emerald-100">I'm bringing a truck back to the yard</div></button>
+        <button onClick={() => { setOo(''); setMode('oo'); }} className="rounded-2xl bg-violet-600 p-6 text-left text-white shadow active:scale-[0.99]">
+          <div className="text-3xl font-bold">🤝 Owner-operator</div><div className="mt-1 text-violet-100">Owner-operator taking or bringing back our trailer, or his own truck</div></button>
       </div>
       <p className="mt-4 text-center text-sm text-slate-500">You'll take photos of the truck. They go to the Telegram group automatically.</p>
       {!can('checkin.submit') && <p className="mt-4 text-sm text-slate-500">You don't have permission to check units in or out.</p>}
@@ -111,7 +133,7 @@ export function CheckInOut() {
   );
 }
 
-function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 'in' | 'out'; onBack: () => void; onSwitch?: (m: 'in' | 'out') => void }) {
+function CheckForm({ unitId, want, oo = '', onBack, onSwitch }: { unitId: string; want?: 'in' | 'out'; oo?: OO; onBack: () => void; onSwitch?: (m: 'in' | 'out') => void }) {
   const { user, can } = useAuth();
   const geo = useGeo();
   const [info, setInfo] = useState<any>(null);
@@ -121,7 +143,14 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
   const { data: drivers } = useApi<any[]>(onBehalf ? '/api/drivers?status=active' : null);
   const { data: trailers } = useApi<any[]>('/api/equipment?type=trailer,reefer');
   const [trailerId, setTrailerId] = useState('');
-  const [trailerMode, setTrailerMode] = useState<'' | 'trailer' | 'bobtail'>('');
+  const needTrailer = oo === 'trailer' || oo === 'both';
+  const truckPhotos = oo !== 'trailer';
+  const trailerPhotos = needTrailer;
+  const [trailerMode, setTrailerMode] = useState<'' | 'trailer' | 'bobtail'>(needTrailer ? 'trailer' : '');
+  const [ooCompany, setOoCompany] = useState('');
+  const [ooPhone, setOoPhone] = useState('');
+  const [seal, setSeal] = useState('');
+  const [load_, setLoad] = useState<'' | 'empty' | 'loaded'>('');
   const [newTrailer, setNewTrailer] = useState('');
   const [odo, setOdo] = useState('');
   const [fuel, setFuel] = useState<number | null>(null);
@@ -147,7 +176,8 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
         setTrailerId((t) => t || d.equipment.out_trailer_id || '');
       }
       setFuel((f) => f ?? d.equipment.fuel_pct ?? null);
-      setChecks((c) => (Object.keys(c).length ? c : Object.fromEntries(d.pretripItems.map((i: string) => [i, { ok: null, note: '' }]))));
+      setChecks((c) => (Object.keys(c).length ? c : Object.fromEntries((oo === 'trailer' ? TRAILER_CHECK : oo === 'both' ? [...d.pretripItems, ...TRAILER_CHECK.map((t) => `Trailer: ${t}`)] : d.pretripItems).map((i: string) => [i, { ok: null, note: '' }]))));
+      setOoCompany((x) => x || d.equipment.company || '');
     } catch (e) { setLoadErr(e); }
   };
   useEffect(() => { load(); }, [unitId]);
@@ -189,11 +219,16 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
     setErr(null);
     if (!driverId) { setErr(new Error('Select the driver.')); return; }
     if (!trailerMode) { setErr(new Error('Choose "With trailer" or "Bobtail".')); return; }
+    if (needTrailer && trailerMode !== 'trailer') { setErr(new Error('Pick our trailer.')); return; }
+    if (oo && ooCompany.trim().length < 2) { setErr(new Error('Write the owner-operator company name.')); return; }
+    if (needTrailer && !load_) { setErr(new Error('Is the trailer empty or loaded?')); return; }
     if (trailerMode === 'trailer' && (!trailerId || (trailerId === '__new' && !newTrailer.trim()))) { setErr(new Error('Pick the trailer, or type the trailer number.')); return; }
     if (unanswered) { setErr(new Error(`Answer all ${Object.keys(checks).length} checklist items (${unanswered} left).`)); return; }
     if (odoNum !== null && (!Number.isInteger(odoNum) || odoNum < 0)) { setErr(new Error('Odometer must be a whole number.')); return; }
-    const missing = TRUCK_PHOTOS.filter(([s]) => !(slots[s] || []).length).map(([s]) => s);
+    const missing = TRUCK_PHOTOS.filter(([s]) => truckPhotos && !(slots[s] || []).length).map(([s]) => s);
     if (!skipPhotos && missing.length) { setErr(new Error(`Take all truck photos first — ${missing.length} missing: ${missing.join(', ')}.`)); return; }
+    const missingT = TRAILER_PHOTOS.filter(([s]) => trailerPhotos && !(slots[s] || []).length).map(([s]) => s);
+    if (!skipPhotos && missingT.length) { setErr(new Error(`Take all trailer photos first — ${missingT.length} missing: ${missingT.join(', ')}.`)); return; }
     if (!damage) { setErr(new Error('Answer "Any damage on the truck?"')); return; }
     if (damage === 'yes' && !defects.length) { setErr(new Error('Add the damage (what and where) with a photo, or choose "No damage".')); return; }
     for (const d of defects) if (d.description.trim().length < 3) { setErr(new Error('Describe each damage / problem you added (or remove it).')); return; }
@@ -208,9 +243,11 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
       type, equipment_id: unitId, driver_id: driverId, trailer_mode: trailerMode,
       trailer_id: trailerMode === 'trailer' && trailerId !== '__new' ? trailerId || null : null,
       trailer_number: trailerMode === 'trailer' && trailerId === '__new' ? newTrailer.trim() : null,
-      odometer: odoNum, odometer_source: odoNum === null ? undefined : samsaraOdo && odoNum === samsaraOdo ? 'samsara' : samsaraOdo ? 'samsara_corrected' : 'driver',
-      fuel_pct: fuel, lat: geo?.lat, lng: geo?.lng, notes: notes || null, photo_ids: photos.map((p) => p.id),
-      photo_slots: TRUCK_PHOTOS.filter(([s]) => (slots[s] || []).length).map(([s]) => ({ slot: s, photo_ids: slots[s].map((p) => p.id) })),
+      odometer: oo === 'trailer' ? null : odoNum, odometer_source: oo === 'trailer' ? undefined : odoNum === null ? undefined : samsaraOdo && odoNum === samsaraOdo ? 'samsara' : samsaraOdo ? 'samsara_corrected' : 'driver',
+      fuel_pct: oo === 'trailer' ? null : fuel, lat: geo?.lat, lng: geo?.lng, photo_ids: photos.map((p) => p.id),
+      notes: [oo ? `🤝 OWNER-OPERATOR — ${OO_TEXT[oo][type]} · Company: ${ooCompany.trim()}${ooPhone.trim() ? ` · Phone: ${ooPhone.trim()}` : ''}` : '',
+        needTrailer ? `Trailer: ${load_ === 'loaded' ? 'LOADED' : 'EMPTY'}${seal.trim() ? ` · Seal # ${seal.trim()}` : ''}` : '', notes].filter(Boolean).join('\n') || null,
+      photo_slots: [...(truckPhotos ? TRUCK_PHOTOS : []), ...(trailerPhotos ? TRAILER_PHOTOS : [])].filter(([s]) => (slots[s] || []).length).map(([s]) => ({ slot: s, photo_ids: slots[s].map((p) => p.id) })),
       checklist: Object.entries(checks).map(([item, c]) => ({ item, ok: !!c.ok, ...(c.note ? { note: c.note } : {}) })),
       defects: allDefects, client_id: clientId, occurred_at: new Date().toISOString(),
     };
@@ -223,9 +260,9 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
   return (
     <div className="mx-auto max-w-xl">
       <button onClick={onBack} className="mb-2 text-sm font-medium text-blue-700">← Change unit</button>
-      <div className={cx('mb-4 rounded-2xl p-5 text-white shadow', type === 'out' ? 'bg-blue-600' : 'bg-emerald-600')}>
-        <div className="text-sm opacity-80">{type === 'out' ? 'Pre-trip · Check OUT' : 'Post-trip · Check IN'}</div>
-        <div className="text-3xl font-bold">Unit {eq.unit_number}</div>
+      <div className={cx('mb-4 rounded-2xl p-5 text-white shadow', oo ? 'bg-violet-600' : type === 'out' ? 'bg-blue-600' : 'bg-emerald-600')}>
+        <div className="text-sm opacity-80">{oo ? `🤝 Owner-operator · ${OO_TEXT[oo][type]}` : type === 'out' ? 'Pre-trip · Check OUT' : 'Post-trip · Check IN'}</div>
+        <div className="text-3xl font-bold">{oo ? 'His truck ' : 'Unit '}{eq.unit_number}</div>
         <div className="text-sm opacity-80">{label(eq.type)} · {label(eq.status)}{type === 'in' && <> · {eq.out_trailer_number ? `Trailer ${eq.out_trailer_number}` : 'Bobtail'}</>}</div>
       </div>
 
@@ -251,10 +288,25 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
               </Field>
             </Card>
           )}
+          {oo && (
+            <Card title="🤝 Owner-operator">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="His company" required><Input value={ooCompany} onChange={(e) => setOoCompany(e.target.value)} placeholder="e.g. ABC Trucking LLC" /></Field>
+                <Field label="His phone"><Input inputMode="tel" value={ooPhone} onChange={(e) => setOoPhone(e.target.value)} placeholder="(555) 555-5555" /></Field>
+              </div>
+            </Card>
+          )}
           <Card>
             <div className="space-y-4">
               <TrailerPicker type={type} mode={trailerMode} setMode={setTrailerMode} trailerId={trailerId} setTrailerId={setTrailerId}
                 newTrailer={newTrailer} setNewTrailer={setNewTrailer} trailers={trailers || []} currentTrailerId={eq.out_trailer_id} currentTrailerNumber={eq.out_trailer_number} />
+              {needTrailer && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Our trailer is…" required><Segmented value={load_} onChange={(v: any) => setLoad(v)} options={[{ value: 'empty', label: 'Empty' }, { value: 'loaded', label: 'Loaded', tone: 'yellow' }] as any} /></Field>
+                  <Field label="Seal number"><Input value={seal} onChange={(e) => setSeal(e.target.value)} placeholder="If sealed" /></Field>
+                </div>
+              )}
+              {oo !== 'trailer' && <>
               <Field label="Odometer (miles)" hint={samsaraOdo ? <>Filled from {eq.samsara_vehicle_id ? 'Samsara' : 'last reading'}{eq.odometer_updated_at ? ` (${ago(eq.odometer_updated_at)})` : ''}: {num(samsaraOdo)}. Correct it if the dash shows different.</> : 'Enter the reading on the dash.'}>
                 <Input inputMode="numeric" value={odo} onChange={(e) => setOdo(e.target.value.replace(/[^\d]/g, ''))} className="text-lg font-semibold" />
               </Field>
@@ -263,6 +315,7 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
                   {FUEL.map((f) => <button key={f.v} type="button" onClick={() => setFuel(f.v)} className={cx('h-12 rounded-lg border text-sm font-bold', fuel !== null && Math.abs(fuel - f.v) < 13 ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-300 bg-white text-slate-700')}>{f.l}</button>)}
                 </div>
               </Field>
+              </>}
             </div>
           </Card>
 
@@ -283,7 +336,8 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
             </ul>
           </Card>
 
-          <Card title={`📷 Truck photos — ${TRUCK_PHOTOS.filter(([s]) => (slots[s] || []).length).length} of ${TRUCK_PHOTOS.length}`}>
+          {trailerPhotos && <SlotPhotos title="📷 Trailer photos" list={TRAILER_PHOTOS} slots={slots} setSlots={setSlots} type={type} />}
+          {truckPhotos && <Card title={`📷 Truck photos — ${TRUCK_PHOTOS.filter(([s]) => (slots[s] || []).length).length} of ${TRUCK_PHOTOS.length}`}>
             <p className="mb-3 text-sm text-slate-600">Take a photo of each one. They are sent to the Telegram group as soon as you press {type === 'out' ? 'Check OUT' : 'Check IN'}.</p>
             {onBehalf && !user?.driverId && <label className="mb-3 flex items-center gap-2 rounded-lg bg-slate-50 p-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-blue-600" checked={skipPhotos} onChange={(e) => setSkipPhotos(e.target.checked)} /> Office: no photos this time (driver not here)</label>}
             <div className="grid gap-3 sm:grid-cols-2">
@@ -297,9 +351,9 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
                 );
               })}
             </div>
-          </Card>
+          </Card>}
 
-          <Card title="Any damage on the truck?">
+          <Card title={oo === 'trailer' ? 'Any damage on our trailer?' : needTrailer ? 'Any damage on the truck or trailer?' : 'Any damage on the truck?'}>
             <div className="space-y-4">
               <Segmented value={damage} onChange={(v: any) => { setDamage(v); if (v === 'yes' && !defects.length) setDefects([{ key: uuid(), description: '', severity: 'major', photos: [] }]); if (v === 'no') setDefects([]); }}
                 options={[{ value: 'no', label: '✅ No damage', tone: 'green' }, { value: 'yes', label: '⚠️ Yes — damage', tone: 'red' }] as any} />
@@ -323,7 +377,7 @@ function CheckForm({ unitId, want, onBack, onSwitch }: { unitId: string; want?: 
 
           <ErrorBox error={err} />
           <Button size="lg" className="w-full" variant={type === 'out' ? 'primary' : 'success'} loading={busy} onClick={submit}>
-            {type === 'out' ? `Check OUT unit ${eq.unit_number}` : `Check IN unit ${eq.unit_number}`}
+            {oo ? `${type === 'out' ? 'Check OUT' : 'Check IN'} — owner-operator ${eq.unit_number}${needTrailer && trailerId && trailerId !== '__new' ? ` + trailer ${(trailers || []).find((t) => t.id === trailerId)?.unit_number ?? ''}` : ''}` : type === 'out' ? `Check OUT unit ${eq.unit_number}` : `Check IN unit ${eq.unit_number}`}
           </Button>
           <p className="pb-4 text-center text-xs text-slate-500">{user?.driverId ? 'By submitting, you confirm this inspection was done by you.' : `Recorded by ${user?.name} for the selected driver.`}</p>
         </div>
@@ -409,6 +463,110 @@ function TrailerPicker({ type, mode, setMode, trailerId, setTrailerId, newTraile
           </Select>
           {typing && <Input className="mt-2" autoFocus placeholder="Trailer number, e.g. 5301" value={newTrailer} onChange={(e) => setNewTrailer(e.target.value.toUpperCase())} />}
         </Field>
+      )}
+    </div>
+  );
+}
+
+function SlotPhotos({ title, list, slots, setSlots, type }: { title: string; list: [string, string][]; slots: Record<string, Photo[]>; setSlots: React.Dispatch<React.SetStateAction<Record<string, Photo[]>>>; type: 'in' | 'out' }) {
+  const n = list.filter(([s]) => (slots[s] || []).length).length;
+  return (
+    <Card title={`${title} — ${n} of ${list.length}`}>
+      <p className="mb-3 text-sm text-slate-600">Take a photo of each one. They go to the Telegram group when you press {type === 'out' ? 'Check OUT' : 'Check IN'}.</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {list.map(([s, hint]) => {
+          const has = (slots[s] || []).length > 0;
+          return (
+            <div key={s} className={cx('rounded-lg border p-2', has ? 'border-emerald-300 bg-emerald-50' : 'border-slate-200')}>
+              <div className="mb-1 flex items-center justify-between gap-2 text-sm"><b className="text-slate-900">{has ? '✅' : '⬜'} {s}</b><span className="text-right text-xs text-slate-500">{hint}</span></div>
+              <PhotoPicker value={slots[s] || []} onChange={(p) => setSlots((x) => ({ ...x, [s]: p }))} label="Photo" max={s.includes('tires') ? 6 : 3} />
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
+/** Owner-operator: pick what he is doing (out / in × our trailer / his truck / both). */
+function OwnerOpChoice({ onBack, onPick }: { onBack: () => void; onPick: (mode: 'out' | 'in', kind: OO) => void }) {
+  const Opt = ({ mode, kind, icon }: { mode: 'out' | 'in'; kind: Exclude<OO, ''>; icon: string }) => (
+    <button onClick={() => onPick(mode, kind)} className={cx('rounded-xl border-2 bg-white p-4 text-left shadow-sm transition active:scale-[0.99]', mode === 'out' ? 'border-blue-200 hover:border-blue-500' : 'border-emerald-200 hover:border-emerald-500')}>
+      <div className="text-lg font-bold text-slate-900">{icon} {OO_TEXT[kind][mode]}</div>
+      <div className="mt-0.5 text-sm text-slate-600">{kind === 'trailer' ? 'Photos of our trailer · seal · empty / loaded' : kind === 'truck' ? 'Photos of his truck' : 'Photos of his truck and our trailer'}</div>
+    </button>
+  );
+  return (
+    <div className="mx-auto max-w-xl">
+      <button onClick={onBack} className="mb-2 text-sm font-medium text-blue-700">← Back</button>
+      <div className="mb-4 rounded-2xl bg-violet-600 p-5 text-white shadow"><div className="text-3xl font-bold">🤝 Owner-operator</div><div className="mt-1 text-violet-100">What is he doing?</div></div>
+      <h2 className="mb-2 text-lg font-semibold text-blue-800">🚛 Check OUT — leaving the yard</h2>
+      <div className="grid gap-3">
+        <Opt mode="out" kind="trailer" icon="📦" />
+        <Opt mode="out" kind="truck" icon="🚛" />
+        <Opt mode="out" kind="both" icon="🚛📦" />
+      </div>
+      <h2 className="mb-2 mt-6 text-lg font-semibold text-emerald-800">🅿️ Check IN — coming back to the yard</h2>
+      <div className="grid gap-3">
+        <Opt mode="in" kind="trailer" icon="📦" />
+        <Opt mode="in" kind="truck" icon="🚛" />
+        <Opt mode="in" kind="both" icon="🚛📦" />
+      </div>
+    </div>
+  );
+}
+
+/** Owner-operator: which is his truck? Pick it, or add it if it is not in the app yet. */
+function OwnerOpTruckPick({ mode, oo, units, loading, reload, onBack, onPick }: { mode: 'out' | 'in'; oo: OO; units: any[]; loading: boolean; reload: () => void; onBack: () => void; onPick: (id: string) => void }) {
+  const [filter, setFilter] = useState('');
+  const [add, setAdd] = useState(false);
+  const [f, setF] = useState<any>({ unit_number: '', plate: '', plate_state: '', company: '', make: '' });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const q = filter.trim().toLowerCase();
+  const ownerOp = units.filter((u) => u.ownership === 'owner_operator' && !['sold', 'inactive'].includes(u.status))
+    .filter((u) => !q || u.unit_number.toLowerCase().includes(q) || (u.company || '').toLowerCase().includes(q) || (u.plate || '').toLowerCase().includes(q) || (u.current_driver || '').toLowerCase().includes(q))
+    .sort((a, b) => a.unit_number.localeCompare(b.unit_number, undefined, { numeric: true }));
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { const { post } = await import('../lib/api'); const r = await post('/api/checkin/owner-op-truck', { ...f, unit_number: f.unit_number.trim() }); reload(); onPick(r.id); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <div className="mx-auto max-w-2xl">
+      <button onClick={onBack} className="mb-2 text-sm font-medium text-blue-700">← Owner-operator options</button>
+      <div className="mb-3 rounded-2xl bg-violet-600 p-4 text-white shadow">
+        <div className="text-sm text-violet-100">🤝 Owner-operator · {mode === 'out' ? 'Check OUT' : 'Check IN'}</div>
+        <div className="text-2xl font-bold">{OO_TEXT[oo][mode]}</div>
+        <div className="text-sm text-violet-100">Which is his truck?</div>
+      </div>
+      <Input placeholder="Truck number, company or plate…" value={filter} onChange={(e) => setFilter(e.target.value)} className="mb-3 text-lg" inputMode="search" />
+      {loading ? <Spinner /> : (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {ownerOp.map((u) => (
+            <button key={u.id} onClick={() => onPick(u.id)} className="rounded-xl border border-violet-200 bg-white p-4 text-left shadow-sm transition hover:border-violet-500 active:scale-[0.98]">
+              <div className="text-2xl font-bold text-slate-900">{u.unit_number}</div>
+              <div className="mt-1 text-xs text-slate-500">{u.company || 'Owner-operator'}{u.plate ? ` · ${u.plate}` : ''}</div>
+              <div className="mt-2">{u.current_driver ? <Badge tone="gray">Out · {u.current_driver}</Badge> : <Badge tone="green">In the yard / not out</Badge>}</div>
+            </button>
+          ))}
+          <button onClick={() => { setAdd(true); setF((x: any) => ({ ...x, unit_number: filter.trim() })); }} className="rounded-xl border-2 border-dashed border-violet-300 bg-violet-50 p-4 text-left text-violet-800 transition hover:border-violet-500">
+            <div className="text-xl font-bold">➕ His truck is not in the list</div><div className="mt-1 text-sm">Add it — takes 10 seconds</div>
+          </button>
+        </div>
+      )}
+      {add && (
+        <Card title="Add his truck" className="mt-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Truck number" required><Input value={f.unit_number} onChange={(e) => setF({ ...f, unit_number: e.target.value })} placeholder="e.g. 4521 or his truck name" /></Field>
+            <Field label="Company" required><Input value={f.company} onChange={(e) => setF({ ...f, company: e.target.value })} placeholder="His company name" /></Field>
+            <Field label="Plate"><Input value={f.plate} onChange={(e) => setF({ ...f, plate: e.target.value.toUpperCase() })} /></Field>
+            <Field label="Plate state"><Input value={f.plate_state} maxLength={2} onChange={(e) => setF({ ...f, plate_state: e.target.value.toUpperCase() })} placeholder="IL" /></Field>
+            <Field label="Make" className="sm:col-span-2"><Input value={f.make} onChange={(e) => setF({ ...f, make: e.target.value })} placeholder="Freightliner, Volvo…" /></Field>
+          </div>
+          <ErrorBox error={err} />
+          <div className="mt-3 flex gap-2"><Button loading={busy} disabled={!f.unit_number.trim() || f.company.trim().length < 2} onClick={save}>Add and continue</Button><Button variant="secondary" onClick={() => setAdd(false)}>Cancel</Button></div>
+        </Card>
       )}
     </div>
   );
