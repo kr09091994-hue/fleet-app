@@ -156,10 +156,10 @@ export function FuelPage() {
 
   const all = data?.units || [];
   const isActive = (u: any) => u.gallons != null || (u.miles || 0) > 0;
-  const counts = useMemo(() => ({ company: all.filter((u: any) => u.unit_category === 'company').length, investor: all.filter((u: any) => u.unit_category === 'investor').length, active: all.filter(isActive).length, owned: all.filter((u: any) => u.ownership === 'owned').length, leased: all.filter((u: any) => u.ownership !== 'owned').length, all: all.length }), [all]);
+  const counts = useMemo(() => ({ company: all.filter((u: any) => u.unit_category === 'company').length, investor: all.filter((u: any) => u.unit_category === 'investor').length, inactive: all.filter((u: any) => u.status === 'inactive').length, active: all.filter(isActive).length, owned: all.filter((u: any) => u.ownership === 'owned').length, leased: all.filter((u: any) => u.ownership !== 'owned').length, all: all.length }), [all]);
   const units = useMemo(() => {
     const s = search.trim().toLowerCase();
-    let r = all.filter((u: any) => (own === 'all' || (own === 'company' || own === 'investor' ? u.unit_category === own : own === 'active' ? isActive(u) : own === 'owned' ? u.ownership === 'owned' : u.ownership !== 'owned'))
+    let r = all.filter((u: any) => (own === 'all' || (own === 'company' || own === 'investor' ? u.unit_category === own : own === 'inactive' ? u.status === 'inactive' : own === 'active' ? isActive(u) : own === 'owned' ? u.ownership === 'owned' : u.ownership !== 'owned'))
       && (!s || u.unit_number.toLowerCase().includes(s) || (u.driver || '').toLowerCase().includes(s)));
     const by: Record<string, (a: any, b: any) => number> = {
       gallons: (a, b) => (b.gallons ?? -1) - (a.gallons ?? -1),
@@ -216,7 +216,7 @@ export function FuelPage() {
             <div className="mt-1 text-xs">You can still type the gallons for each truck (tap ✎).</div>
           </div>}
           <div className="flex flex-wrap items-center gap-2">
-            <Chips value={own} onChange={setOwn} options={[{ value: 'active', label: `🚚 Trucks that drove (${counts.active})` }, { value: 'company', label: `👷 Company trucks (${counts.company})` }, { value: 'investor', label: `💼 Investors (${counts.investor})` }, { value: 'owned', label: `Owned (${counts.owned})` }, { value: 'leased', label: `Leased (${counts.leased})` }, { value: 'all', label: `All trucks (${counts.all})` }]} />
+            <Chips value={own} onChange={setOwn} options={[{ value: 'active', label: `🚚 Trucks that drove (${counts.active})` }, { value: 'company', label: `👷 Company trucks (${counts.company})` }, { value: 'investor', label: `💼 Investors (${counts.investor})` }, { value: 'inactive', label: `💤 Inactive (${counts.inactive})` }, { value: 'owned', label: `Owned (${counts.owned})` }, { value: 'leased', label: `Leased (${counts.leased})` }, { value: 'all', label: `All trucks (${counts.all})` }]} />
             <Chips value={sort} onChange={setSort} options={[{ value: 'gallons', label: 'Most gallons' }, { value: 'mpg', label: 'Worst MPG' }, { value: 'miles', label: 'Most miles' }, { value: 'unit', label: 'Unit #' }]} />
             <div className="ml-auto flex w-full items-center gap-2 sm:w-auto">
               <div className="min-w-0 flex-1 sm:w-72 sm:flex-none"><SearchBox value={search} onChange={setSearch} placeholder="Unit or driver…" /></div>
