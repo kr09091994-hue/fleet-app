@@ -20,6 +20,12 @@ import { Account, Settings } from './pages/Settings';
 import { MedicalCardsPage } from './pages/MedicalCards';
 import { YardMapPage } from './pages/YardMap';
 
+/** One Yard page: the map for the office, the yard-check list for people who only do yard checks. */
+function YardHome() {
+  const { can } = useAuth();
+  return can('board.view') ? <YardMapPage /> : <YardHistory />;
+}
+
 type R = [string, (p: Record<string, string>) => React.ReactNode, string?];
 const ROUTES: R[] = [
   ['/', () => <Dashboard />],
@@ -31,7 +37,7 @@ const ROUTES: R[] = [
   ['/drivers', () => <Drivers />, 'drivers.view'],
   ['/drivers/:id', (p) => <DriverDetail key={p.id} id={p.id} />],
   ['/medical-cards', () => <MedicalCardsPage />, 'drivers.view'],
-  ['/yard', () => <YardMapPage />, 'board.view'],
+  ['/yard', () => <YardHome />],
   ['/defects', () => <DefectsList />, 'defects.viewAll'],
   ['/defects/:id', (p) => <DefectDetail key={p.id} id={p.id} />],
   ['/shop', () => <ShopPage />, 'board.view'],
@@ -40,7 +46,7 @@ const ROUTES: R[] = [
   ['/work-orders/:id', (p) => <WorkOrderDetail key={p.id} id={p.id} />, 'workorders.view'],
   ['/pm', () => <PmBoard />, 'pm.view'],
   ['/inspections/:id', (p) => <InspectionForm key={p.id} id={p.id} />, 'pm.view'],
-  ['/yard', () => <YardHistory />],
+  ['/yard/checks', () => <YardHistory />, 'yard.view'],
   ['/yard/new', () => <YardCheckNew />, 'yard.submit'],
   ['/yard/:id', (p) => <YardDetail key={p.id} id={p.id} />, 'yard.view'],
   ['/invoices', () => <InvoicesList />, 'invoices.view'],
