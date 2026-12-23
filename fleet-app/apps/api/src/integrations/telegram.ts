@@ -82,6 +82,99 @@ export async function pollCheckinUpdates() {
   }
 }
 
+// ── Alerts bot: Samsara / Motive violations (with dashcam video) and device disconnects, in their own group ──
+export const alertsBotEnabled = () => !!config.telegram.alertsToken;
+async function callAlerts(method: string, body: Record<string, unknown> | FormData) {
+  let r: Response | undefined;
+  for (let i = 0; i < 3; i++) {
+    try {
+      r = await fetch(`https://api.telegram.org/bot${config.telegram.alertsToken}/${method}`, body instanceof FormData
+        ? { method: 'POST', body, signal: AbortSignal.timeout(120_000) }
+        : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
+      break;
+    } catch (e) { if (i === 2) throw e; await new Promise((res) => setTimeout(res, 1500 * (i + 1))); }
+  }
+  const j: any = await r!.json().catch(() => ({}));
+  if (!j.ok) throw new Error(`Telegram (alerts bot) ${method}: ${j.description || r!.status}`);
+  return j.result;
+}
+async function sendAlertText(chatId: number | string, text: string) {
+  for (let i = 0; i < text.length; i += 3900) await callAlerts('sendMessage', { chat_id: chatId, text: text.slice(i, i + 3900), parse_mode: 'HTML', disable_web_page_preview: true });
+}
+let alertsBotName: string | null = null;
+export async function alertsBotUsername() {
+  if (!alertsBotEnabled()) return null;
+  if (!alertsBotName) alertsBotName = (await callAlerts('getMe', {}).catch(() => null))?.username ?? null;
+  return alertsBotName;
+}
+/** Download a dashcam clip (Samsara / Motive links) so it can be uploaded to Telegram as a playable video. */
+async function fetchClip(url: string): Promise<Blob | null> {
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+    if (!r.ok) return null;
+    const b = await r.arrayBuffer();
+    return b.byteLength > 0 && b.byteLength < 48 * 1024 * 1024 ? new Blob([b], { type: 'video/mp4' }) : null;
+  } catch { return null; }
+}
+/** Send to every chat linked to the alerts bot: the message, with the road + driver camera videos when given. Never throws. */
+export async function sendAlert(text: string, videos: string[] = []) {
+  if (!alertsBotEnabled()) return 0;
+  const chats = await q(`SELECT chat_id FROM telegram_alert_chats WHERE active`);
+  if (!chats.length) return 0;
+  const clips = await Promise.all(videos.slice(0, 2).map((u) => fetchClip(u)));
+  let sent = 0;
+  for (const c of chats) {
+    try {
+      if (clips[0]) {
+        const fd = new FormData();
+        fd.set('chat_id', String(c.chat_id)); fd.set('caption', text.slice(0, 1024)); fd.set('parse_mode', 'HTML'); fd.set('supports_streaming', 'true');
+        fd.set('video', clips[0], 'road-camera.mp4');
+        await callAlerts('sendVideo', fd);
+        if (text.length > 1024) await sendAlertText(c.chat_id, text.slice(1024));
+        if (clips[1]) {
+          const fd2 = new FormData();
+          fd2.set('chat_id', String(c.chat_id)); fd2.set('caption', '👤 Driver camera'); fd2.set('supports_streaming', 'true'); fd2.set('video', clips[1], 'driver-camera.mp4');
+          await callAlerts('sendVideo', fd2).catch((e) => console.error('[telegram alerts] driver video', (e as Error).message));
+        }
+      } else {
+        // Clip could not be downloaded: send the text with the video links.
+        const links = videos.map((u, i) => `🎥 <a href="${u.replace(/&/g, '&amp;').replace(/"/g, '%22')}">${i === 0 ? 'Road camera video' : 'Driver camera video'}</a>`).join('\n');
+        await sendAlertText(c.chat_id, text + (links ? `\n${links}` : ''));
+      }
+      sent++;
+    } catch (e) { console.error(`[telegram alerts] chat …${String(c.chat_id).slice(-4)}:`, (e as Error).message); }
+  }
+  return sent;
+}
+let alertsOffset = 0;
+/** The alerts bot only needs "/start CODE" (link this chat) and /help. */
+export async function pollAlertsUpdates() {
+  if (!alertsBotEnabled()) return;
+  const off = Number((await one(`SELECT value FROM settings WHERE key = 'telegram_alerts_offset'`))?.value ?? 0) || alertsOffset;
+  const updates: any[] = await callAlerts('getUpdates', { offset: off, timeout: 0, allowed_updates: ['message'] });
+  for (const u of updates) {
+    alertsOffset = u.update_id + 1;
+    await q(`INSERT INTO settings (key, value) VALUES ('telegram_alerts_offset', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [JSON.stringify(alertsOffset)]);
+    const m = u.message;
+    if (!m?.text || !m.chat || (m.date && Date.now() / 1000 - m.date > 120)) continue;
+    const chatId: number = m.chat.id;
+    const [cmdRaw, ...args] = m.text.trim().split(/\s+/);
+    const cmd = cmdRaw.toLowerCase().replace(/@\w+$/, '');
+    const name = m.chat.title || [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ') || String(chatId);
+    const linked = await one(`SELECT 1 FROM telegram_alert_chats WHERE chat_id = $1 AND active`, [chatId]);
+    try {
+      if (cmd === '/start') {
+        if (linked) { await sendAlertText(chatId, '✅ This chat is already linked. Samsara and Motive alerts come here.'); continue; }
+        const code = (await one(`SELECT value FROM settings WHERE key = 'telegram_link_code'`))?.value;
+        if (!code || args[0] !== code) { await sendAlertText(chatId, '🔒 This bot is private to Atlantic Union.\nTo link this chat, send:\n<code>/start CODE</code>\nThe code is in the Fleet App under <b>Settings → Telegram</b>.'); continue; }
+        await q(`INSERT INTO telegram_alert_chats (chat_id, name) VALUES ($1, $2) ON CONFLICT (chat_id) DO UPDATE SET active = true, name = EXCLUDED.name, linked_at = now()`, [chatId, name]);
+        await audit(pool, { user: null, ip: 'telegram' }, 'telegram_alert_chats', null, 'create', null, { chat_id: chatId, name });
+        await sendAlertText(chatId, '✅ Linked! Samsara and Motive alerts will come here:\n🚨 stop sign, red light, phone, seat belt, distraction, drowsiness, collision, unsafe lane change, severe speeding — with the dashcam video\n⏱ HOS violations\n🔌 ELD / gateway unplugged and back online');
+      } else if (cmd === '/help' && linked) await sendAlertText(chatId, '🚨 This bot sends Samsara and Motive alerts from the Fleet App: driving violations with video, HOS violations and device disconnects.');
+    } catch (e) { console.error('[telegram alerts]', (e as Error).message); }
+  }
+}
+
 let botName: string | null = null;
 /** The bot's @username (asked from Telegram once). */
 export async function botUsername() {

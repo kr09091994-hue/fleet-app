@@ -176,7 +176,7 @@ export async function syncMotiveSafety() {
     if (!s.samsara_import_types.includes('safety')) return;
     const from = await lastSync('motive_safety', 7);
     const dc = new Map<string, string | null>(), uc = new Map<string, string | null>();
-    for await (const ev of paged('/v2/driver_performance_events', 'driver_performance_events', 'driver_performance_event', { start_date: ymd(from), end_date: ymd(Date.now() + 86400_000) })) {
+    for await (const ev of paged('/v2/driver_performance_events', 'driver_performance_events', 'driver_performance_event', { start_date: ymd(from), end_date: ymd(Date.now() + 86400_000), media_required: 'true' })) {
       if (!ev?.id || !ev.type) continue;
       const label = MOTIVE_TYPES[ev.type] ?? String(ev.type).replace(/_/g, ' ').replace(/^./, (c: string) => c.toUpperCase());
       const speed = kph2mph(ev.max_speed ?? ev.start_speed);
@@ -186,6 +186,22 @@ export async function syncMotiveSafety() {
         description: [label, ev.location, speed ? `${speed} mph` : null, ev.camera_media?.available ? '🎥 video in Motive' : null].filter(Boolean).join(' · '), raw: { ...ev, m_gps_lat: undefined, m_gps_lon: undefined, m_gps_heading: undefined, m_speed: undefined, m_accel: undefined, m_av_x: undefined } });
     }
   });
+}
+
+/** Fresh dashcam links for one Motive event (Motive's links expire after a while). */
+export async function motiveEventVideo(raw: any): Promise<{ forward: string | null; inward: string | null } | null> {
+  if (!raw?.id) return null;
+  const t = Date.parse(raw.start_time ?? raw.end_time ?? '');
+  if (!Number.isFinite(t)) return null;
+  const params: Record<string, string> = { start_date: ymd(t - 86400_000), end_date: ymd(t + 86400_000), media_required: 'true' };
+  if (raw.vehicle?.id) params['vehicle_ids[]'] = String(raw.vehicle.id);
+  for await (const ev of paged('/v2/driver_performance_events', 'driver_performance_events', 'driver_performance_event', params)) {
+    if (String(ev?.id) !== String(raw.id)) continue;
+    const v = ev.camera_media?.downloadable_videos;
+    if (!v) return null;
+    return { forward: v.front_facing_enhanced_url || v.front_facing_plain_url || v.dual_facing_enhanced_url || null, inward: v.driver_facing_plain_url || null };
+  }
+  return null;
 }
 
 export async function syncMotiveSpeeding() {

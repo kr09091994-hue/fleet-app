@@ -253,14 +253,13 @@ export async function upsertEvent(e: EventIn, db: Db = pool) {
   return row;
 }
 
-// Violations go to the Telegram group right away (Samsara and Motive alike). Only new ones (last 6 hours), so a first import does not flood the chat.
+// Violations go to the alerts Telegram group (Samsara and Motive alike), with the dashcam video. Only new ones (last 6 hours), so a first import does not flood the chat.
 const TG_VIOLATION = /stop sign|rolling|red light|phone|mobile|seat ?belt|distract|drows|collision|crash|unsafe lane|severe speeding|^hos/i;
 async function telegramViolation(row: any, db: Db) {
   if (Date.now() - Date.parse(row.occurred_at) > 6 * 3600_000) return;
   // Engine fault codes stay in the app (they repeat every day while the light is on); violations go to Telegram.
   if (!(row.category === 'hos' || row.category === 'device' || (row.category === 'safety' && TG_VIOLATION.test(row.event_type || '')))) return;
-  const { broadcast, telegramEnabled } = await import('./telegram.js');
-  if (!telegramEnabled()) return;
+  const { publicBase } = await import('./telegram.js');
   const x = await one(`SELECT e.unit_number, d.name AS driver FROM samsara_events s LEFT JOIN equipment e ON e.id = s.equipment_id LEFT JOIN drivers d ON d.id = s.driver_id WHERE s.id = $1`, [row.id], db);
   const esc = (t: any) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const when = new Date(row.occurred_at).toLocaleString('en-US', { timeZone: config.timezone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -271,8 +270,9 @@ async function telegramViolation(row: any, db: Db) {
     + `🕒 ${when}\n`
     + (row.address ? `📍 ${esc(row.address)}\n` : row.lat ? `📍 https://maps.google.com/?q=${row.lat},${row.lng}\n` : '')
     + (row.description && row.description !== row.event_type ? `ℹ️ ${esc(row.description)}\n` : '')
-    + `📡 ${src} · ${config.appUrl}/alerts?id=${row.id}`;
-  await broadcast(text, db);
+    + `📡 ${src} · ${publicBase()}/alerts?id=${row.id}`;
+  // Not to the PM service group: it waits for the dashcam video, then goes to the alerts group (services/alertsTelegram.ts).
+  await q(`UPDATE samsara_events SET tg_state = 'pending', tg_text = $2, tg_queued_at = now() WHERE id = $1 AND tg_state IS NULL`, [row.id, text], db);
 }
 
 async function idsFor(vehicleId?: string, driverId?: string) {
