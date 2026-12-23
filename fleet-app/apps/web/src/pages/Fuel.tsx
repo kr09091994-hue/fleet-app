@@ -12,6 +12,7 @@ const usd = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleStr
 const addDays = (ymd: string, d: number) => { const t = new Date(ymd + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + d); return t.toISOString().slice(0, 10); };
 const fmtDay = (ymd: string, year = false) => new Date(ymd + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(year ? { year: 'numeric' } : {}), timeZone: 'UTC' });
 const weekText = (w: string) => `${fmtDay(w)} – ${fmtDay(addDays(w, 6), true)}`;
+const CAT: Record<string, string> = { company: 'Company truck', investor: 'Investor', owner_operator: 'Owner-operator' };
 const OWN: Record<string, string> = { owned: 'Company', leased: 'Leased', owner_operator: 'Owner-op' };
 
 function GallonsCell({ u, week, onSaved }: { u: any; week: string; onSaved: () => void }) {
@@ -155,10 +156,10 @@ export function FuelPage() {
 
   const all = data?.units || [];
   const isActive = (u: any) => u.gallons != null || (u.miles || 0) > 0;
-  const counts = useMemo(() => ({ active: all.filter(isActive).length, owned: all.filter((u: any) => u.ownership === 'owned').length, leased: all.filter((u: any) => u.ownership !== 'owned').length, all: all.length }), [all]);
+  const counts = useMemo(() => ({ company: all.filter((u: any) => u.unit_category === 'company').length, investor: all.filter((u: any) => u.unit_category === 'investor').length, active: all.filter(isActive).length, owned: all.filter((u: any) => u.ownership === 'owned').length, leased: all.filter((u: any) => u.ownership !== 'owned').length, all: all.length }), [all]);
   const units = useMemo(() => {
     const s = search.trim().toLowerCase();
-    let r = all.filter((u: any) => (own === 'all' || (own === 'active' ? isActive(u) : own === 'owned' ? u.ownership === 'owned' : u.ownership !== 'owned'))
+    let r = all.filter((u: any) => (own === 'all' || (own === 'company' || own === 'investor' ? u.unit_category === own : own === 'active' ? isActive(u) : own === 'owned' ? u.ownership === 'owned' : u.ownership !== 'owned'))
       && (!s || u.unit_number.toLowerCase().includes(s) || (u.driver || '').toLowerCase().includes(s)));
     const by: Record<string, (a: any, b: any) => number> = {
       gallons: (a, b) => (b.gallons ?? -1) - (a.gallons ?? -1),
@@ -215,7 +216,7 @@ export function FuelPage() {
             <div className="mt-1 text-xs">You can still type the gallons for each truck (tap ✎).</div>
           </div>}
           <div className="flex flex-wrap items-center gap-2">
-            <Chips value={own} onChange={setOwn} options={[{ value: 'active', label: `🚚 Trucks that drove (${counts.active})` }, { value: 'owned', label: `Owned (${counts.owned})` }, { value: 'leased', label: `Leased (${counts.leased})` }, { value: 'all', label: `All trucks (${counts.all})` }]} />
+            <Chips value={own} onChange={setOwn} options={[{ value: 'active', label: `🚚 Trucks that drove (${counts.active})` }, { value: 'company', label: `👷 Company trucks (${counts.company})` }, { value: 'investor', label: `💼 Investors (${counts.investor})` }, { value: 'owned', label: `Owned (${counts.owned})` }, { value: 'leased', label: `Leased (${counts.leased})` }, { value: 'all', label: `All trucks (${counts.all})` }]} />
             <Chips value={sort} onChange={setSort} options={[{ value: 'gallons', label: 'Most gallons' }, { value: 'mpg', label: 'Worst MPG' }, { value: 'miles', label: 'Most miles' }, { value: 'unit', label: 'Unit #' }]} />
             <div className="ml-auto flex w-full items-center gap-2 sm:w-auto">
               <div className="min-w-0 flex-1 sm:w-72 sm:flex-none"><SearchBox value={search} onChange={setSearch} placeholder="Unit or driver…" /></div>
@@ -224,7 +225,7 @@ export function FuelPage() {
           </div>
           <Card pad={false}>
             <Table rows={units} onRow={(u: any) => setOpen(u)} empty="No trucks." cols={[
-              { key: 'unit_number', header: 'Unit', mobile: 'title', render: (u: any) => <div><b className="text-base">{u.unit_number}</b><div className="text-xs text-slate-500">{[u.year, u.make].filter(Boolean).join(' ') || '—'} · {OWN[u.ownership] || u.ownership}{u.company ? ` · ${u.company}` : ''}</div></div> },
+              { key: 'unit_number', header: 'Unit', mobile: 'title', render: (u: any) => <div><b className="text-base">{u.unit_number}</b><div className="text-xs text-slate-500">{[u.year, u.make].filter(Boolean).join(' ') || '—'} · {CAT[u.unit_category] || OWN[u.ownership] || u.ownership}{u.company ? ` · ${u.company}` : ''}</div></div> },
               { key: 'driver', header: 'Driver', render: (u: any) => <span className="text-sm">{u.driver || <span className="text-slate-400">—</span>}</span> },
               { key: 'miles', header: 'Miles', render: (u: any) => <span className="tabular-nums">{n0(u.miles)}</span> },
               { key: 'gallons', header: 'Gallons', render: (u: any) => <GallonsCell u={u} week={data.week} onSaved={reload} /> },
