@@ -297,14 +297,14 @@ export function registerMaintenance(r: Router) {
   const invSchema = z.object({
     vendor_id: z.string().uuid(), invoice_number: z.string().trim().min(1).max(60), invoice_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick the invoice date'),
     equipment_id: z.string().uuid().optional().nullable(), odometer: zOptInt, work_description: zOptStr,
-    parts_cents: z.number().int().min(0).default(0), labor_cents: z.number().int().min(0).default(0), tax_cents: z.number().int().min(0).default(0), other_cents: z.number().int().min(0).default(0),
+    parts_cents: z.number().int().min(0).default(0), labor_cents: z.number().int().min(0).default(0), tax_cents: z.number().int().min(0).default(0), other_cents: z.number().int().min(-100_000_000).default(0),
     total_cents: z.number().int().min(1, 'Total is required'), due_date: zOptDate, warranty_claim: z.boolean().optional(),
     work_order_id: z.string().uuid().optional().nullable(), file_ids: z.array(z.string().uuid()).optional(),
     duplicate_override_reason: zOptStr,
     service_type: z.enum(['shop', 'road_service', 'other']).optional(), service_location: zOptStr,
     parts_description: zOptStr, notes: zOptStr,
     items: z.array(z.object({ category: zOptStr, kind: z.enum(['part', 'labor', 'fee', 'other']).optional(), description: z.string().trim().min(1).max(300),
-      qty: z.number().min(0).max(100000).optional().nullable(), unit_cents: z.number().int().min(0).optional().nullable(), amount_cents: z.number().int().min(0).optional().nullable() })).max(100).optional(),
+      qty: z.number().min(0).max(100000).optional().nullable(), unit_cents: z.number().int().min(-100_000_000).optional().nullable(), amount_cents: z.number().int().min(-100_000_000).optional().nullable() })).max(100).optional(),
   });
   r.get('/api/invoices/ai-status', perm('invoices.enter'), async () => ({ enabled: (await import('../integrations/ai.js')).aiEnabled() }));
 
@@ -346,7 +346,7 @@ export function registerMaintenance(r: Router) {
 
   // ── Repair price check ──
   const itemSchema = z.object({ category: zOptStr, kind: z.enum(['part', 'labor', 'fee', 'other']).optional(), description: z.string().trim().min(1).max(300),
-    qty: z.number().min(0).optional().nullable(), unit_cents: z.number().int().min(0).optional().nullable(), amount_cents: z.number().int().min(0).optional().nullable() });
+    qty: z.number().min(0).optional().nullable(), unit_cents: z.number().int().min(-100_000_000).optional().nullable(), amount_cents: z.number().int().min(-100_000_000).optional().nullable() });
   r.post('/api/repair-prices/check', perm('invoices.enter'), async (ctx) => {
     const b = z.object({ items: z.array(itemSchema).max(100), service_type: zOptStr, vendor_id: z.string().uuid().optional().nullable(), invoice_id: z.string().uuid().optional().nullable() }).parse(ctx.body);
     const { checkItems } = await import('../services/repairPrices.js');
