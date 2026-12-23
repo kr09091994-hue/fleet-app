@@ -230,8 +230,17 @@ type EventIn = { samsara_event_id: string; event_type: string; category: string;
 /** Event types we do not collect at all (owner's choice). */
 const IGNORED_EVENT_TYPES = /obstruct/i;
 
+/** The driver who had this truck checked out at time `at` (last check-out before it, with no check-in in between). */
+export async function driverOnTruck(equipmentId: string, at: string, db: Db = pool): Promise<string | null> {
+  const r = await one(`SELECT type, driver_id FROM check_events WHERE equipment_id = $1 AND deleted_at IS NULL AND occurred_at <= $2
+      ORDER BY occurred_at DESC LIMIT 1`, [equipmentId, at], db);
+  return r?.type === 'out' ? r.driver_id : null;
+}
+
 export async function upsertEvent(e: EventIn, db: Db = pool) {
   if (IGNORED_EVENT_TYPES.test(e.event_type || '')) return null; // e.g. Camera Obstruction — not wanted
+  // No driver from the ELD (e.g. nobody logged in on Motive): use who had the truck checked out at that time.
+  if (!e.driver_id && e.equipment_id && e.occurred_at) e.driver_id = await driverOnTruck(e.equipment_id, e.occurred_at, db);
   const row = await one(`INSERT INTO samsara_events (samsara_event_id, event_type, category, severity, driver_id, equipment_id, occurred_at, lat, lng, address, description, video_url, raw)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (samsara_event_id) DO NOTHING RETURNING *`,
     [e.samsara_event_id, e.event_type, e.category, e.severity, e.driver_id ?? null, e.equipment_id ?? null, e.occurred_at, e.lat ?? null, e.lng ?? null, e.address ?? null, e.description ?? null, e.video_url ?? null, e.raw ?? null], db);
