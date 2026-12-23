@@ -9,7 +9,7 @@ import { checkinBotEnabled, dailyOilSummary, oilMileageUpdates, pollCheckinUpdat
 import { getSettings } from '../services/settings.js';
 import { collectFuelWeeks } from '../services/fuel.js';
 
-const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106, telegram_poll: 9107, telegram_checkin_poll: 9111, telegram_daily: 9108, motive_fast: 9109, motive_full: 9110, fuel_weekly: 9112 };
+const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106, telegram_poll: 9107, telegram_checkin_poll: 9111, telegram_daily: 9108, motive_fast: 9109, motive_full: 9110, fuel_weekly: 9112, device_watch: 9113 };
 
 async function withLock(name: string, fn: () => Promise<void>) {
   const client = await pool.connect();
@@ -163,6 +163,8 @@ export function startScheduler() {
     every(config.motive.pollSeconds * 1000, 'motive_fast', async () => { await runMotiveSync('fast'); }, 15_000);
     every(6 * 3600_000, 'motive_full', async () => { await runMotiveSync('all'); }, 25_000);
   }
+  // Samsara / Motive device unplugged → alert + Telegram (every 5 minutes, after the data syncs).
+  if (samsaraEnabled() || motiveEnabled()) every(5 * 60_000, 'device_watch', async () => { const { runDeviceWatch } = await import('../services/deviceWatch.js'); await runDeviceWatch(); }, 120_000);
   console.log(`[jobs] motive: ${motiveEnabled() ? 'live' : 'off'}`);
   console.log(`[jobs] scheduler started (samsara: ${samsaraEnabled() ? 'live' : config.samsara.demoMode ? 'demo' : 'off'})`);
 }
