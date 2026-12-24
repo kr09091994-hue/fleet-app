@@ -6,6 +6,7 @@ import { useApi } from '../lib/hooks';
 import { Link, navigate } from '../lib/router';
 import { Badge, Button, Card, ErrorBox, Field, Input, Loadable, Modal, PageHeader, Select, StatusBadge, Textarea, cx } from '../components/ui';
 import { SendToShopModal } from './Shop';
+import { TruckRenderer, loadTruckModel, projectPoint, type Cam, type TruckInst } from '../lib/truckGl';
 
 // The lot, in the picture's own pixels (983 × 1280). 119–130: blue numbered spots; 131–138: left row above them;
 // 139–153: top row; 154–170: right row. The shop is the building at the bottom; ENTER bottom right, EXIT bottom left.
@@ -447,8 +448,19 @@ function unitLook(u: any) {
   return { trailer, inactive, accent, tag };
 }
 
+/** Where a tractor sits inside a footprint: centre, heading (0 = nose right, π/2 = nose down) and length. */
+function truckPlace(x: number, y: number, w: number, d: number, cabAt: 'right' | 'left' | 'bottom') {
+  const horiz = cabAt !== 'bottom';
+  const spotL = horiz ? w : d, spotW = horiz ? d : w;
+  const W2 = Math.max(18, spotW - 6);
+  const L = Math.min(spotL - 6, W2 * 2.75);
+  if (cabAt === 'right') return { x: x + w - 3 - L / 2, y: y + d / 2, heading: 0, len: L };
+  if (cabAt === 'left') return { x: x + 3 + L / 2, y: y + d / 2, heading: Math.PI, len: L };
+  return { x: x + w / 2, y: y + d - 3 - L / 2, heading: Math.PI / 2, len: L };
+}
+
 /** A truck (cab + chassis) or a trailer (long box) inside a footprint. `cabAt` = which end faces the driving lane. */
-function Vehicle3({ u, x, y, w, d, cabAt, onClick }: { u: any; x: number; y: number; w: number; d: number; cabAt: 'right' | 'left' | 'bottom'; onClick: () => void }) {
+function Vehicle3({ u, x, y, w, d, cabAt, onClick, gl }: { u: any; x: number; y: number; w: number; d: number; cabAt: 'right' | 'left' | 'bottom'; onClick: () => void; gl?: boolean }) {
   const { trailer, inactive, accent, tag } = unitLook(u);
   const title = `${trailer ? 'Trailer' : 'Truck'} ${u.unit_number}${tag ? ' · ' + tag : ''}`;
   const op = inactive ? 0.75 : 1;
@@ -457,6 +469,8 @@ function Vehicle3({ u, x, y, w, d, cabAt, onClick }: { u: any; x: number; y: num
     return <div style={{ opacity: op, transformStyle: 'preserve-3d' }}><Box3 {...box} h={34} title={title} onClick={onClick}
       top={{ bg: '#f8fafc' }} side={{ bg: '#dfe4ea', border: `6px solid ${accent}` }} front={{ bg: '#cfd6de', border: `6px solid ${accent}` }} /></div>;
   }
+  // Real 3D truck drawn by WebGL on top: here only an invisible spot you can tap.
+  if (gl) return <div title={title} onClick={onClick} style={{ position: 'absolute', left: x, top: y, width: w, height: d, cursor: 'pointer' }} />;
   // A real-looking tractor (Freightliner Cascadia shape): bumper, grille + headlights, sloped hood, raked windshield,
   // cab, tall sleeper with roof fairing, fuel tanks, mirrors, frame with fifth wheel, 3 axles. Built nose-to-the-right
   // in its own space, then turned so the nose faces the driving lane.
@@ -552,6 +566,50 @@ function Yard3D({ spots, bySpot, shopUnits, moving, ghosts, now, focus, onOpen }
   useEffect(() => { try { localStorage.setItem('yard:3d:rot', String(rot)); } catch { /* */ } }, [rot]);
   const scale = (cw / W) * 0.78;
   const height = Math.max(420, Math.min(cw * 1.05, 900));
+  // The camera eases to rot/tilt in JS (not a CSS transition) so the WebGL trucks turn exactly with the floor.
+  const [view, setView] = useState({ rot, tilt });
+  useEffect(() => {
+    if (drag.current) { setView({ rot, tilt }); return; }
+    let raf = 0; const t0 = performance.now(); const from = { ...view };
+    const step = (t: number) => { const k = Math.min(1, (t - t0) / 450), e = 1 - Math.pow(1 - k, 3);
+      setView({ rot: from.rot + (rot - from.rot) * e, tilt: from.tilt + (tilt - from.tilt) * e }); if (k < 1) raf = requestAnimationFrame(step); };
+    raf = requestAnimationFrame(step); return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rot, tilt]);
+  // Real 3D trucks (the Meshy model) with WebGL; if the device can't do WebGL the drawn trucks stay.
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const glr = useRef<TruckRenderer | null>(null);
+  const [gl, setGl] = useState(false);
+  useEffect(() => {
+    let off = false;
+    try { glr.current = new TruckRenderer(canvasRef.current!); } catch { return; }
+    loadTruckModel().then((m) => glr.current!.setModel(m)).then(() => { if (!off) setGl(true); }).catch(() => { glr.current = null; });
+    return () => { off = true; };
+  }, []);
+  const cam: Cam = { rot: view.rot, tilt: view.tilt, scale, W, H, P: 2400, cw, ch: height };
+  const trucksGl: TruckInst[] = [];
+  if (gl) {
+    for (const n of spots) {
+      const u = bySpot.get(n); if (!u || moving.has(u.id) || isTrailer(u)) continue;
+      const s = spotGeo(n); const lk = unitLook(u);
+      trucksGl.push({ ...truckPlace(s.x, s.y, s.w, s.h, s.side === 'L' ? 'right' : s.side === 'R' ? 'left' : 'bottom'), ring: lk.tag ? lk.accent : focus === u.unit_number ? '#facc15' : undefined });
+    }
+    shopUnits.slice(0, 12).forEach((u, i) => { if (moving.has(u.id) || isTrailer(u)) return; const b = shopSlot(i); trucksGl.push(truckPlace(b.x, b.y, b.w, b.h, 'right')); });
+    for (const g of ghosts) {
+      if (now < g.start || g.trailer) continue;
+      const t = Math.min(1, Math.max(0, (now - g.start) / g.dur));
+      const a = pointOn(g.pts, t).p, b = pointOn(g.pts, Math.min(1, t + 0.01)).p;
+      trucksGl.push({ x: a.x, y: a.y, heading: Math.atan2(b.y - a.y, b.x - a.x) || 0, len: 92 });
+    }
+  }
+  useEffect(() => { glr.current?.render(cam, trucksGl); });
+  // labels drawn above the WebGL canvas, placed with the same camera maths
+  const tag = (key: string, mx: number, my: number, mz: number, text: string, color: string, sub?: string, onClick?: () => void, focused?: boolean) => {
+    const p = projectPoint(cam, mx, my, mz);
+    return <div key={key} onClick={onClick} style={{ position: 'absolute', left: p.x, top: p.y, transform: 'translate(-50%, -100%)', whiteSpace: 'nowrap', background: '#fff', border: `2px solid ${focused ? '#facc15' : color}`,
+      borderRadius: 999, padding: '1px 9px', fontSize: 13, fontWeight: 800, color: '#0f172a', boxShadow: '0 3px 8px rgba(0,0,0,.35)', lineHeight: '18px', cursor: onClick ? 'pointer' : undefined, pointerEvents: 'auto', zIndex: Math.round(1000 + p.depth) }}>
+      {text}{sub && <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 800, color, letterSpacing: 0.4 }}>{sub}</span>}</div>;
+  };
   const trees: Pt[] = [
     ...[90, 210, 330, 450, 570, 690, 810, 920].map((x) => ({ x, y: 32 })),
     ...[170, 320, 470, 620, 770, 920].map((y) => ({ x: 22, y })), ...[170, 320, 470, 620, 770, 920].map((y) => ({ x: 961, y })),
@@ -564,7 +622,7 @@ function Yard3D({ spots, bySpot, shopUnits, moving, ghosts, now, focus, onOpen }
       onPointerMove={(e) => { const d0 = drag.current; if (!d0 || !(e.buttons & 1)) return; setRot(d0.rot + (e.clientX - d0.x) * 0.35); setTilt(Math.max(0, Math.min(68, d0.tilt - (e.clientY - d0.y) * 0.25))); }}
       onPointerUp={() => { drag.current = null; }} onPointerLeave={() => { drag.current = null; }}>
       <div style={{ position: 'absolute', left: '50%', top: '50%', width: W, height: H, marginLeft: -W / 2, marginTop: -H / 2, transformStyle: 'preserve-3d',
-        transform: `scale(${scale}) rotateX(${tilt}deg) rotateZ(${rot}deg)`, transition: drag.current ? 'none' : 'transform .5s ease' }}>
+        transform: `scale(${scale}) rotateX(${view.tilt}deg) rotateZ(${view.rot}deg)` }}>
         {/* floor */}
         <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ position: 'absolute', inset: 0 }}>
           <YardBackground />
@@ -588,29 +646,41 @@ function Yard3D({ spots, bySpot, shopUnits, moving, ghosts, now, focus, onOpen }
         {spots.map((n) => {
           const u = bySpot.get(n); if (!u || moving.has(u.id)) return null;
           const s = spotGeo(n);
-          return <Vehicle3 key={n} u={u} x={s.x} y={s.y} w={s.w} d={s.h} cabAt={s.side === 'L' ? 'right' : s.side === 'R' ? 'left' : 'bottom'} onClick={() => onOpen(u)} />;
+          return <Vehicle3 key={n} u={u} gl={gl} x={s.x} y={s.y} w={s.w} d={s.h} cabAt={s.side === 'L' ? 'right' : s.side === 'R' ? 'left' : 'bottom'} onClick={() => onOpen(u)} />;
         })}
         {/* units in the shop */}
         {shopUnits.slice(0, 12).map((u, i) => { if (moving.has(u.id)) return null; const b = shopSlot(i);
-          return <Vehicle3 key={u.id} u={{ ...u, yard_ready: true, status: 'active' }} x={b.x} y={b.y} w={b.w} d={b.h} cabAt="right" onClick={() => onOpen(u)} />; })}
+          return <Vehicle3 key={u.id} gl={gl} u={{ ...u, yard_ready: true, status: 'active' }} x={b.x} y={b.y} w={b.w} d={b.h} cabAt="right" onClick={() => onOpen(u)} />; })}
         {/* moving trucks (status changes) */}
         {ghosts.map((g) => {
-          if (now < g.start) return null;
+          if (now < g.start || (gl && !g.trailer)) return null;
           const { p } = pointOn(g.pts, Math.min(1, Math.max(0, (now - g.start) / g.dur)));
           return <div key={g.id + g.start} style={{ transformStyle: 'preserve-3d' }}>
             <Box3 x={p.x - 30} y={p.y - 14} w={60} d={28} h={30} top={{ bg: '#fde047' }} side={{ bg: '#eab308' }} />
-            <Tag3 x={p.x} y={p.y} z={60} rot={rot} tilt={tilt} text={g.unit} color="#ca8a04" onClick={() => {}} />
+            {!gl && <Tag3 x={p.x} y={p.y} z={60} rot={view.rot} tilt={view.tilt} text={g.unit} color="#ca8a04" onClick={() => {}} />}
           </div>;
         })}
         {/* name tags */}
+        {labels && !gl && spots.map((n) => {
+          const u = bySpot.get(n); if (!u || moving.has(u.id)) return null;
+          const s = spotGeo(n); const c = center(s); const lk = unitLook(u);
+          return <Tag3 key={'tag' + n} x={c.x} y={c.y} z={lk.trailer ? 48 : 62} rot={view.rot} tilt={view.tilt} text={u.unit_number} sub={lk.tag} color={lk.accent} focus={focus === u.unit_number} onClick={() => onOpen(u)} />;
+        })}
+        {labels && !gl && shopUnits.slice(0, 12).map((u, i) => { if (moving.has(u.id)) return null; const b = shopSlot(i);
+          return <Tag3 key={'stag' + u.id} x={b.x + b.w / 2} y={b.y + b.h / 2} z={70} rot={view.rot} tilt={view.tilt} text={u.unit_number} sub={u.status === 'oos' ? 'OOS' : 'IN SHOP'} color={u.status === 'oos' ? '#dc2626' : '#ea580c'} onClick={() => onOpen(u)} />; })}
+      </div>
+      {/* real 3D trucks (WebGL) and their labels */}
+      <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
+      {gl && <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
         {labels && spots.map((n) => {
           const u = bySpot.get(n); if (!u || moving.has(u.id)) return null;
           const s = spotGeo(n); const c = center(s); const lk = unitLook(u);
-          return <Tag3 key={'tag' + n} x={c.x} y={c.y} z={lk.trailer ? 48 : 62} rot={rot} tilt={tilt} text={u.unit_number} sub={lk.tag} color={lk.accent} focus={focus === u.unit_number} onClick={() => onOpen(u)} />;
+          return tag('t' + n, c.x, c.y, lk.trailer ? 42 : 52, u.unit_number, lk.accent, lk.tag, () => onOpen(u), focus === u.unit_number);
         })}
         {labels && shopUnits.slice(0, 12).map((u, i) => { if (moving.has(u.id)) return null; const b = shopSlot(i);
-          return <Tag3 key={'stag' + u.id} x={b.x + b.w / 2} y={b.y + b.h / 2} z={70} rot={rot} tilt={tilt} text={u.unit_number} sub={u.status === 'oos' ? 'OOS' : 'IN SHOP'} color={u.status === 'oos' ? '#dc2626' : '#ea580c'} onClick={() => onOpen(u)} />; })}
-      </div>
+          return tag('s' + u.id, b.x + b.w / 2, b.y + b.h / 2, 52, u.unit_number, u.status === 'oos' ? '#dc2626' : '#ea580c', u.status === 'oos' ? 'OOS' : 'IN SHOP', () => onOpen(u)); })}
+        {ghosts.map((g) => { if (now < g.start) return null; const { p } = pointOn(g.pts, Math.min(1, Math.max(0, (now - g.start) / g.dur))); return tag('g' + g.id + g.start, p.x, p.y, 56, g.unit, '#ca8a04'); })}
+      </div>}
       {/* controls */}
       <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full bg-white/90 p-1 text-sm font-semibold shadow-lg" onPointerDown={(e) => e.stopPropagation()}>
         <button className="rounded-full px-3 py-1.5 hover:bg-slate-100" onClick={() => setRot((r) => r - 45)} title="Turn left">⟲</button>
