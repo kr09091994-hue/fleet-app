@@ -329,16 +329,20 @@ export function WorkOrderDetail({ id }: { id: string }) {
                       </div>
                     </>
                   )}
-                  {w.status === 'completed' && w.shop_vendor_id && (
-                    <div className="rounded-lg bg-slate-50 p-3 text-sm">
-                      {w.tg_shop_sent_at ? <div className="text-slate-600">📨 Sent to the shop's Telegram group {ago(w.tg_shop_sent_at)}</div>
-                        : w.shop_linked ? <div className="text-slate-600">📨 Not sent to the shop's group yet</div>
-                        : <div className="text-slate-600">The shop's Telegram group isn't linked yet (Settings → Telegram → Shop bot).</div>}
-                      {w.shop_linked && can('workorders.edit') && <Button size="sm" variant="secondary" className="mt-2" onClick={async () => {
-                        try { await post(`/api/work-orders/${id}/send-to-shop`); reload(); toast('Sent to the shop group'); } catch (e) { setErr(e); }
-                      }}>{w.tg_shop_sent_at ? '📨 Send again' : '📨 Send to shop group'}</Button>}
-                    </div>
-                  )}
+                  {w.shop_vendor_id && w.status !== 'cancelled' && (() => {
+                    const done = w.status === 'completed';
+                    const sentAt = done ? w.tg_shop_sent_at : (w.tg_shop_new_vendor_id === w.shop_vendor_id ? w.tg_shop_new_sent_at : null);
+                    return (
+                      <div className="rounded-lg bg-slate-50 p-3 text-sm">
+                        {!w.shop_linked ? <div className="text-slate-600">The shop's Telegram group isn't linked yet (Settings → Telegram → Shop bot).</div>
+                          : sentAt ? <div className="text-slate-600">📨 {done ? '"Work done" sent' : 'Work order sent'} to the shop's group {ago(sentAt)}</div>
+                          : <div className="text-slate-600">📨 Not sent to the shop's group yet</div>}
+                        {w.shop_linked && can('workorders.edit') && <Button size="sm" variant="secondary" className="mt-2" onClick={async () => {
+                          try { await post(`/api/work-orders/${id}/send-to-shop`); reload(); toast('Sent to the shop group'); } catch (e) { setErr(e); }
+                        }}>{sentAt ? '📨 Send again' : done ? '📨 Send "work done" to shop' : '📨 Send work order to shop'}</Button>}
+                      </div>
+                    );
+                  })()}
                 </div>
               </Card>
               <WarrantyCard w={w} canEdit={can('workorders.edit')} costs={costs} onSaved={() => { reload(); toast('Warranty saved'); }} />
