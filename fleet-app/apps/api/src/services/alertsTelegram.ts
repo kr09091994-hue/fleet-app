@@ -8,7 +8,7 @@ export async function eventVideo(ev: { samsara_event_id?: string; raw?: any; vid
     const { motiveEnabled, motiveEventVideo, motiveRecallVideo } = await import('../integrations/motive.js');
     if (!motiveEnabled()) return null;
     const v = await motiveEventVideo(ev.raw).catch(() => null);
-    if (v?.forward || v?.inward || !ev.video_recall_id) return v;
+    if (v?.forward || v?.inward || !ev.video_recall_id || ev.video_recall_id === '0') return v;
     // Motive did not upload the clip by itself: use the video we asked the dashcam for.
     const r = await motiveRecallVideo(ev.video_recall_id).catch(() => null);
     return r ? { forward: r.forward, inward: r.inward, recall: r.status } : null;
@@ -25,7 +25,7 @@ const RECALL_AFTER_MS = 4 * 60_000; // ask the dashcam for the clip if Motive ha
 /** Ask Motive's dashcam for the clip of this event (once). Returns the recall id. */
 export async function requestMotiveClip(ev: { id: string; samsara_event_id?: string; raw?: any; video_recall_id?: string | null }) {
   if (!String(ev.samsara_event_id || '').startsWith('motive:perf:')) throw new Error('Video recall is only for Motive dashcam events.');
-  if (ev.video_recall_id) return ev.video_recall_id;
+  if (ev.video_recall_id && ev.video_recall_id !== '0') return ev.video_recall_id;
   const { motiveRequestRecall } = await import('../integrations/motive.js');
   const id = await motiveRequestRecall(ev.raw);
   if (id) await q(`UPDATE samsara_events SET video_recall_id = $2, video_recall_at = now() WHERE id = $1`, [ev.id, id]);
