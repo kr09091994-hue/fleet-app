@@ -43,12 +43,31 @@ export function registerRecords(r: Router) {
 
   // Dashcam video for a safety event (speeding, harsh brake, rolling stop…). Samsara links expire, so get fresh ones.
   r.get('/api/alerts/:id/video', perm('alerts.view'), async (ctx) => {
-    const ev = await one(`SELECT id, samsara_event_id, video_url, raw FROM samsara_events WHERE id = $1`, [ctx.params.id]);
+    const ev = await one(`SELECT id, samsara_event_id, video_url, raw, video_recall_id, video_recall_at FROM samsara_events WHERE id = $1`, [ctx.params.id]);
     if (!ev) throw notFound();
     // Samsara and Motive dashcam clips (both give links that expire, so get fresh ones).
     const fresh = await (await import('../services/alertsTelegram.js')).eventVideo(ev);
     if (fresh?.forward && fresh.forward !== ev.video_url) await q(`UPDATE samsara_events SET video_url = $2 WHERE id = $1`, [ev.id, fresh.forward]).catch(() => {});
-    return { forward: fresh?.forward ?? ev.video_url ?? ev.raw?.downloadForwardVideoUrl ?? null, inward: fresh?.inward ?? ev.raw?.downloadInwardVideoUrl ?? null, fresh: !!fresh };
+    const sid = String(ev.samsara_event_id || '');
+    return { forward: fresh?.forward ?? (sid.startsWith('motive:') ? null : ev.video_url) ?? ev.raw?.downloadForwardVideoUrl ?? null, inward: fresh?.inward ?? ev.raw?.downloadInwardVideoUrl ?? null, fresh: !!fresh,
+      motive: sid.startsWith('motive:perf:'), recall_requested_at: ev.video_recall_at ?? null, recall_status: (fresh as any)?.recall ?? null };
+  });
+  // Ask the Motive dashcam for the clip of this event (when Motive did not upload it by itself).
+  r.post('/api/alerts/:id/request-video', perm('alerts.view'), async (ctx) => {
+    const ev = await one(`SELECT id, samsara_event_id, raw, video_recall_id FROM samsara_events WHERE id = $1`, [ctx.params.id]);
+    if (!ev) throw notFound();
+    const { requestMotiveClip } = await import('../services/alertsTelegram.js');
+    try { return { recall_id: await requestMotiveClip(ev) }; } catch (e) { throw badRequest((e as Error).message); }
+  });
+  // Send this alert to the alerts Telegram group again (with its video).
+  r.post('/api/alerts/:id/telegram', perm('alerts.review'), async (ctx) => {
+    const ev = await one(`SELECT * FROM samsara_events WHERE id = $1`, [ctx.params.id]);
+    if (!ev) throw notFound();
+    const { telegramViolation } = await import('../integrations/samsara.js');
+    await telegramViolation(ev, undefined, true);
+    const r2 = await one(`SELECT tg_state FROM samsara_events WHERE id = $1`, [ev.id]);
+    if (r2?.tg_state !== 'pending') throw badRequest('Only violations, HOS and unplugged devices are sent to Telegram.');
+    return { queued: true };
   });
 
   r.get('/api/alerts/count', async (ctx) => {

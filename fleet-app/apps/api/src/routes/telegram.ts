@@ -16,7 +16,7 @@ export function registerTelegram(r: Router) {
     const chats = (await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_chats ORDER BY linked_at`)).map((c: any) => ({ ...c, health: chatHealth.get(c.chat_id) ?? null }));
     return { enabled: telegramEnabled(), bot: await botUsername(), linkCode: code, chats,
       checkin: { enabled: checkinBotEnabled(), bot: await checkinBotUsername(), chats: checkinBotEnabled() ? await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_checkin_chats ORDER BY linked_at`) : [] },
-      alerts: { enabled: alertsBotEnabled(), bot: await alertsBotUsername(), chats: alertsBotEnabled() ? await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_alert_chats ORDER BY linked_at`) : [] } };
+      alerts: { enabled: alertsBotEnabled(), bot: await alertsBotUsername(), chats: await q(`SELECT chat_id::text, name, linked_at, active, via_main FROM telegram_alert_chats ORDER BY linked_at`) } };
   });
   r.post('/api/telegram/code', perm('settings.manage'), async () => ({ linkCode: await newLinkCode() }));
   r.post('/api/telegram/test', perm('settings.manage'), async (ctx) => {
