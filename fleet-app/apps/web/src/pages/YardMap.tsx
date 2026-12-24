@@ -59,7 +59,7 @@ function pointOn(pts: Pt[], t: number): { p: Pt; dx: number } {
 const pathLen = (pts: Pt[]) => pts.slice(1).reduce((s, b, i) => s + Math.hypot(b.x - pts[i].x, b.y - pts[i].y), 0);
 
 const SNAP = 'yardmap:v1';
-type Ghost = { id: string; unit: string; trailer: boolean; pts: Pt[]; start: number; dur: number };
+type Ghost = { id: string; unit: string; trailer: boolean; reefer?: boolean; pts: Pt[]; start: number; dur: number };
 
 /** Today's yard check: done or not, with the button to start one and the list of past checks. */
 function YardCheckBar() {
@@ -104,7 +104,7 @@ export function YardMapPage() {
       const moves = units.filter((u) => prev![u.id] && prev![u.id] !== cur[u.id]).slice(0, 12);
       if (moves.length) setGhosts((g) => [...g, ...moves.map((u, i) => {
         const pts = route(prev![u.id], cur[u.id], shopPos, u.id);
-        return { id: u.id, unit: u.unit_number, trailer: isTrailer(u), pts, start: t0 + i * 900, dur: Math.max(2600, pathLen(pts) / 0.22) };
+        return { id: u.id, unit: u.unit_number, trailer: isTrailer(u), reefer: u.type === 'reefer', pts, start: t0 + i * 900, dur: Math.max(2600, pathLen(pts) / 0.22) };
       })]);
     }
     try { localStorage.setItem(SNAP, JSON.stringify(cur)); } catch { /* private mode */ }
@@ -132,7 +132,7 @@ export function YardMapPage() {
   const nTrucksYard = units.filter((u) => u.place === 'spot' && !isTrailer(u) && !['inactive', 'sold'].includes(u.status)).length;
   const nTrailersYard = units.filter((u) => u.place === 'spot' && isTrailer(u)).length;
   const replay = () => { try { localStorage.removeItem(SNAP); } catch { /* */ } const t0 = performance.now();
-    setGhosts(units.filter((u) => u.place === 'spot' || u.place === 'shop').slice(0, 10).map((u, i) => { const pts = route('away', locKey(u), shopPos, u.id); return { id: u.id, unit: u.unit_number, trailer: isTrailer(u), pts, start: t0 + i * 700, dur: Math.max(2600, pathLen(pts) / 0.22) }; })); };
+    setGhosts(units.filter((u) => u.place === 'spot' || u.place === 'shop').slice(0, 10).map((u, i) => { const pts = route('away', locKey(u), shopPos, u.id); return { id: u.id, unit: u.unit_number, trailer: isTrailer(u), reefer: u.type === 'reefer', pts, start: t0 + i * 700, dur: Math.max(2600, pathLen(pts) / 0.22) }; })); };
 
   return (
     <>
@@ -449,11 +449,11 @@ function unitLook(u: any) {
 }
 
 /** Where a tractor sits inside a footprint: centre, heading (0 = nose right, π/2 = nose down) and length. */
-function truckPlace(x: number, y: number, w: number, d: number, cabAt: 'right' | 'left' | 'bottom') {
+function truckPlace(x: number, y: number, w: number, d: number, cabAt: 'right' | 'left' | 'bottom', ratio = 2.75) {
   const horiz = cabAt !== 'bottom';
   const spotL = horiz ? w : d, spotW = horiz ? d : w;
   const W2 = Math.max(18, spotW - 6);
-  const L = Math.min(spotL - 6, W2 * 2.75);
+  const L = Math.min(spotL - 6, W2 * ratio);
   if (cabAt === 'right') return { x: x + w - 3 - L / 2, y: y + d / 2, heading: 0, len: L };
   if (cabAt === 'left') return { x: x + 3 + L / 2, y: y + d / 2, heading: Math.PI, len: L };
   return { x: x + w / 2, y: y + d - 3 - L / 2, heading: Math.PI / 2, len: L };
@@ -464,13 +464,13 @@ function Vehicle3({ u, x, y, w, d, cabAt, onClick, gl }: { u: any; x: number; y:
   const { trailer, inactive, accent, tag } = unitLook(u);
   const title = `${trailer ? 'Trailer' : 'Truck'} ${u.unit_number}${tag ? ' · ' + tag : ''}`;
   const op = inactive ? 0.75 : 1;
+  // Real 3D model drawn by WebGL on top: here only an invisible spot you can tap.
+  if (gl) return <div title={title} onClick={onClick} style={{ position: 'absolute', left: x, top: y, width: w, height: d, cursor: 'pointer' }} />;
   if (trailer) {
     const box = { x: x + 3, y: y + 3, w: w - 6, d: d - 6 };
     return <div style={{ opacity: op, transformStyle: 'preserve-3d' }}><Box3 {...box} h={34} title={title} onClick={onClick}
       top={{ bg: '#f8fafc' }} side={{ bg: '#dfe4ea', border: `6px solid ${accent}` }} front={{ bg: '#cfd6de', border: `6px solid ${accent}` }} /></div>;
   }
-  // Real 3D truck drawn by WebGL on top: here only an invisible spot you can tap.
-  if (gl) return <div title={title} onClick={onClick} style={{ position: 'absolute', left: x, top: y, width: w, height: d, cursor: 'pointer' }} />;
   // A real-looking tractor (Freightliner Cascadia shape): bumper, grille + headlights, sloped hood, raked windshield,
   // cab, tall sleeper with roof fairing, fuel tanks, mirrors, frame with fifth wheel, 3 axles. Built nose-to-the-right
   // in its own space, then turned so the nose faces the driving lane.
@@ -580,26 +580,46 @@ function Yard3D({ spots, bySpot, shopUnits, moving, ghosts, now, focus, onOpen }
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const glr = useRef<TruckRenderer | null>(null);
   const [gl, setGl] = useState(false);
+  // trailer models made with Meshy (dry van, reefer) — kind → { flip } once loaded
+  const [kinds, setKinds] = useState<Record<string, { flip: boolean }>>({});
   useEffect(() => {
     let off = false;
     try { glr.current = new TruckRenderer(canvasRef.current!); } catch { return; }
     loadTruckModel().then((m) => glr.current!.setModel(m)).then(() => { if (!off) setGl(true); }).catch(() => { glr.current = null; });
+    fetch('/api/yard-models', { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : [])).then((list: any[]) => {
+      for (const k of Array.isArray(list) ? list : []) {
+        loadTruckModel(`/api/yard-models/${k.kind}/model?v=${k.version}`).then((m) => glr.current?.setModel(m, k.kind))
+          .then(() => { if (!off && glr.current) setKinds((s) => ({ ...s, [k.kind]: { flip: !!k.flip } })); }).catch(() => { /* keep the drawn trailer */ });
+      }
+    }).catch(() => { /* no trailer models yet */ });
     return () => { off = true; };
   }, []);
+  // which trailer model a unit uses (reefer → reefer model, else dry van; falls back to whichever exists)
+  const trailerKind = (reefer: boolean): string | null => (reefer && kinds.reefer ? 'reefer' : kinds.dry_van ? 'dry_van' : kinds.reefer ? 'reefer' : null);
+  const glFor = (u: any) => gl && (!isTrailer(u) || !!trailerKind(u.type === 'reefer'));
+  const TR = 6.2, TW = 0.17; // a 53 ft trailer is ~6.2x as long as it is wide
   const cam: Cam = { rot: view.rot, tilt: view.tilt, scale, W, H, P: 2400, cw, ch: height };
   const trucksGl: TruckInst[] = [];
   if (gl) {
     for (const n of spots) {
-      const u = bySpot.get(n); if (!u || moving.has(u.id) || isTrailer(u)) continue;
-      const s = spotGeo(n); const lk = unitLook(u);
-      trucksGl.push({ ...truckPlace(s.x, s.y, s.w, s.h, s.side === 'L' ? 'right' : s.side === 'R' ? 'left' : 'bottom'), ring: lk.tag ? lk.accent : focus === u.unit_number ? '#facc15' : undefined });
+      const u = bySpot.get(n); if (!u || moving.has(u.id)) continue;
+      const s = spotGeo(n); const lk = unitLook(u); const side = s.side === 'L' ? 'right' : s.side === 'R' ? 'left' : 'bottom';
+      const ring = lk.tag ? lk.accent : focus === u.unit_number ? '#facc15' : undefined;
+      if (isTrailer(u)) {
+        const kind = trailerKind(u.type === 'reefer'); if (!kind) continue;
+        const pl = truckPlace(s.x, s.y, s.w, s.h, side, TR);
+        trucksGl.push({ ...pl, heading: pl.heading + (kinds[kind].flip ? Math.PI : 0), kind, wide: TW, ring });
+      } else trucksGl.push({ ...truckPlace(s.x, s.y, s.w, s.h, side), ring });
     }
     shopUnits.slice(0, 12).forEach((u, i) => { if (moving.has(u.id) || isTrailer(u)) return; const b = shopSlot(i); trucksGl.push(truckPlace(b.x, b.y, b.w, b.h, 'right')); });
     for (const g of ghosts) {
-      if (now < g.start || g.trailer) continue;
+      const kind = g.trailer ? trailerKind(!!g.reefer) : 'truck';
+      if (now < g.start || !kind) continue;
       const t = Math.min(1, Math.max(0, (now - g.start) / g.dur));
       const a = pointOn(g.pts, t).p, b = pointOn(g.pts, Math.min(1, t + 0.01)).p;
-      trucksGl.push({ x: a.x, y: a.y, heading: Math.atan2(b.y - a.y, b.x - a.x) || 0, len: 92 });
+      const hd = Math.atan2(b.y - a.y, b.x - a.x) || 0;
+      if (g.trailer) trucksGl.push({ x: a.x, y: a.y, heading: hd + (kinds[kind].flip ? Math.PI : 0), len: 170, kind, wide: TW });
+      else trucksGl.push({ x: a.x, y: a.y, heading: hd, len: 92 });
     }
   }
   useEffect(() => { glr.current?.render(cam, trucksGl); });
@@ -646,14 +666,14 @@ function Yard3D({ spots, bySpot, shopUnits, moving, ghosts, now, focus, onOpen }
         {spots.map((n) => {
           const u = bySpot.get(n); if (!u || moving.has(u.id)) return null;
           const s = spotGeo(n);
-          return <Vehicle3 key={n} u={u} gl={gl} x={s.x} y={s.y} w={s.w} d={s.h} cabAt={s.side === 'L' ? 'right' : s.side === 'R' ? 'left' : 'bottom'} onClick={() => onOpen(u)} />;
+          return <Vehicle3 key={n} u={u} gl={glFor(u)} x={s.x} y={s.y} w={s.w} d={s.h} cabAt={s.side === 'L' ? 'right' : s.side === 'R' ? 'left' : 'bottom'} onClick={() => onOpen(u)} />;
         })}
         {/* units in the shop */}
         {shopUnits.slice(0, 12).map((u, i) => { if (moving.has(u.id)) return null; const b = shopSlot(i);
           return <Vehicle3 key={u.id} gl={gl} u={{ ...u, yard_ready: true, status: 'active' }} x={b.x} y={b.y} w={b.w} d={b.h} cabAt="right" onClick={() => onOpen(u)} />; })}
         {/* moving trucks (status changes) */}
         {ghosts.map((g) => {
-          if (now < g.start || (gl && !g.trailer)) return null;
+          if (now < g.start || (gl && (!g.trailer || trailerKind(!!g.reefer)))) return null;
           const { p } = pointOn(g.pts, Math.min(1, Math.max(0, (now - g.start) / g.dur)));
           return <div key={g.id + g.start} style={{ transformStyle: 'preserve-3d' }}>
             <Box3 x={p.x - 30} y={p.y - 14} w={60} d={28} h={30} top={{ bg: '#fde047' }} side={{ bg: '#eab308' }} />
@@ -675,7 +695,8 @@ function Yard3D({ spots, bySpot, shopUnits, moving, ghosts, now, focus, onOpen }
         {labels && spots.map((n) => {
           const u = bySpot.get(n); if (!u || moving.has(u.id)) return null;
           const s = spotGeo(n); const c = center(s); const lk = unitLook(u);
-          return tag('t' + n, c.x, c.y, lk.trailer ? 42 : 52, u.unit_number, lk.accent, lk.tag, () => onOpen(u), focus === u.unit_number);
+          const tz = lk.trailer ? (glFor(u) ? truckPlace(s.x, s.y, s.w, s.h, s.side === 'L' ? 'right' : s.side === 'R' ? 'left' : 'bottom', TR).len * 0.27 + 10 : 42) : 52;
+          return tag('t' + n, c.x, c.y, tz, u.unit_number, lk.accent, lk.tag, () => onOpen(u), focus === u.unit_number);
         })}
         {labels && shopUnits.slice(0, 12).map((u, i) => { if (moving.has(u.id)) return null; const b = shopSlot(i);
           return tag('s' + u.id, b.x + b.w / 2, b.y + b.h / 2, 52, u.unit_number, u.status === 'oos' ? '#dc2626' : '#ea580c', u.status === 'oos' ? 'OOS' : 'IN SHOP', () => onOpen(u)); })}

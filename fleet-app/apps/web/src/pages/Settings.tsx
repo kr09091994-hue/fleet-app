@@ -22,6 +22,7 @@ export function Settings() {
     can('settings.manage') && { value: 'terminals', label: 'Terminals' },
     can('settings.manage') && { value: 'telegram', label: 'Telegram' },
     can('alerts.view') && { value: 'integrations', label: 'Samsara' },
+    can('integrations.manage') && { value: 'models3d', label: '3D models' },
     can('import.run') && { value: 'import', label: 'Import data' },
     can('audit.view') && { value: 'audit', label: 'Audit log' },
   ].filter(Boolean) as { value: string; label: string }[];
@@ -38,6 +39,7 @@ export function Settings() {
       {tab === 'terminals' && <Terminals />}
       {tab === 'telegram' && <Telegram />}
       {tab === 'integrations' && <Integrations />}
+      {tab === 'models3d' && <Models3D />}
       {tab === 'import' && <Import />}
       {tab === 'audit' && <AuditLog />}
     </>
@@ -477,6 +479,50 @@ function Terminals() {
       <Table rows={data || []} cols={[{ key: 'name', header: 'Name', mobile: 'title' }, { key: 'address', header: 'Address' }, { key: 'timezone', header: 'Time zone' }]} />
       <div className="flex gap-2 border-t border-slate-100 p-3"><Input placeholder="New terminal name" value={name} onChange={(e) => setName(e.target.value)} /><Button disabled={name.trim().length < 2} onClick={async () => { await post('/api/terminals', { name }); setName(''); reload(); }}>Add</Button></div>
     </Card>
+  );
+}
+
+const MODEL_NAMES: Record<string, string> = { dry_van: '🚛 Dry van trailer', reefer: '❄️ Reefer trailer' };
+const MODEL_STEP: Record<string, string> = { pending: 'Starting…', preview: 'Making the shape', refine: 'Painting it', ready: 'Ready — in the 3D yard', failed: 'Failed' };
+function Models3D() {
+  const { data, loading, reload } = useApi<any>('/api/integrations/meshy/status', { poll: 15_000 });
+  const toast = useToast();
+  const [busy, setBusy] = useState('');
+  if (loading || !data) return <Spinner />;
+  const byKind = Object.fromEntries((data.models || []).map((m: any) => [m.kind, m]));
+  const make = async (kind: string) => {
+    setBusy(kind);
+    try { await post('/api/integrations/meshy/models', { kind }); toast('Started — Meshy takes about 5–10 minutes.'); reload(); }
+    catch (e: any) { toast(e.message || 'Could not start'); } finally { setBusy(''); }
+  };
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Card title="Meshy connection">
+        <KV items={[['API key', !data.configured ? <Badge tone="red">Not set in Railway</Badge> : data.ok ? <Badge tone="green">Connected</Badge> : <Badge tone="red">Not working</Badge>],
+          ['Credits left', data.ok ? <b>{data.balance}</b> : '—'],
+          ['Credits renew', data.ok && data.monthly_resets_at ? dateTime(new Date(data.monthly_resets_at).toISOString()) : '—']]} />
+        {data.error && <p className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{data.error}</p>}
+        <p className="mt-3 text-sm text-slate-600">The app uses Meshy to make the real 3D models in the yard map. Each new model uses about 30 credits. The key stays in Railway (<code>MESHY_API_KEY</code>) and is never shown here.</p>
+      </Card>
+      <Card title="Yard map models" pad={false}>
+        <div className="divide-y">
+          <div className="flex items-center justify-between gap-3 p-4"><div><div className="font-semibold">🚚 Truck (Freightliner Cascadia)</div><div className="text-sm text-slate-500">Ready — in the 3D yard</div></div></div>
+          {(data.presets || []).map((k: string) => { const m = byKind[k]; const working = m && ['pending', 'preview', 'refine'].includes(m.status);
+            return <div key={k} className="flex items-center justify-between gap-3 p-4">
+              <div className="flex items-center gap-3">
+                {m?.thumbnail_url && <img src={m.thumbnail_url} alt="" className="h-12 w-12 rounded-lg bg-slate-100 object-contain" />}
+                <div><div className="font-semibold">{MODEL_NAMES[k] || label(k)}</div>
+                  <div className="text-sm text-slate-500">{m ? `${MODEL_STEP[m.status] || m.status}${working ? ` · ${m.progress}%` : ''}` : 'Not made yet'}</div>
+                  {m?.error && <div className="text-xs text-red-600">{m.error}</div>}</div>
+              </div>
+              <div className="flex gap-2">
+                {m?.status === 'ready' && <Button size="sm" variant="ghost" onClick={async () => { await post(`/api/integrations/meshy/models/${k}/turn`); toast('Turned around — refresh the yard map.'); reload(); }}>↻ Turn around</Button>}
+                {!working && <Button size="sm" variant={m?.status === 'ready' ? 'secondary' : 'primary'} disabled={!data.ok || busy === k} onClick={() => make(k)}>{m ? 'Make again' : 'Make it'}</Button>}
+              </div>
+            </div>; })}
+        </div>
+      </Card>
+    </div>
   );
 }
 
