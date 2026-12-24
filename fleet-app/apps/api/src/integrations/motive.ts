@@ -38,7 +38,8 @@ export async function motiveRequestRecall(raw: any): Promise<string | null> {
   if (!Number.isFinite(t) || !num) return null;
   const res = await mpost('/v1/video_recall_requests', { vehicle_number: String(num), start_time: new Date(t - 20_000).toISOString().replace(/\.\d{3}Z$/, 'Z'), duration: 1, recall_type: 'regular' });
   const x = res?.video_recall_request ?? res?.data ?? res;
-  return x?.id != null ? String(x.id) : null;
+  if (!x?.id) throw new Error(`Motive did not create the video request: ${JSON.stringify(res).slice(0, 300)}`);
+  return String(x.id);
 }
 /** Download links of a finished video recall (road + driver camera), or null while it is still being prepared. */
 export async function motiveRecallVideo(id: string): Promise<{ forward: string | null; inward: string | null; status: string } | null> {
