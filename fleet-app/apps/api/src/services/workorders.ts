@@ -17,6 +17,7 @@ export async function createWorkOrder(db: Db, ctx: C, d: any) {
     equipment_id: d.equipment_id, source: d.source || 'manual', category: d.category || 'other', description: d.description,
     priority: d.priority || 'normal', assigned_to: d.assigned_to || null, odometer: d.odometer ?? null,
     engine_hours: d.engine_hours ?? null, labor_rate_cents: d.labor_rate_cents ?? 0, warranty: !!d.warranty, client_id: d.client_id ?? null,
+    shop_vendor_id: d.shop_vendor_id || null, shop_name: d.shop_vendor_id ? null : (d.shop_name || null),
   });
   if (d.odometer) await recordOdometer(db, ctx, d.equipment_id, d.odometer, 'work_order');
   if (Array.isArray(d.defect_ids) && d.defect_ids.length) {
