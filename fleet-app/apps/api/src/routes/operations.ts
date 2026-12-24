@@ -46,7 +46,7 @@ const DEFECT_SELECT = `SELECT d.*, e.unit_number, e.type AS equipment_type, e.st
 const WO_SELECT = (costs: boolean) => `SELECT w.id, w.wo_number, w.equipment_id, w.source, w.category, w.description, w.status, w.priority, w.assigned_to,
   w.opened_at, w.started_at, w.completed_at, w.odometer, w.engine_hours, w.labor_hours, w.warranty, w.warranty_type, w.warranty_provider, w.warranty_claim_number, w.warranty_status, w.warranty_filed_at,
   w.warranty_claimed_cents, w.warranty_recovered_cents, w.warranty_contact, w.warranty_notes, w.resolution, w.signed_by, w.signed_at, w.locked_at,
-  w.invoice_id, w.created_at, w.created_by, w.updated_at, w.shop_vendor_id, w.shop_name, w.tg_shop_sent_at,
+  w.invoice_id, w.created_at, w.created_by, w.updated_at, w.shop_vendor_id, w.shop_name, w.tg_shop_sent_at, w.tg_shop_new_sent_at, w.tg_shop_new_vendor_id,
   sv.name AS shop_vendor_name, sv.short_name AS shop_short_name, (sv.telegram_chat_id IS NOT NULL) AS shop_linked,
   (SELECT string_agg(COALESCE(NULLIF(p.part_number, ''), p.description), ', ' ORDER BY p.created_at) FROM work_order_parts p WHERE p.work_order_id = w.id AND p.deleted_at IS NULL) AS part_numbers,
   (SELECT count(*)::int FROM work_order_parts p WHERE p.work_order_id = w.id AND p.deleted_at IS NULL AND (p.warranty_months IS NOT NULL OR p.warranty_miles IS NOT NULL)) AS parts_with_warranty,
@@ -310,7 +310,10 @@ export function registerOperations(r: Router) {
 
   r.post('/api/work-orders', perm('workorders.edit'), async (ctx) => {
     const b = woSchema.parse(ctx.body);
-    return tx((db) => createWorkOrder(db, ctx, { ...b, source: b.source ?? (b.defect_ids?.length ? 'defect' : 'manual') }));
+    const wo = await tx((db) => createWorkOrder(db, ctx, { ...b, source: b.source ?? (b.defect_ids?.length ? 'defect' : 'manual') }));
+    // given to a shop → send the job to the shop's Telegram group
+    if (wo?.shop_vendor_id) import('../integrations/telegram.js').then((t) => t.sendWorkOrderToShop(wo.id, false, 'new')).catch(() => {});
+    return wo;
   });
 
   r.patch('/api/work-orders/:id', perm('workorders.edit'), async (ctx) => {
@@ -322,7 +325,10 @@ export function registerOperations(r: Router) {
     for (const k of Object.keys(b)) if (!(k in sent)) delete (b as any)[k];
     if ('labor_hours' in b && b.labor_hours == null) (b as any).labor_hours = 0;
     if (b.shop_vendor_id) b.shop_name = null;
-    return tx((db) => updateWorkOrder(db, ctx, ctx.params.id, b));
+    const wo = await tx((db) => updateWorkOrder(db, ctx, ctx.params.id, b));
+    // shop picked (or changed) → send the job to that shop's Telegram group (once per shop)
+    if (b.shop_vendor_id) import('../integrations/telegram.js').then((t) => t.sendWorkOrderToShop(ctx.params.id, false, 'new')).catch(() => {});
+    return wo;
   });
 
   r.post('/api/work-orders/:id/parts', perm('workorders.edit'), async (ctx) => {
@@ -460,7 +466,7 @@ export function registerOperations(r: Router) {
     const b = z.object({ resolution: z.string(), signature_name: z.string(), signature_file_id: z.string().uuid().optional().nullable(), labor_hours: zOptNum, odometer: zOptInt }).parse(ctx.body);
     const done = await tx((db) => completeWorkOrder(db, ctx, ctx.params.id, b));
     // tell the repair shop's Telegram group (in the background; never blocks signing)
-    import('../integrations/telegram.js').then((t) => t.sendWorkOrderToShop(ctx.params.id)).catch(() => {});
+    import('../integrations/telegram.js').then((t) => t.sendWorkOrderToShop(ctx.params.id, false, 'done')).catch(() => {});
     return done;
   });
   r.post('/api/work-orders/:id/send-to-shop', perm('workorders.edit'), async (ctx) => {
