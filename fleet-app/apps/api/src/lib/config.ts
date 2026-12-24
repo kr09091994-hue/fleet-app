@@ -49,6 +49,12 @@ export const config = {
     pollSeconds: Number(env.MOTIVE_POLL_SECONDS || 300),
   },
 
+  // Meshy (meshy.ai): makes the 3D models for the yard map (trailers etc.). Key only in Railway: MESHY_API_KEY.
+  meshy: {
+    apiKey: env.MESHY_API_KEY || '',
+    baseUrl: env.MESHY_BASE_URL || 'https://api.meshy.ai',
+  },
+
   telegram: {
     botToken: env.TELEGRAM_BOT_TOKEN || '',
     // Separate bot for check-in / check-out photos (Railway variable TELEGRAM_CHECKIN_BOT_TOKEN, or Check_in_check_out).
