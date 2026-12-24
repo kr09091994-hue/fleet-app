@@ -5,9 +5,10 @@
 
 export type Cam = { rot: number; tilt: number; scale: number; W: number; H: number; P: number; cw: number; ch: number };
 /** kind = which model ('truck', 'dry_van', 'reefer'…); wide = width ÷ length, for the shadow and ring. */
-export type TruckInst = { x: number; y: number; heading: number; len: number; ring?: string; kind?: string; wide?: number };
+export type TruckInst = { x: number; y: number; heading: number; len: number; ring?: string; kind?: string; wide?: number; noShadow?: boolean };
 
-type Model = { pos: Float32Array; nrm: Int8Array; uv: Uint16Array; idx: Uint16Array | Uint32Array; jpg: Blob };
+/** A model: Meshy models come as uint16 UVs + a JPEG/PNG; the yard's own buildings use float UVs (can repeat) + a canvas texture. */
+export type Model = { pos: Float32Array; nrm: Int8Array; uv: Uint16Array | Float32Array; idx: Uint16Array | Uint32Array; jpg: Blob | HTMLCanvasElement };
 
 const modelCache = new Map<string, Promise<Model>>();
 export function loadTruckModel(url = '/truck.trk'): Promise<Model> {
@@ -66,19 +67,20 @@ void main() {
   }
   vec3 base = texture2D(uTex, vUv).rgb;
   vec3 n = normalize(vN);
-  vec3 L = normalize(vec3(-0.45, -0.55, 0.75));
+  vec3 L = normalize(vec3(-0.35, 0.45, 0.82));   // sun from the south-west, behind the usual camera
   float diff = max(dot(n, L), 0.0);
   float sky = 0.5 + 0.5 * n.z;                 // hemisphere light: brighter from above
   vec3 R = reflect(-L, n);
   float spec = pow(max(dot(R, normalize(uEye)), 0.0), 28.0);
-  vec3 col = base * (0.30 + 0.30 * sky + 0.62 * diff) + vec3(1.0, 0.97, 0.9) * spec * 0.35;
+  float ao = 0.80 + 0.20 * smoothstep(0.0, 7.0, vMap.z);   // a little darker right at the ground
+  vec3 col = base * (0.36 + 0.28 * sky + 0.58 * diff) * ao + vec3(1.0, 0.97, 0.9) * spec * 0.35;
   gl_FragColor = vec4(col, 1.0);
 }`;
 
 export class TruckRenderer {
   private gl: WebGLRenderingContext;
   private prog: WebGLProgram;
-  private models = new Map<string, { bufs: Record<string, WebGLBuffer>; n: number; short: boolean; tex: WebGLTexture }>();
+  private models = new Map<string, { bufs: Record<string, WebGLBuffer>; n: number; short: boolean; tex: WebGLTexture; uvFloat: boolean }>();
   private quad: Record<string, WebGLBuffer> = {};
   private loc: Record<string, any> = {};
   ready = false;
@@ -113,16 +115,18 @@ export class TruckRenderer {
     const pot = (v: number) => (v & (v - 1)) === 0;
     if (pot(img.width) && pot(img.height)) { gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); }
     else gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.models.set(kind, { bufs, n: m.idx.length, short: m.idx instanceof Uint16Array, tex });
+    const uvFloat = m.uv instanceof Float32Array;
+    const wrap = uvFloat && pot(img.width) && pot(img.height) ? gl.REPEAT : gl.CLAMP_TO_EDGE; // the yard's own textures tile
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+    this.models.set(kind, { bufs, n: m.idx.length, short: m.idx instanceof Uint16Array, tex, uvFloat });
     this.ready = true;
   }
 
-  private bind(b: Record<string, WebGLBuffer>) {
+  private bind(b: Record<string, WebGLBuffer>, uvFloat = false) {
     const gl = this.gl, l = this.loc;
     gl.bindBuffer(gl.ARRAY_BUFFER, b.pos); gl.enableVertexAttribArray(l.aPos); gl.vertexAttribPointer(l.aPos, 3, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, b.nrm); gl.enableVertexAttribArray(l.aNrm); gl.vertexAttribPointer(l.aNrm, 3, gl.BYTE, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, b.uv); gl.enableVertexAttribArray(l.aUv); gl.vertexAttribPointer(l.aUv, 2, gl.UNSIGNED_SHORT, true, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, b.uv); gl.enableVertexAttribArray(l.aUv); if (uvFloat) gl.vertexAttribPointer(l.aUv, 2, gl.FLOAT, false, 0, 0); else gl.vertexAttribPointer(l.aUv, 2, gl.UNSIGNED_SHORT, true, 0, 0);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.idx);
   }
 
@@ -143,6 +147,7 @@ export class TruckRenderer {
     this.bind(this.quad); gl.uniform1f(l.uFlat, 1);
     const shown = trucks.filter((k) => this.models.has(k.kind || 'truck'));
     for (const k of shown) {
+      if (k.noShadow) continue;
       // shadow ≈ the vehicle's footprint, a status ring a little bigger
       const wd = k.wide ?? 0.40;
       this.ground(k, 1.04, wd, [0, 0, 0, 0]);
@@ -153,7 +158,7 @@ export class TruckRenderer {
     gl.uniform1f(l.uFlat, 0); gl.activeTexture(gl.TEXTURE0); gl.uniform1i(l.uTex, 0);
     for (const [kind, md] of this.models) {
       const list = shown.filter((k) => (k.kind || 'truck') === kind); if (!list.length) continue;
-      this.bind(md.bufs); gl.bindTexture(gl.TEXTURE_2D, md.tex);
+      this.bind(md.bufs, md.uvFloat); gl.bindTexture(gl.TEXTURE_2D, md.tex);
       for (const k of list) {
         gl.uniform4f(l.uInst, k.x, k.y, k.heading, k.len);
         gl.drawElements(gl.TRIANGLES, md.n, md.short ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT, 0);
