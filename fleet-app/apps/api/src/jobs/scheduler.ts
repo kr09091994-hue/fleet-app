@@ -5,11 +5,11 @@ import { notifyRoles, sendEmail, usersWithRoles } from '../lib/notify.js';
 import { demoTick, runFullSync, samsaraEnabled } from '../integrations/samsara.js';
 import { motiveEnabled, runMotiveSync } from '../integrations/motive.js';
 import { recalcPm } from '../services/pm.js';
-import { alertsBotEnabled, checkinBotEnabled, dailyOilSummary, pollAlertsUpdates, oilMileageUpdates, pollCheckinUpdates, pollUpdates, telegramEnabled } from '../integrations/telegram.js';
+import { alertsBotEnabled, checkinBotEnabled, dailyOilSummary, pollAlertsUpdates, pollShopUpdates, shopBotEnabled, oilMileageUpdates, pollCheckinUpdates, pollUpdates, telegramEnabled } from '../integrations/telegram.js';
 import { getSettings } from '../services/settings.js';
 import { collectFuelWeeks } from '../services/fuel.js';
 
-const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106, telegram_poll: 9107, telegram_checkin_poll: 9111, telegram_daily: 9108, motive_fast: 9109, motive_full: 9110, fuel_weekly: 9112, device_watch: 9113, telegram_alerts_poll: 9114, telegram_alerts_send: 9115, meshy_models: 9116 };
+const LOCK_IDS: Record<string, number> = { pm: 9101, reminders: 9102, samsara_fast: 9103, samsara_full: 9104, digest: 9105, demo: 9106, telegram_poll: 9107, telegram_checkin_poll: 9111, telegram_daily: 9108, motive_fast: 9109, motive_full: 9110, fuel_weekly: 9112, device_watch: 9113, telegram_alerts_poll: 9114, telegram_alerts_send: 9115, meshy_models: 9116, telegram_shop_poll: 9117 };
 
 async function withLock(name: string, fn: () => Promise<void>) {
   const client = await pool.connect();
@@ -149,6 +149,7 @@ export function startScheduler() {
   }
   if (checkinBotEnabled()) every(15_000, 'telegram_checkin_poll', pollCheckinUpdates, 9_000);
   if (alertsBotEnabled()) every(15_000, 'telegram_alerts_poll', pollAlertsUpdates, 11_000);
+  if (shopBotEnabled()) every(15_000, 'telegram_shop_poll', pollShopUpdates, 13_000);
   if (alertsBotEnabled() || telegramEnabled()) every(60_000, 'telegram_alerts_send', async () => { const { sendPendingAlerts } = await import('../services/alertsTelegram.js'); await sendPendingAlerts(); }, 45_000);
   if (telegramEnabled()) {
     every(15_000, 'telegram_poll', pollUpdates, 8_000);
