@@ -226,6 +226,12 @@ export function registerRecords(r: Router) {
     return { results: await runMotiveSync('all') };
   });
 
+  // Admin test of a Motive video recall request (the only POST allowed here).
+  r.post('/api/integrations/motive/recall-test', perm('integrations.manage'), async (ctx) => {
+    const { motivePost } = await import('../integrations/motive.js');
+    try { return { ok: true, data: await motivePost('/v1/video_recall_requests', ctx.body) }; } catch (e) { return { ok: false, error: (e as Error).message }; }
+  });
+
   // Read-only look at Motive's own answer for one API path (admin only) — used to check Motive's data formats.
   r.get('/api/integrations/motive/probe', perm('integrations.manage'), async (ctx) => {
     const path = String(ctx.query.path || '');
