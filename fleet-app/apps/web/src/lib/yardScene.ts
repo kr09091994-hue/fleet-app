@@ -143,17 +143,17 @@ export function buildYardScene(o: {
   ];
   // trees: trunk + a few lumpy leaf balls
   if (o.withTrees) {
-    const leaves = new Mesh(); const R = rng(5);
+    const leaves = new Mesh(), trunks = new Mesh(); const R = rng(5); const bark = pc('bark');
     for (const t of o.trees) {
       const h = 26 + R() * 10;
-      sb({ x: t.x - 2, y: t.y - 2, z: 0, w: 4, d: 4, h: h + 6 }, 'bark');
+      trunks.box({ x: t.x - 2, y: t.y - 2, z: 0, w: 4, d: 4, h: h + 6 }, () => bark);
       const blobs = 4 + Math.floor(R() * 3);
       for (let b = 0; b < blobs; b++) {
         const r = 11 + R() * 8, ang = R() * Math.PI * 2, dist = b === 0 ? 0 : 6 + R() * 7;
         blob(leaves, t.x + Math.cos(ang) * dist, t.y + Math.sin(ang) * dist, h + 8 + R() * 12 + (b === 0 ? 6 : 0), r, R);
       }
     }
-    parts.push({ kind: 'yard_leaves', model: leaves.model(leafTexture()) });
+    parts.push({ kind: 'yard_leaves', model: leaves.model(leafTexture()) }, { kind: 'yard_trunks', model: trunks.model(paletteTexture()) });
   }
   parts.push({ kind: 'yard_solid', model: solid.model(paletteTexture()) });
   return parts;
