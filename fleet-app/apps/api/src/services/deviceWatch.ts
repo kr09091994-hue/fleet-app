@@ -94,8 +94,8 @@ export async function runDeviceWatch() {
       + `📡 ${u.provider} ${u.provider === 'Samsara' ? 'gateway' : 'ELD'}${u.serial ? ` <code>${esc(u.serial)}</code>` : ''} stopped reporting${u.moving ? ' <b>while driving</b>' : ''}\n`
       + `🕒 Last data: ${when(u.location_updated_at)} (${dur(u.silentMin * 60000)} ago)\n`
       + (u.driver ? `👤 Driver: ${esc(u.driver)}\n` : '')
-      + (u.last_location ? `📍 ${esc(u.last_location)}\n` : u.last_lat ? `📍 https://maps.google.com/?q=${u.last_lat},${u.last_lng}\n` : '')
+      + (u.last_lat ? `📍 <a href="https://maps.google.com/?q=${u.last_lat},${u.last_lng}">${esc(u.last_location || 'Open on map')}</a>\n` : u.last_location ? `📍 ${esc(u.last_location)}\n` : '')
       + `⚠️ Check if the device was unplugged.\n`
-      + (u.eventId ? `${(await import('../integrations/telegram.js')).publicBase()}/alerts?id=${u.eventId}` : ''));
+      + (u.eventId ? `\n<a href="${(await import('../integrations/telegram.js')).publicBase()}/alerts?id=${u.eventId}">Open in Fleet App</a>` : ''));
   }
 }
