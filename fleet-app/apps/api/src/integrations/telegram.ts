@@ -189,53 +189,62 @@ export async function shopBotUsername() {
 export const shopLabel = (v: { name: string; short_name?: string | null }) =>
   v.short_name ? `${v.short_name} (${v.name.replace(/[,\s]+(llc|inc|corp|co)\.?$/i, '')})` : v.name;
 const money$ = (c: number | null | undefined) => `$${((Number(c) || 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-/** Work order summary for the shop's group. */
-export async function workOrderMessage(woId: string, db: Db = pool) {
+/** Work order for the shop's group. kind 'new' = the job (sent when the work order is given to the shop);
+ *  'done' = short note that the work is finished (sent when it's completed & signed). */
+export async function workOrderMessage(woId: string, kind: 'new' | 'done' = 'done', db: Db = pool) {
   const w = await one(`SELECT w.*, e.unit_number, e.make, e.model, e.year, e.vin, u.name AS mechanic, s.name AS signed_name, sv.name AS shop_vname, sv.short_name AS shop_sname
     FROM work_orders w JOIN equipment e ON e.id = w.equipment_id LEFT JOIN users u ON u.id = w.assigned_to LEFT JOIN users s ON s.id = w.signed_by LEFT JOIN vendors sv ON sv.id = w.shop_vendor_id WHERE w.id = $1`, [woId], db);
   if (!w) return null;
-  const parts = await q(`SELECT description, part_number, qty, unit_cost_cents, round(qty * unit_cost_cents)::int AS total_cents FROM work_order_parts WHERE work_order_id = $1 AND deleted_at IS NULL ORDER BY created_at`, [woId], db);
   const tz = config.timezone; const d = (t: any) => (t ? new Date(t).toLocaleString('en-US', { timeZone: tz, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—');
-  const lines: (string | null)[] = [
-    `✅ <b>Work order #${w.wo_number} completed — Unit ${esc(w.unit_number)}</b>`,
-    [w.year, w.make, w.model].filter(Boolean).length ? `🚚 ${esc([w.year, w.make, w.model].filter(Boolean).join(' '))}${w.vin ? ` · VIN ${esc(w.vin)}` : ''}` : (w.vin ? `🚚 VIN ${esc(w.vin)}` : null),
-    `📅 Opened ${d(w.opened_at)} · Completed ${d(w.completed_at)}`,
-    w.shop_vname ? `🏭 Shop: ${esc(shopLabel({ name: w.shop_vname, short_name: w.shop_sname }))}` : null,
-    w.odometer ? `🛣 Odometer: ${Number(w.odometer).toLocaleString('en-US')} mi` : null,
-    w.mechanic ? `👨‍🔧 Mechanic: ${esc(w.mechanic)}` : null,
-    '', `🔧 <b>Work requested</b>`, esc(String(w.description || '').trim()),
-    w.resolution ? `\n🛠 <b>Work done</b>\n${esc(String(w.resolution).trim())}` : null,
+  // each requested job on its own line (lines that only repeat the unit number are left out)
+  const jobs = String(w.description || '').split(/\r?\n|;/).map((l) => l.replace(/^\s*(?:[-•*]|\d+[.)])\s+/, '').trim())
+    .filter((l) => l && !new RegExp(`^(unit\\s*#?\\s*)?${String(w.unit_number).replace(/[^\w]/g, '')}(\\s*unit)?$`, 'i').test(l.replace(/\s+/g, ' ')));
+  const list = jobs.length ? jobs : [String(w.description || '').trim()];
+  const truck = [w.year, w.make, w.model].filter(Boolean).join(' ');
+  const lines: (string | null)[] = kind === 'new' ? [
+    `🆕 <b>New work order #${w.wo_number}</b>`,
+    `🚚 <b>Unit ${esc(w.unit_number)}</b>${truck ? ` · ${esc(truck)}` : ''}`,
+    w.vin ? `🔢 VIN ${esc(w.vin)}` : null,
+    w.shop_vname ? `🏭 ${esc(shopLabel({ name: w.shop_vname, short_name: w.shop_sname }))}` : null,
+    w.priority === 'urgent' ? '🚨 <b>URGENT</b>' : w.priority === 'high' ? '⚠️ High priority' : null,
+    w.odometer ? `🛣 ${Number(w.odometer).toLocaleString('en-US')} mi` : null,
+    '', `🔧 <b>Work to do</b>`, ...list.map((l) => `🔸 ${esc(l)}`),
+    '', `📅 ${d(w.opened_at)}`,
+  ] : [
+    `✅ <b>Work order #${w.wo_number} done — Unit ${esc(w.unit_number)}</b>`,
+    ...list.map((l) => `✅ ${esc(l)}`),
+    '', `📅 ${d(w.completed_at)}${w.signed_name ? ` · ✍️ ${esc(w.signed_name)}` : ''}`,
   ];
-  if (parts.length) {
-    lines.push('', `🔩 <b>Parts (${parts.length})</b>`);
-    for (const p of parts) lines.push(`• ${esc(p.description)}${p.part_number ? ` — #${esc(p.part_number)}` : ''} × ${Number(p.qty)}${p.unit_cost_cents ? ` = ${money$(p.total_cents)}` : ''}`);
+  if (kind === 'done') {
+    const money = [Number(w.labor_hours) ? `Labor ${Number(w.labor_hours)} h` : '', w.parts_cost_cents ? `Parts ${money$(w.parts_cost_cents)}` : '', w.total_cost_cents ? `<b>Total ${money$(w.total_cost_cents)}</b>` : ''].filter(Boolean);
+    if (money.length) lines.push(`💵 ${money.join(' · ')}`);
   }
-  const labor = Number(w.labor_hours) || 0;
-  const money = [
-    labor ? `Labor: ${labor} h${w.labor_rate_cents ? ` × ${money$(w.labor_rate_cents)}/h` : ''}` : '',
-    w.parts_cost_cents ? `Parts: ${money$(w.parts_cost_cents)}` : '',
-    w.tax_cents ? `Tax: ${money$(w.tax_cents)}` : '',
-    w.total_cost_cents ? `<b>Total: ${money$(w.total_cost_cents)}</b>` : '',
-  ].filter(Boolean);
-  if (money.length) lines.push('', `💵 ${money.join(' · ')}`);
-  if (w.signed_name) lines.push('', `✍️ Signed by ${esc(w.signed_name)}`);
-  lines.push('', '— Atlantic Union Fleet App');
   return (lines.filter((l) => l !== null) as string[]).filter((l, i, a) => l !== '' || (i > 0 && a[i - 1] !== '')).join('\n');
 }
-/** Send a work order to its shop's group. Returns why not, if it couldn't. Never throws. */
-export async function sendWorkOrderToShop(woId: string, force = false): Promise<{ sent: boolean; reason?: string }> {
+/** Send a work order to its shop's group: 'new' when it's given to the shop, 'done' (a reply) when completed. Never throws. */
+export async function sendWorkOrderToShop(woId: string, force = false, kind?: 'new' | 'done'): Promise<{ sent: boolean; reason?: string }> {
   try {
-    const w = await one(`SELECT w.status, w.tg_shop_sent_at, v.name, v.short_name, v.telegram_chat_id FROM work_orders w LEFT JOIN vendors v ON v.id = w.shop_vendor_id WHERE w.id = $1`, [woId]);
+    const w = await one(`SELECT w.status, w.shop_vendor_id, w.tg_shop_sent_at, w.tg_shop_new_sent_at, w.tg_shop_new_vendor_id, w.tg_shop_msg_id, v.name, v.short_name, v.telegram_chat_id
+      FROM work_orders w LEFT JOIN vendors v ON v.id = w.shop_vendor_id WHERE w.id = $1 AND w.deleted_at IS NULL`, [woId]);
     if (!w) return { sent: false, reason: 'Work order not found.' };
-    if (w.status !== 'completed') return { sent: false, reason: 'Only completed work orders are sent.' };
+    const k = kind ?? (w.status === 'completed' ? 'done' : 'new');
+    if (w.status === 'cancelled') return { sent: false, reason: 'Work order is cancelled.' };
     if (!w.name) return { sent: false, reason: 'No shop picked (Other).' };
     if (!w.telegram_chat_id) return { sent: false, reason: `${shopLabel(w)} has no Telegram group linked yet.` };
     if (!shopBotEnabled()) return { sent: false, reason: 'Add TELEGRAM_SHOP_BOT_TOKEN in Railway first.' };
-    if (w.tg_shop_sent_at && !force) return { sent: false, reason: 'Already sent.' };
-    const text = await workOrderMessage(woId);
+    if (!force) {
+      if (k === 'done' && w.tg_shop_sent_at) return { sent: false, reason: 'Already sent.' };
+      if (k === 'new' && w.tg_shop_new_sent_at && w.tg_shop_new_vendor_id === w.shop_vendor_id) return { sent: false, reason: 'Already sent.' };
+    }
+    const text = await workOrderMessage(woId, k);
     if (!text) return { sent: false, reason: 'Work order not found.' };
-    await sendAlertText(w.telegram_chat_id, text, config.telegram.shopToken);
-    await q(`UPDATE work_orders SET tg_shop_sent_at = now() WHERE id = $1`, [woId]);
+    const tok = config.telegram.shopToken;
+    const body: Record<string, unknown> = { chat_id: w.telegram_chat_id, text: text.slice(0, 4000), parse_mode: 'HTML', disable_web_page_preview: true };
+    // the "done" note answers the original work order message, so the shop sees which job it closes
+    if (k === 'done' && w.tg_shop_msg_id && w.tg_shop_new_vendor_id === w.shop_vendor_id) body.reply_parameters = { message_id: Number(w.tg_shop_msg_id), allow_sending_without_reply: true };
+    const m = await callAlerts('sendMessage', body, tok);
+    if (k === 'new') await q(`UPDATE work_orders SET tg_shop_new_sent_at = now(), tg_shop_new_vendor_id = shop_vendor_id, tg_shop_msg_id = $2 WHERE id = $1`, [woId, m?.message_id ?? null]);
+    else await q(`UPDATE work_orders SET tg_shop_sent_at = now() WHERE id = $1`, [woId]);
     return { sent: true };
   } catch (e) { console.error('[telegram shop]', (e as Error).message); return { sent: false, reason: (e as Error).message }; }
 }
