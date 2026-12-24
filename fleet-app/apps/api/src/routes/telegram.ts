@@ -6,7 +6,7 @@ import { Router, badRequest } from '../lib/http.js';
 import { readStored } from '../lib/storage.js';
 import { config } from '../lib/config.js';
 import crypto from 'node:crypto';
-import { alertsBotEnabled, alertsBotUsername, checkPhotosLink, photoSig, botUsername, checkinBotEnabled, checkinBotUsername, broadcast, chatHealth, newLinkCode, probeChats, oilStatus, summaryMessage, telegramEnabled } from '../integrations/telegram.js';
+import { alertsBotEnabled, alertsBotUsername, checkPhotosLink, photoSig, botUsername, checkinBotEnabled, checkinBotUsername, broadcast, chatHealth, newLinkCode, probeChats, oilStatus, summaryMessage, telegramEnabled, shopBotEnabled, shopBotUsername } from '../integrations/telegram.js';
 
 export function registerTelegram(r: Router) {
   r.get('/api/telegram', perm('settings.manage'), async (ctx) => {
@@ -16,7 +16,8 @@ export function registerTelegram(r: Router) {
     const chats = (await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_chats ORDER BY linked_at`)).map((c: any) => ({ ...c, health: chatHealth.get(c.chat_id) ?? null }));
     return { enabled: telegramEnabled(), bot: await botUsername(), linkCode: code, chats,
       checkin: { enabled: checkinBotEnabled(), bot: await checkinBotUsername(), chats: checkinBotEnabled() ? await q(`SELECT chat_id::text, name, linked_at, active FROM telegram_checkin_chats ORDER BY linked_at`) : [] },
-      alerts: { enabled: alertsBotEnabled(), bot: await alertsBotUsername(), chats: await q(`SELECT chat_id::text, name, linked_at, active, via_main FROM telegram_alert_chats ORDER BY linked_at`) } };
+      alerts: { enabled: alertsBotEnabled(), bot: await alertsBotUsername(), chats: await q(`SELECT chat_id::text, name, linked_at, active, via_main FROM telegram_alert_chats ORDER BY linked_at`) },
+      shop: { enabled: shopBotEnabled(), bot: await shopBotUsername() } };
   });
   r.post('/api/telegram/code', perm('settings.manage'), async () => ({ linkCode: await newLinkCode() }));
   r.post('/api/telegram/test', perm('settings.manage'), async (ctx) => {

@@ -1,4 +1,5 @@
 // Check in/out, status board, defects, work orders.
+import crypto from 'node:crypto';
 import { z } from 'zod';
 import { hasPerm, perm, requireUser } from '../lib/auth.js';
 import { pageParams, softDelete, updateRow, zOptDate, zOptInt, zOptNum, zOptStr } from '../lib/crud.js';
@@ -45,14 +46,15 @@ const DEFECT_SELECT = `SELECT d.*, e.unit_number, e.type AS equipment_type, e.st
 const WO_SELECT = (costs: boolean) => `SELECT w.id, w.wo_number, w.equipment_id, w.source, w.category, w.description, w.status, w.priority, w.assigned_to,
   w.opened_at, w.started_at, w.completed_at, w.odometer, w.engine_hours, w.labor_hours, w.warranty, w.warranty_type, w.warranty_provider, w.warranty_claim_number, w.warranty_status, w.warranty_filed_at,
   w.warranty_claimed_cents, w.warranty_recovered_cents, w.warranty_contact, w.warranty_notes, w.resolution, w.signed_by, w.signed_at, w.locked_at,
-  w.invoice_id, w.created_at, w.created_by, w.updated_at,
+  w.invoice_id, w.created_at, w.created_by, w.updated_at, w.shop_vendor_id, w.shop_name, w.tg_shop_sent_at,
+  sv.name AS shop_vendor_name, sv.short_name AS shop_short_name, (sv.telegram_chat_id IS NOT NULL) AS shop_linked,
   (SELECT string_agg(COALESCE(NULLIF(p.part_number, ''), p.description), ', ' ORDER BY p.created_at) FROM work_order_parts p WHERE p.work_order_id = w.id AND p.deleted_at IS NULL) AS part_numbers,
   (SELECT count(*)::int FROM work_order_parts p WHERE p.work_order_id = w.id AND p.deleted_at IS NULL AND (p.warranty_months IS NOT NULL OR p.warranty_miles IS NOT NULL)) AS parts_with_warranty,
   ${costs ? `w.labor_rate_cents, w.parts_cost_cents, w.total_cost_cents, w.subtotal_cents, w.tax_mode, w.tax_value, w.tax_cents, w.fee_mode, w.fee_value, w.fee_cents,
     w.discount_mode, w.discount_value, w.discount_cents, w.calculated_total_cents, w.total_override_cents, w.total_override_reason,` : ''}
   e.unit_number, e.type AS equipment_type, u.name AS assigned_to_name, s.name AS signed_by_name, c.name AS created_by_name
   FROM work_orders w JOIN equipment e ON e.id = w.equipment_id LEFT JOIN users u ON u.id = w.assigned_to
-  LEFT JOIN users s ON s.id = w.signed_by LEFT JOIN users c ON c.id = w.created_by`;
+  LEFT JOIN users s ON s.id = w.signed_by LEFT JOIN users c ON c.id = w.created_by LEFT JOIN vendors sv ON sv.id = w.shop_vendor_id`;
 
 async function partWarranties(equipmentId: string, excludeWoId: string | null) {
   return q(`SELECT p.id, p.part_number, p.description, p.serial_number, p.supplier, p.warranty_months, p.warranty_miles,
@@ -268,6 +270,8 @@ export function registerOperations(r: Router) {
     warranty: z.boolean().optional(),
     defect_ids: z.array(z.string().uuid()).optional(),
     client_id: z.string().uuid().optional().nullable(),
+    shop_vendor_id: z.string().uuid().optional().nullable(),          // the repair shop (a vendor); empty = Other
+    shop_name: z.string().trim().max(120).optional().nullable(),      // name typed for "Other"
   });
 
   r.get('/api/work-orders', perm('workorders.view'), async (ctx) => {
@@ -313,6 +317,7 @@ export function registerOperations(r: Router) {
     const b = woSchema.omit({ equipment_id: true, defect_ids: true, client_id: true }).partial()
       .extend({ status: z.enum(['open', 'in_progress', 'waiting_parts', 'cancelled']).optional(), labor_hours: zOptNum, invoice_id: z.string().uuid().optional().nullable() }).parse(ctx.body);
     if (!hasPerm(ctx, 'costs.view')) delete (b as any).labor_rate_cents;
+    if (b.shop_vendor_id) b.shop_name = null;
     return tx((db) => updateWorkOrder(db, ctx, ctx.params.id, b));
   });
 
@@ -449,7 +454,34 @@ export function registerOperations(r: Router) {
 
   r.post('/api/work-orders/:id/complete', perm('workorders.edit'), async (ctx) => {
     const b = z.object({ resolution: z.string(), signature_name: z.string(), signature_file_id: z.string().uuid().optional().nullable(), labor_hours: zOptNum, odometer: zOptInt }).parse(ctx.body);
-    return tx((db) => completeWorkOrder(db, ctx, ctx.params.id, b));
+    const done = await tx((db) => completeWorkOrder(db, ctx, ctx.params.id, b));
+    // tell the repair shop's Telegram group (in the background; never blocks signing)
+    import('../integrations/telegram.js').then((t) => t.sendWorkOrderToShop(ctx.params.id)).catch(() => {});
+    return done;
+  });
+  r.post('/api/work-orders/:id/send-to-shop', perm('workorders.edit'), async (ctx) => {
+    const { sendWorkOrderToShop } = await import('../integrations/telegram.js');
+    const r2 = await sendWorkOrderToShop(ctx.params.id, true);
+    if (!r2.sent) throw badRequest(r2.reason || 'Could not send.');
+    return r2;
+  });
+  // Repair shops for the work order "Shop" picker (ITTR first), plus their Telegram group link.
+  r.get('/api/shops', perm('workorders.view'), async () => {
+    const { shopLabel } = await import('../integrations/telegram.js');
+    const rows = await q(`SELECT id, name, short_name, telegram_chat_name, tg_linked_at, (telegram_chat_id IS NOT NULL) AS linked FROM vendors WHERE deleted_at IS NULL
+      ORDER BY (short_name = 'ITTR') DESC NULLS LAST, lower(name)`);
+    return rows.map((v: any) => ({ ...v, label: shopLabel(v) }));
+  });
+  r.post('/api/shops/:id/link-code', perm('settings.manage'), async (ctx) => {
+    const code = String(crypto.randomInt(100000, 999999));
+    const v = await one(`UPDATE vendors SET tg_link_code = $2 WHERE id = $1 AND deleted_at IS NULL RETURNING id`, [ctx.params.id, code]);
+    if (!v) throw notFound();
+    const { shopBotUsername } = await import('../integrations/telegram.js');
+    return { code, bot: await shopBotUsername() };
+  });
+  r.post('/api/shops/:id/unlink', perm('settings.manage'), async (ctx) => {
+    await q(`UPDATE vendors SET telegram_chat_id = NULL, telegram_chat_name = NULL, tg_linked_at = NULL WHERE id = $1`, [ctx.params.id]);
+    return { ok: true };
   });
   r.post('/api/work-orders/:id/reopen', perm('workorders.reopen'), async (ctx) => {
     const b = z.object({ reason: z.string() }).parse(ctx.body);
