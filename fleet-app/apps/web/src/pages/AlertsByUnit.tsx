@@ -8,7 +8,9 @@ import { get } from '../lib/api';
 import { ago, dateTime } from '../lib/format';
 import { useApi, useDebounced } from '../lib/hooks';
 import { Link, navigate, useSearchParam } from '../lib/router';
-import { Badge, Card, Chips, Loadable, PageHeader, SearchBox, Stat, StatusBadge, Table, cx } from '../components/ui';
+import { Badge, Button, Card, Chips, Loadable, Modal, PageHeader, SearchBox, Stat, StatusBadge, Table, cx } from '../components/ui';
+import { FaultEngine3D } from '../components/FaultEngine3D';
+import { explainCode } from '../lib/faultKnowledge';
 import { AlertModal } from './Office';
 
 type Kind = 'fault' | 'driving';
@@ -97,8 +99,12 @@ function UnitView({ kind, unit, days, status, onBack, setDays, setStatus }: { ki
   const fault = kind === 'fault';
   const [type, setType] = useState('');
   const [active, setActive] = useState<any>(null);
+  const [explain, setExplain] = useState<{ focus: string | null } | null>(null);   // 3D engine explainer
   const { data, loading, error, reload } = useApi<any>(`/api/alerts/units?${new URLSearchParams({ kind, days, status, equipment_id: unit })}`);
   const u = data?.units?.[0];
+  const { data: eq } = useApi<any>(fault && explain && u?.equipment_id ? `/api/equipment/${u.equipment_id}` : null);
+  const truck = eq?.equipment ? [eq.equipment.year, eq.equipment.make, eq.equipment.model].filter(Boolean).join(' ') : '';
+  const codes = fault && u ? u.types.map((t: any) => explainCode(t.name, { count: t.count, last_at: t.last_at, first_at: t.first_at, severity: t.severity })) : [];
   const typeOf = (x: any) => (fault ? (x.description || x.event_type) : x.event_type);
   const events: any[] = (data?.events || []).filter((x: any) => !type || typeOf(x) === type);
   return (
@@ -120,16 +126,16 @@ function UnitView({ kind, unit, days, status, onBack, setDays, setStatus }: { ki
               <Stat label="Needs review" value={u.new_count} tone={u.new_count ? 'red' : 'green'} />
               <Stat label="Last" value={<span className="text-lg">{ago(u.last_at)}</span>} sub={dateTime(u.last_at)} />
             </div>
-            <Card title={fault ? 'Fault codes on this unit' : 'How many times — by type'} pad={false} className="mb-4">
-              <Table rows={u.types.map((t: any) => ({ ...t, id: t.name }))} onRow={(r: any) => setType(type === r.name ? '' : r.name)} rowClass={(r: any) => (r.name === type ? 'bg-blue-50' : '')} cols={[
-                { key: 'name', header: fault ? 'Code / description' : 'Type', mobile: 'title', render: (r: any) => fault ? <span className="font-semibold">{r.name}</span> : <Badge tone={typeTone(r.name) as any}>{r.name}</Badge> },
+            <Card title={fault ? <span className="flex flex-wrap items-center justify-between gap-2">Fault codes on this unit <Button size="sm" onClick={() => setExplain({ focus: null })}>▶ Watch the 3D engine explainer</Button></span> : 'How many times — by type'} pad={false} className="mb-4">
+              <Table rows={u.types.map((t: any) => ({ ...t, id: t.name }))} onRow={(r: any) => { if (fault) setExplain({ focus: r.name }); setType(r.name); }} rowClass={(r: any) => (r.name === type ? 'bg-blue-50' : '')} cols={[
+                { key: 'name', header: fault ? 'Code / description' : 'Type', mobile: 'title', render: (r: any) => fault ? <span><span className="font-semibold">{r.name}</span> <span className="ml-1 whitespace-nowrap text-xs font-semibold text-blue-700">▶ 3D</span></span> : <Badge tone={typeTone(r.name) as any}>{r.name}</Badge> },
                 { key: 'count', header: 'Times', render: (r: any) => <b className="text-lg">{r.count}</b> },
                 { key: 'new_count', header: 'New', render: (r: any) => r.new_count ? <span className="font-semibold text-red-700">{r.new_count}</span> : '—' },
                 ...(fault ? [{ key: 'severity', header: 'Severity', render: (r: any) => <StatusBadge value={r.severity} /> }] : []),
                 { key: 'first_at', header: 'First', render: (r: any) => dateTime(r.first_at) },
                 { key: 'last_at', header: 'Last', render: (r: any) => dateTime(r.last_at) },
               ]} />
-              <p className="border-t border-slate-100 px-3 py-2 text-xs text-slate-500">{fault ? 'A code is counted once per day it is active.' : 'Tap a type to show only those events below.'}</p>
+              <p className="border-t border-slate-100 px-3 py-2 text-xs text-slate-500">{fault ? 'Tap a code to see it on the 3D engine. A code is counted once per day it is active.' : 'Tap a type to show only those events below.'}</p>
             </Card>
             <Card title={<span>{type ? <>Events: <b>{type}</b> <button className="ml-2 text-xs font-semibold text-blue-700" onClick={() => setType('')}>show all</button></> : 'All events'} ({events.length})</span>} pad={false}>
               <Table rows={events} onRow={setActive} rowClass={(r: any) => (r.status === 'new' && r.severity === 'high' ? 'bg-red-50/50' : '')} cols={[
@@ -146,6 +152,12 @@ function UnitView({ kind, unit, days, status, onBack, setDays, setStatus }: { ki
         </>
       )}</Loadable>
       <AlertModal alert={active ? { ...active, unit_number: u?.unit_number } : null} onClose={() => setActive(null)} onDone={() => { setActive(null); reload(); }} />
+      {fault && explain && u && (
+        <Modal open huge onClose={() => setExplain(null)} title={explain.focus ? `Unit ${u.unit_number} — ${explainCode(explain.focus).label}` : `Unit ${u.unit_number} — all fault codes`}>
+          <FaultEngine3D key={explain.focus || 'all'} unit={u.unit_number} truck={truck} codes={codes} focus={explain.focus} />
+          {explain.focus && <button className="mt-3 text-sm font-semibold text-blue-700" onClick={() => setExplain({ focus: null })}>▶ Watch all codes on this unit</button>}
+        </Modal>
+      )}
     </>
   );
 }
