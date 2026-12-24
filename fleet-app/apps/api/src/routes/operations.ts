@@ -317,6 +317,10 @@ export function registerOperations(r: Router) {
     const b = woSchema.omit({ equipment_id: true, defect_ids: true, client_id: true }).partial()
       .extend({ status: z.enum(['open', 'in_progress', 'waiting_parts', 'cancelled']).optional(), labor_hours: zOptNum, invoice_id: z.string().uuid().optional().nullable() }).parse(ctx.body);
     if (!hasPerm(ctx, 'costs.view')) delete (b as any).labor_rate_cents;
+    // only change what was actually sent (empty optional numbers would otherwise blank labor hours / odometer)
+    const sent = (ctx.body && typeof ctx.body === 'object') ? ctx.body as Record<string, unknown> : {};
+    for (const k of Object.keys(b)) if (!(k in sent)) delete (b as any)[k];
+    if ('labor_hours' in b && b.labor_hours == null) (b as any).labor_hours = 0;
     if (b.shop_vendor_id) b.shop_name = null;
     return tx((db) => updateWorkOrder(db, ctx, ctx.params.id, b));
   });
