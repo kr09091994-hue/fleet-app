@@ -24,6 +24,10 @@ export const meshyBalance = () => call('GET', '/openapi/v1/balance');
 // Ready-made descriptions for the models the yard map uses.
 export const MODEL_PROMPTS: Record<string, { prompt: string; texture: string }> = {
   // realistic parts for the fault-code explainer
+  part_mirror: {
+    prompt: 'A photorealistic semi truck side mirror assembly like on a Freightliner Cascadia: large main mirror and small convex spot mirror in black housings on a mounting arm, heated mirror glass, isolated single object',
+    texture: 'black plastic housings, clean reflective mirror glass, black metal mounting arm, small wiring at the base',
+  },
   part_engine: {
     prompt: 'A photorealistic Detroit Diesel DD15 inline six-cylinder heavy-duty truck engine, complete engine with valve cover, turbocharger, intake manifold, oil pan, belts and pulleys at the front, isolated single object, studio product shot',
     texture: 'factory engine colors: dark grey cast iron block, black valve cover, silver aluminum parts, black hoses, realistic metal wear',
