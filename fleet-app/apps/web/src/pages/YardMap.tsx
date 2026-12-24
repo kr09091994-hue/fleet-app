@@ -457,19 +457,69 @@ function Vehicle3({ u, x, y, w, d, cabAt, onClick }: { u: any; x: number; y: num
     return <div style={{ opacity: op, transformStyle: 'preserve-3d' }}><Box3 {...box} h={34} title={title} onClick={onClick}
       top={{ bg: '#f8fafc' }} side={{ bg: '#dfe4ea', border: `6px solid ${accent}` }} front={{ bg: '#cfd6de', border: `6px solid ${accent}` }} /></div>;
   }
-  // cab = 34% of the length at the lane end; chassis behind it
+  // A real-looking tractor (Freightliner Cascadia shape): bumper, grille + headlights, sloped hood, raked windshield,
+  // cab, tall sleeper with roof fairing, fuel tanks, mirrors, frame with fifth wheel, 3 axles. Built nose-to-the-right
+  // in its own space, then turned so the nose faces the driving lane.
   const horiz = cabAt !== 'bottom';
-  const L = horiz ? w - 8 : d - 8, cabL = Math.max(34, L * 0.34);
-  const cab = horiz
-    ? { x: cabAt === 'right' ? x + w - 4 - cabL : x + 4, y: y + 4, w: cabL, d: d - 8 }
-    : { x: x + 4, y: y + d - 4 - cabL, w: w - 8, d: cabL };
-  const body = horiz
-    ? { x: cabAt === 'right' ? x + 4 : x + 4 + cabL, y: y + 7, w: L - cabL, d: d - 14 }
-    : { x: x + 7, y: y + 4, w: w - 14, d: L - cabL };
+  const spotL = horiz ? w : d, spotW = horiz ? d : w;
+  const W = Math.max(18, spotW - 6);                 // truck width
+  const L = Math.min(spotL - 6, W * 2.9);             // truck length (a tractor is ~2.9x as long as it is wide)
+  const angle = cabAt === 'right' ? 0 : cabAt === 'left' ? 180 : 90;
+  const ox = horiz ? (cabAt === 'right' ? x + w - 3 - L : x + 3) : x + (w - L) / 2;
+  const oy = horiz ? y + (d - W) / 2 : y + d - 3 - L / 2 - W / 2;
+  const k = W / 30;                                    // scale heights with the truck size
+  const body = accent, top = shade(accent, 1.12), dark = shade(accent, 0.72);
+  const X = (fromFront: number) => L - fromFront * L;  // x of a point measured from the nose
+  const grille = `linear-gradient(180deg, #fef9c3 0 15%, transparent 15% 85%, #fef9c3 85%) 72% 0 / 24% 100% no-repeat, linear-gradient(180deg, transparent 0 30%, #d1d5db 30% 70%, transparent 70%) 40% 0 / 4% 100% no-repeat, repeating-linear-gradient(90deg, #111827 0 3px, #6b7280 3px 5px)`;
+  const glass = 'linear-gradient(90deg, #0f172a, #334155 60%, #64748b)';
+  const part = (fx1: number, fx2: number, bw: number, h: number, look: { top: string; side: string; front?: string }, z = 0, key?: string) => {
+    const x1 = X(fx2), len = (fx2 - fx1) * L, ww = W * bw;
+    const el = <Box3 key={key} x={x1} y={(W - ww) / 2} w={len} d={ww} h={h * k} title={title} onClick={onClick}
+      top={{ bg: look.top }} side={{ bg: look.side }} front={{ bg: look.front ?? look.side }} />;
+    return z ? <div key={key} style={{ transformStyle: 'preserve-3d', transform: `translateZ(${z * k}px)` }}>{el}</div> : el;
+  };
+  // a slanted panel from (nose distance f1, height z1) to (f2, z2), full width
+  const slope = (f1: number, z1: number, f2: number, z2: number, bg: string, bw = 1) => {
+    const x1 = X(f1), x2 = X(f2), ww = W * bw;
+    const a = Math.min(x1, x2), b = Math.max(x1, x2), za = x1 < x2 ? z1 : z2, zb = x1 < x2 ? z2 : z1;
+    const len = Math.hypot(b - a, (zb - za) * k), ang = Math.atan2((zb - za) * k, b - a) * 180 / Math.PI;
+    return <div onClick={onClick} title={title} style={{ position: 'absolute', left: a, top: (W - ww) / 2, width: len, height: ww, background: bg, transformOrigin: 'left center',
+      transform: `translateZ(${za * k}px) rotateY(${-ang}deg)`, backfaceVisibility: 'visible', cursor: 'pointer' }} />;
+  };
+  // a flat panel painted on both sides of the truck (windows, stripes), from nose distance f1..f2 and height z1..z2
+  const sideDecal = (f1: number, f2: number, z1: number, z2: number, bg: string, key: string) => <div key={key} style={{ transformStyle: 'preserve-3d' }}>
+    {[-0.6, W + 0.6].map((yy) => <div key={yy} onClick={onClick} title={title} style={{ position: 'absolute', left: X(f2), top: yy, width: (f2 - f1) * L, height: (z2 - z1) * k, background: bg, borderRadius: 2,
+      transformOrigin: 'top', transform: `translateZ(${z1 * k}px) rotateX(90deg)`, backfaceVisibility: 'visible', cursor: 'pointer' }} />)}
+  </div>;
+  const wheel = (f: number, key: string) => <div key={key} style={{ transformStyle: 'preserve-3d' }}>
+    {[0, 1].map((side) => <Box3 key={side} x={X(f + 0.055)} y={side ? W - W * 0.2 : -W * 0.04} w={0.11 * L} d={W * 0.24} h={11 * k} title={title} onClick={onClick}
+      top={{ bg: '#111827' }} side={{ bg: 'radial-gradient(circle, #9ca3af 0 22%, #1f2937 24% 100%)' }} front={{ bg: 'radial-gradient(circle, #d1d5db 0 25%, #111827 27% 100%)' }} />)}
+  </div>;
   return (
     <div style={{ opacity: op, transformStyle: 'preserve-3d' }}>
-      <Box3 {...body} h={12} title={title} onClick={onClick} top={{ bg: '#475569' }} side={{ bg: '#334155' }} />
-      <Box3 {...cab} h={36} title={title} onClick={onClick} top={{ bg: shade(accent, 1.1) }} side={{ bg: shade(accent, 0.8) }} front={{ bg: shade(accent, 0.65) }} />
+      <div style={{ position: 'absolute', left: ox, top: oy, width: L, height: W, transformStyle: 'preserve-3d', transform: `rotateZ(${angle}deg)`, transformOrigin: 'center' }}>
+        {/* ground shadow */}
+        <div style={{ position: 'absolute', left: -2, top: -2, width: L + 4, height: W + 4, borderRadius: 6, background: 'rgba(0,0,0,.35)', filter: 'blur(2px)' }} />
+        {wheel(0.14, 'w1')}{wheel(0.74, 'w2')}{wheel(0.87, 'w3')}
+        {part(0.38, 1, 0.56, 8, { top: '#1f2937', side: '#111827' }, 3, 'frame')}
+        <div style={{ position: 'absolute', left: X(0.84), top: W / 2 - W * 0.2, width: W * 0.4, height: W * 0.4, borderRadius: 999, background: 'radial-gradient(circle, #374151, #0b0f19)', transform: `translateZ(${11.5 * k}px)` }} />
+        {part(0, 0.035, 1, 10, { top: '#e5e7eb', side: '#cbd5e1', front: '#94a3b8' }, 0, 'bumper')}
+        {part(0.025, 0.25, 0.92, 17, { top: body, side: grille, front: dark }, 2, 'hood')}
+        {slope(0.03, 19, 0.25, 26, `linear-gradient(90deg, ${top}, ${body})`, 0.92)}
+        {part(0.25, 0.35, 1, 26, { top: dark, side: dark, front: `linear-gradient(90deg, ${dark}, ${body})` }, 0, 'cab-low')}
+        {part(0.35, 0.42, 1, 42, { top, side: dark, front: `linear-gradient(90deg, ${dark}, ${body})` }, 0, 'cab')}
+        {slope(0.25, 26, 0.35, 42, glass, 0.97)}
+        {sideDecal(0.28, 0.37, 26, 38, 'linear-gradient(135deg, #0f172a, #475569)', 'door-window')}
+        {sideDecal(0.38, 0.4, 14, 34, '#1e293b', 'door-gap')}
+        {part(0.25, 0.55, 1.02, 13, { top: '#e2e8f0', side: '#94a3b8', front: 'linear-gradient(90deg, #cbd5e1, #f1f5f9 50%, #94a3b8)' }, 1, 'tanks')}
+        {part(0.42, 0.64, 1, 50, { top, side: dark, front: `linear-gradient(90deg, ${dark}, ${body} 40%, ${dark})` }, 0, 'sleeper')}
+        {slope(0.355, 42, 0.42, 50, `linear-gradient(90deg, ${body}, ${top})`, 1)}
+        {sideDecal(0.5, 0.57, 30, 37, '#1e293b', 'sleeper-window')}
+        {sideDecal(0.42, 0.64, 13, 15, '#e2e8f0', 'stripe')}
+        {[0, 1].map((side) => <div key={'m' + side} style={{ position: 'absolute', left: X(0.27), top: side ? W + 1 : -6 * k, width: 3 * k, height: 5 * k, background: '#e5e7eb', transform: `translateZ(${33 * k}px)` }} />)}
+        {[0, 1].map((side) => <div key={'mm' + side} style={{ position: 'absolute', left: X(0.27), top: side ? W + 1 : -6 * k, width: 3 * k, height: 5 * k, background: '#9ca3af', transform: `translateZ(${33 * k}px) rotateY(-90deg)`, transformOrigin: 'left', }} />)}
+        {[0, 1, 2, 3, 4].map((i) => <div key={'l' + i} style={{ position: 'absolute', left: X(0.365), top: W * (0.2 + i * 0.15), width: 2, height: 2.5, background: '#f59e0b', borderRadius: 2, transform: `translateZ(${42.5 * k}px)` }} />)}
+      </div>
     </div>
   );
 }
@@ -556,7 +606,7 @@ function Yard3D({ spots, bySpot, shopUnits, moving, ghosts, now, focus, onOpen }
         {labels && spots.map((n) => {
           const u = bySpot.get(n); if (!u || moving.has(u.id)) return null;
           const s = spotGeo(n); const c = center(s); const lk = unitLook(u);
-          return <Tag3 key={'tag' + n} x={c.x} y={c.y} z={lk.trailer ? 48 : 50} rot={rot} tilt={tilt} text={u.unit_number} sub={lk.tag} color={lk.accent} focus={focus === u.unit_number} onClick={() => onOpen(u)} />;
+          return <Tag3 key={'tag' + n} x={c.x} y={c.y} z={lk.trailer ? 48 : 62} rot={rot} tilt={tilt} text={u.unit_number} sub={lk.tag} color={lk.accent} focus={focus === u.unit_number} onClick={() => onOpen(u)} />;
         })}
         {labels && shopUnits.slice(0, 12).map((u, i) => { if (moving.has(u.id)) return null; const b = shopSlot(i);
           return <Tag3 key={'stag' + u.id} x={b.x + b.w / 2} y={b.y + b.h / 2} z={70} rot={rot} tilt={tilt} text={u.unit_number} sub={u.status === 'oos' ? 'OOS' : 'IN SHOP'} color={u.status === 'oos' ? '#dc2626' : '#ea580c'} onClick={() => onOpen(u)} />; })}
