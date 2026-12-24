@@ -11,6 +11,8 @@ import { FileThumbs, History, PhotoGrid, PhotoPicker, SignaturePad, UnitSelect, 
 import { uploadFile } from '../lib/upload';
 import { PriceCheckRows, PriceCheckSummary } from '../components/PriceCheck';
 
+const shopText = (w: any) => (w.shop_vendor_id ? (w.shop_short_name ? `${w.shop_short_name} (${String(w.shop_vendor_name).replace(/[,\s]+(llc|inc|corp|co)\.?$/i, '')})` : w.shop_vendor_name) : w.shop_name ? `Other — ${w.shop_name}` : 'Other');
+
 const CATEGORIES = ['engine', 'brakes', 'tires', 'electrical', 'lights', 'suspension', 'steering', 'body', 'cab', 'reefer', 'hvac', 'exhaust', 'transmission', 'pm', 'dot', 'pretrip', 'other'];
 
 export function DefectsList() {
@@ -148,6 +150,7 @@ export function WorkOrdersList() {
               ? <Badge tone={WTY_TONE[r.warranty_status] ?? 'purple'}>🛡 {WTY_STATUS[r.warranty_status] ?? 'Not filed yet'}{r.warranty_claim_number ? ` · #${r.warranty_claim_number}` : ''}</Badge>
               : r.parts_with_warranty ? <Badge tone="purple">🛡 {r.parts_with_warranty} part{r.parts_with_warranty > 1 ? 's' : ''} covered</Badge> : <span className="text-slate-400">—</span> },
             { key: 'assigned_to_name', header: 'Mechanic', render: (r: any) => r.assigned_to_name || <span className="text-slate-400">Unassigned</span> },
+            { key: 'shop', header: 'Shop', render: (r: any) => <span className={r.shop_vendor_id ? '' : 'text-slate-400'}>{r.shop_short_name || r.shop_vendor_name || r.shop_name || 'Other'}</span> },
             { key: 'opened_at', header: 'Opened', render: (r: any) => ago(r.opened_at) }, ...(costs ? [{ key: 'cost', header: 'Cost', render: (r: any) => money(r.total_cost_cents) }] : [])]} />
         )}</Loadable>
       </Card>
@@ -176,6 +179,7 @@ export function WorkOrderNew() {
           <Field label="Category"><Select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{CATEGORIES.map((c) => <option key={c} value={c}>{label(c)}</option>)}</Select></Field>
           <Field label="Priority"><Select value={f.priority} onChange={(e) => setF({ ...f, priority: e.target.value })}>{['urgent', 'high', 'normal', 'low'].map((c) => <option key={c} value={c}>{label(c)}</option>)}</Select></Field>
           <Field label="Assign to"><UserSelect role="mechanic" value={f.assigned_to || ''} onChange={(v) => setF({ ...f, assigned_to: v || null })} /></Field>
+          <Field label="Shop"><ShopSelect vendorId={f.shop_vendor_id || null} name={f.shop_name || null} onChange={(v) => setF({ ...f, ...v })} /></Field>
           {can('costs.view') && <Field label="Labor rate ($/hour)"><Input inputMode="decimal" value={f.labor_rate ?? ''} onChange={(e) => setF({ ...f, labor_rate: e.target.value })} placeholder="e.g. 95.00" /></Field>}
           {!!defects?.length && (
             <Field label="Defects this fixes" className="sm:col-span-2">
@@ -195,11 +199,45 @@ export function WorkOrderNew() {
           <Button loading={busy} disabled={!f.equipment_id || !f.description} onClick={async () => {
             setBusy(true); setErr(null);
             try {
-              const wo = await post('/api/work-orders', { equipment_id: f.equipment_id, description: f.description, category: f.category, priority: f.priority, assigned_to: f.assigned_to || null, defect_ids: f.defect_ids, labor_rate_cents: f.labor_rate ? toCents(f.labor_rate) : undefined });
+              const wo = await post('/api/work-orders', { equipment_id: f.equipment_id, description: f.description, category: f.category, priority: f.priority, assigned_to: f.assigned_to || null, shop_vendor_id: f.shop_vendor_id || null, shop_name: f.shop_name || null, defect_ids: f.defect_ids, labor_rate_cents: f.labor_rate ? toCents(f.labor_rate) : undefined });
               navigate(`/work-orders/${wo.id}`, { replace: true });
             } catch (e) { setErr(e); } finally { setBusy(false); }
           }}>Create work order</Button></div>
       </Card>
+    </div>
+  );
+}
+
+/** Repair shop picker: ITTR and the other shops (vendors), "Other", and "+ Add a new shop…". */
+export function ShopSelect({ vendorId, name, onChange }: { vendorId: string | null; name: string | null; onChange: (v: { shop_vendor_id: string | null; shop_name: string | null }) => void }) {
+  const { can } = useAuth();
+  const { data: shops, reload } = useApi<any[]>('/api/shops');
+  const [other, setOther] = useState(name || '');
+  const [adding, setAdding] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [err, setErr] = useState<any>(null);
+  useEffect(() => setOther(name || ''), [name]);
+  const val = vendorId || 'other';
+  return (
+    <div className="space-y-2">
+      <Select value={val} onChange={(e) => {
+        const v = e.target.value;
+        if (v === '__add') { setNewName(''); setErr(null); setAdding(true); return; }
+        onChange(v === 'other' ? { shop_vendor_id: null, shop_name: other.trim() || null } : { shop_vendor_id: v, shop_name: null });
+      }}>
+        {(shops || []).map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+        <option value="other">Other</option>
+        {can('vendors.edit') && <option value="__add">+ Add a new shop…</option>}
+      </Select>
+      {val === 'other' && <Input placeholder="Shop name (if you know it)" value={other} onChange={(e) => setOther(e.target.value)} onBlur={() => other.trim() !== (name || '') && onChange({ shop_vendor_id: null, shop_name: other.trim() || null })} />}
+      <Modal open={adding} onClose={() => setAdding(false)} title="Add a repair shop" footer={<><Button variant="secondary" onClick={() => setAdding(false)}>Cancel</Button>
+        <Button disabled={newName.trim().length < 2} onClick={async () => {
+          try { const v = await post('/api/vendors', { name: newName.trim() }); await reload(); setAdding(false); onChange({ shop_vendor_id: v.id, shop_name: null }); }
+          catch (e) { setErr(e); }
+        }}>Add shop</Button></>}>
+        <Field label="Shop name" required><Input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="e.g. Instant Truck Trailer Repair LLC" /></Field>
+        <div className="mt-2"><ErrorBox error={err} /></div>
+      </Modal>
     </div>
   );
 }
@@ -278,10 +316,11 @@ export function WorkOrderDetail({ id }: { id: string }) {
             <div className="space-y-4">
               <Card title="Details">
                 <div className="space-y-3">
-                  <KV items={[['Unit', <Link className="text-blue-700" to={`/equipment/${w.equipment_id}`}>{w.unit_number}</Link>], ['Category', label(w.category)], ['Opened', date(w.opened_at)], ['Started', date(w.started_at)], ['Completed', date(w.completed_at)], ['Odometer', miles(w.odometer)]]} />
+                  <KV items={[['Unit', <Link className="text-blue-700" to={`/equipment/${w.equipment_id}`}>{w.unit_number}</Link>], ['Shop', shopText(w)], ['Category', label(w.category)], ['Opened', date(w.opened_at)], ['Started', date(w.started_at)], ['Completed', date(w.completed_at)], ['Odometer', miles(w.odometer)]]} />
                   {editable && !['completed', 'cancelled'].includes(w.status) && (
                     <>
                       <Field label="Status"><Select value={w.status} onChange={(e) => upd({ status: e.target.value }, 'Status updated')}>{['open', 'in_progress', 'waiting_parts', 'cancelled'].map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select></Field>
+                      <Field label="Shop"><ShopSelect vendorId={w.shop_vendor_id} name={w.shop_name} onChange={(v) => upd(v, 'Shop saved')} /></Field>
                       <Field label="Mechanic"><UserSelect role="mechanic" value={w.assigned_to || ''} onChange={(v) => upd({ assigned_to: v || null }, 'Assigned')} /></Field>
                       <Field label="Priority"><Select value={w.priority} onChange={(e) => upd({ priority: e.target.value })}>{['urgent', 'high', 'normal', 'low'].map((s) => <option key={s} value={s}>{label(s)}</option>)}</Select></Field>
                       <div className="grid grid-cols-2 gap-2">
@@ -289,6 +328,16 @@ export function WorkOrderDetail({ id }: { id: string }) {
                         {costs && <Field label="Rate $/h"><Input inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} onBlur={() => toCents(rate) !== w.labor_rate_cents && upd({ labor_rate_cents: toCents(rate) || 0 })} /></Field>}
                       </div>
                     </>
+                  )}
+                  {w.status === 'completed' && w.shop_vendor_id && (
+                    <div className="rounded-lg bg-slate-50 p-3 text-sm">
+                      {w.tg_shop_sent_at ? <div className="text-slate-600">📨 Sent to the shop's Telegram group {ago(w.tg_shop_sent_at)}</div>
+                        : w.shop_linked ? <div className="text-slate-600">📨 Not sent to the shop's group yet</div>
+                        : <div className="text-slate-600">The shop's Telegram group isn't linked yet (Settings → Telegram → Shop bot).</div>}
+                      {w.shop_linked && can('workorders.edit') && <Button size="sm" variant="secondary" className="mt-2" onClick={async () => {
+                        try { await post(`/api/work-orders/${id}/send-to-shop`); reload(); toast('Sent to the shop group'); } catch (e) { setErr(e); }
+                      }}>{w.tg_shop_sent_at ? '📨 Send again' : '📨 Send to shop group'}</Button>}
+                    </div>
                   )}
                 </div>
               </Card>

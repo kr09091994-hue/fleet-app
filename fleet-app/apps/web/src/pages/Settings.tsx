@@ -430,6 +430,7 @@ function Telegram() {
             { key: 'x', header: '', render: (r: any) => r.active && <Button size="sm" variant="ghost" onClick={async () => { await post(`/api/telegram/chats/${r.chat_id}/remove?bot=alerts`); reload(); }}>Remove</Button> }]} />
         </div>}
       </Card>
+      <ShopBotCard shop={data.shop} />
       {data.checkin?.enabled && <Card title="📷 Check-in / check-out bot" className="lg:col-span-2">
         <div className="grid gap-4 text-sm md:grid-cols-2">
           <div className="space-y-3">
@@ -478,6 +479,36 @@ function Terminals() {
     <Card title="Terminals / yards" pad={false}>
       <Table rows={data || []} cols={[{ key: 'name', header: 'Name', mobile: 'title' }, { key: 'address', header: 'Address' }, { key: 'timezone', header: 'Time zone' }]} />
       <div className="flex gap-2 border-t border-slate-100 p-3"><Input placeholder="New terminal name" value={name} onChange={(e) => setName(e.target.value)} /><Button disabled={name.trim().length < 2} onClick={async () => { await post('/api/terminals', { name }); setName(''); reload(); }}>Add</Button></div>
+    </Card>
+  );
+}
+
+/** Shop bot: each repair shop's own Telegram group gets its completed work orders. */
+function ShopBotCard({ shop }: { shop: { enabled: boolean; bot: string | null } }) {
+  const { data: shops, reload } = useApi<any[]>('/api/shops');
+  const [codes, setCodes] = useState<Record<string, string>>({});
+  const [showAll, setShowAll] = useState(false);
+  const list = (shops || []).filter((s) => showAll || s.short_name || s.linked || codes[s.id]);
+  return (
+    <Card title="🔧 Shop bot — finished work orders to the shop's group" className="lg:col-span-2">
+      <div className="grid gap-4 text-sm md:grid-cols-2">
+        <div className="space-y-3 text-slate-700">
+          <KV items={[['Bot', !shop?.enabled ? <Badge tone="gray">Not added yet</Badge> : shop.bot ? <a className="font-semibold text-blue-700" href={`https://t.me/${shop.bot}`} target="_blank" rel="noreferrer">@{shop.bot}</a> : <Badge tone="red">Token not working</Badge>]]} />
+          <p>When a work order is completed &amp; signed, its details (unit, work done, parts, labor, total) go to the Telegram group of the shop picked on that work order.</p>
+          {!shop?.enabled && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">1. Create a bot with <b>@BotFather</b> in Telegram.<br />2. In Railway → Variables add <code>TELEGRAM_SHOP_BOT_TOKEN</code> with the bot's token.<br />3. Come back here and press <b>Link group</b> for the shop.</div>}
+          <div className="rounded-lg border border-blue-200 bg-blue-50 p-3"><b>To link a shop's group:</b> press <b>Link group</b>, add <b>@{shop?.bot || 'the shop bot'}</b> to that shop's Telegram group, then send the code shown in the group.</div>
+        </div>
+        <div>
+          <Table rows={list} empty="No shops yet." cols={[
+            { key: 'label', header: 'Shop', mobile: 'title' },
+            { key: 'linked', header: 'Telegram group', render: (r: any) => r.linked ? <span><Badge tone="green">Linked</Badge> <span className="text-slate-500">{r.telegram_chat_name}</span></span>
+              : codes[r.id] ? <span className="font-mono font-bold text-blue-800">/start {codes[r.id]}</span> : <span className="text-slate-400">Not linked</span> },
+            { key: 'x', header: '', render: (r: any) => r.linked
+              ? <Button size="sm" variant="ghost" onClick={async () => { await post(`/api/shops/${r.id}/unlink`); reload(); }}>Unlink</Button>
+              : <Button size="sm" variant="secondary" onClick={async () => { const x = await post(`/api/shops/${r.id}/link-code`); setCodes((c) => ({ ...c, [r.id]: x.code })); }}>Link group</Button> }]} />
+          <button className="mt-2 text-sm text-blue-700" onClick={() => { setShowAll(!showAll); reload(); }}>{showAll ? 'Show fewer shops' : 'Show all shops'}</button>
+        </div>
+      </div>
     </Card>
   );
 }
