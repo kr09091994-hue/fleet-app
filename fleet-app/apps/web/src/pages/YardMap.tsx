@@ -7,6 +7,8 @@ import { Link, navigate } from '../lib/router';
 import { Badge, Button, Card, ErrorBox, Field, Input, Loadable, Modal, PageHeader, Select, StatusBadge, Textarea, cx } from '../components/ui';
 import { SendToShopModal } from './Shop';
 import { TruckRenderer, loadTruckModel, projectPoint, type Cam, type TruckInst } from '../lib/truckGl';
+import { grassTile, paintYardFloor, patchTile, type YardGeo } from '../lib/yardArt';
+import { buildYardScene } from '../lib/yardScene';
 
 // The lot, in the picture's own pixels (983 × 1280). 119–130: blue numbered spots; 131–138: left row above them;
 // 139–153: top row; 154–170: right row. The shop is the building at the bottom; ENTER bottom right, EXIT bottom left.
@@ -419,6 +421,33 @@ function UnitPopup({ unit: u, spots, bySpot, canEdit, onClose, onMoved }: { unit
 // Labels float above each unit and always turn to face you. Drag left / right (or use the buttons) to turn the yard.
 
 type Face = { bg: string; border?: string; children?: React.ReactNode };
+
+const TREES: Pt[] = [
+  ...[90, 210, 330, 450, 570, 690, 810, 920].map((x) => ({ x, y: 32 })),
+  ...[170, 320, 470, 620, 770, 920].map((y) => ({ x: 22, y })), ...[170, 320, 470, 620, 770, 920].map((y) => ({ x: 961, y })),
+  ...[330, 420, 545, 640].map((x) => ({ x, y: 1150 })),
+];
+const POLES: [number, number, number][] = [[80, 118, 45], [903, 118, 135], [36, 420, 0], [937, 420, 180], [36, 760, 0], [937, 760, 180], [270, 960, -90], [700, 960, -90]];
+const DOORS = Array.from({ length: 4 }, (_, i) => ({ x: SHOP.x + 22 + i * 88, w: 62 }));
+/** Everything the ground painter needs, from the same numbers the 2D map uses. */
+function yardGeo(): YardGeo {
+  const L = spotGeo('119'), Ltop = spotGeo('130');
+  const stalls: [number, number, number, number][] = [
+    ...Array.from({ length: 13 }, (_, i) => { const y = 910 - i * 37.5; return [L.x, y, L.x + L.w, y] as [number, number, number, number]; }),
+    ...LEFT_UP.map((y) => [70, y, 252, y] as [number, number, number, number]),
+    ...TOP_X.map((x) => [x, 80, x, 164] as [number, number, number, number]),
+    ...RIGHT_Y.map((y) => [752, y, 915, y] as [number, number, number, number]),
+  ];
+  const spots = Array.from({ length: 52 }, (_, i) => spotGeo(String(119 + i)));
+  return {
+    W, H, lot: { x: 48, y: 72, w: 877, h: 928, r: 18 }, drives: [{ x: 60, y: 990, w: 230, h: 218 }, { x: 680, y: 990, w: 240, h: 218 }],
+    island: { x: 292, y: 1098, w: 388, h: 100, r: 26 }, shop: SHOP, slots: Array.from({ length: 12 }, (_, i) => shopSlot(i)), stalls, spots,
+    loop: [[795, 1190], [795, 990], [712, 900], [712, 215], [300, 215], [300, 900], [230, 990], [170, 1190]],
+    arrows: [[712, 560, 0], [506, 215, -90], [300, 560, 180]], enter: { x: 795, y: 1065 }, exit: { x: 170, y: 1065 },
+    street: { y: 1216, h: 64 }, walk: { y: 1204, h: 12 }, blueRow: { x: L.x, y: Ltop.y, w: L.w, h: L.y + L.h - Ltop.y }, trees: TREES, shopWall: 58,
+  };
+}
+let grassUrl = '', patchUrl = '';
 /** A box standing on the floor: footprint x,y,w,d (map pixels), height h. */
 function Box3({ x, y, w, d, h, top, side, front, onClick, title, children }: {
   x: number; y: number; w: number; d: number; h: number; top: Face; side: Face; front?: Face; onClick?: () => void; title?: string; children?: React.ReactNode;
@@ -585,7 +614,10 @@ function Yard3D({ spots, bySpot, shopUnits, moving, ghosts, now, focus, onOpen }
   useEffect(() => {
     let off = false;
     try { glr.current = new TruckRenderer(canvasRef.current!); } catch { return; }
-    loadTruckModel().then((m) => glr.current!.setModel(m)).then(() => { if (!off) setGl(true); }).catch(() => { glr.current = null; });
+    // the shop building, poles and trees are made in code; then the truck model
+    const scene = buildYardScene({ shop: SHOP, doors: DOORS, company: 'Atlantic Union', slots: Array.from({ length: 12 }, (_, i) => shopSlot(i)), poles: POLES, trees: TREES, withTrees: true });
+    Promise.all(scene.map((p) => glr.current!.setModel(p.model, p.kind)))
+      .then(() => loadTruckModel()).then((m) => glr.current!.setModel(m)).then(() => { if (!off) setGl(true); }).catch(() => { glr.current = null; });
     fetch('/api/yard-models', { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : [])).then((list: any[]) => {
       for (const k of Array.isArray(list) ? list : []) {
         loadTruckModel(`/api/yard-models/${k.kind}/model?v=${k.version}`).then((m) => glr.current?.setModel(m, k.kind))
@@ -601,6 +633,7 @@ function Yard3D({ spots, bySpot, shopUnits, moving, ghosts, now, focus, onOpen }
   const cam: Cam = { rot: view.rot, tilt: view.tilt, scale, W, H, P: 2400, cw, ch: height };
   const trucksGl: TruckInst[] = [];
   if (gl) {
+    for (const kind of ['yard_wall', 'yard_door', 'yard_sign', 'yard_solid', 'yard_leaves']) trucksGl.push({ x: 0, y: 0, heading: 0, len: 1, kind, noShadow: true });
     for (const n of spots) {
       const u = bySpot.get(n); if (!u || moving.has(u.id)) continue;
       const s = spotGeo(n); const lk = unitLook(u); const side = s.side === 'L' ? 'right' : s.side === 'R' ? 'left' : 'bottom';
@@ -635,21 +668,24 @@ function Yard3D({ spots, bySpot, shopUnits, moving, ghosts, now, focus, onOpen }
     ...[170, 320, 470, 620, 770, 920].map((y) => ({ x: 22, y })), ...[170, 320, 470, 620, 770, 920].map((y) => ({ x: 961, y })),
   ];
   const wall = { bg: '#cbd5e1' }, wallTop = { bg: '#94a3b8' };
+  const floorRef = useRef<HTMLCanvasElement>(null);
+  useEffect(() => { if (floorRef.current) { try { paintYardFloor(floorRef.current, yardGeo(), Math.min(2, (window.devicePixelRatio || 1) * 1.25)); } catch { /* old browser: plain floor */ } } }, []);
+  if (!grassUrl) { try { grassUrl = grassTile(); patchUrl = patchTile(); } catch { grassUrl = 'none'; } }
   const T = 7, WH = 46;
   return (
-    <div ref={ref} className="relative w-full select-none overflow-hidden rounded-b-xl" style={{ height, background: 'radial-gradient(ellipse at 50% 30%, #334155 0%, #0f172a 75%)', perspective: 2400, touchAction: 'none' }}
+    <div ref={ref} className="relative w-full select-none overflow-hidden rounded-b-xl" style={{ height, background: 'linear-gradient(180deg, #a9c3d9 0%, #d5e1ea 38%, #b9c6ae 70%, #8fa27f 100%)', perspective: 2400, touchAction: 'none' }}
       onPointerDown={(e) => { drag.current = { x: e.clientX, y: e.clientY, rot, tilt }; }}
       onPointerMove={(e) => { const d0 = drag.current; if (!d0 || !(e.buttons & 1)) return; setRot(d0.rot + (e.clientX - d0.x) * 0.35); setTilt(Math.max(0, Math.min(68, d0.tilt - (e.clientY - d0.y) * 0.25))); }}
       onPointerUp={() => { drag.current = null; }} onPointerLeave={() => { drag.current = null; }}>
       <div style={{ position: 'absolute', left: '50%', top: '50%', width: W, height: H, marginLeft: -W / 2, marginTop: -H / 2, transformStyle: 'preserve-3d',
         transform: `scale(${scale}) rotateX(${view.tilt}deg) rotateZ(${view.rot}deg)` }}>
-        {/* floor */}
-        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ position: 'absolute', inset: 0 }}>
-          <YardBackground />
-          {spots.filter((n) => !bySpot.get(n) || moving.has(bySpot.get(n).id)).map((n) => <SpotNumber key={n} s={spotGeo(n)} />)}
-        </svg>
-        {/* trees: trunk + two canopy discs */}
-        {trees.map((t, i) => (
+        {/* the land around the lot, fading into the haze */}
+        <div style={{ position: 'absolute', left: -1400, top: -1400, width: W + 2800, height: H + 2800, backgroundImage: grassUrl && grassUrl !== 'none' ? `url(${patchUrl}), url(${grassUrl})` : undefined, backgroundColor: '#4b783b', backgroundSize: '1390px 1390px, 300px 300px',
+          WebkitMaskImage: 'radial-gradient(closest-side, #000 55%, transparent 100%)', maskImage: 'radial-gradient(closest-side, #000 55%, transparent 100%)' }} />
+        {/* floor: painted asphalt, paint, concrete, grass */}
+        <canvas ref={floorRef} style={{ position: 'absolute', left: 0, top: 0, width: W, height: H }} />
+        {/* trees: trunk + two canopy discs (only when the 3D engine can't run) */}
+        {!gl && trees.map((t, i) => (
           <div key={'tr' + i} style={{ transformStyle: 'preserve-3d' }}>
             <Box3 x={t.x - 3} y={t.y - 3} w={6} d={6} h={34} top={{ bg: '#7c5a3a' }} side={{ bg: '#5b4129' }} />
             <div style={{ position: 'absolute', left: t.x - 24, top: t.y - 24, width: 48, height: 48, borderRadius: 999, background: 'radial-gradient(circle at 35% 35%, #5fa04c, #2c5a26)', transform: 'translateZ(40px)' }} />
@@ -657,11 +693,12 @@ function Yard3D({ spots, bySpot, shopUnits, moving, ghosts, now, focus, onOpen }
           </div>
         ))}
         {/* shop: four walls (no roof, so you can see inside), roll-up doors on the lot side */}
+        {!gl && <>
         <Box3 x={SHOP.x} y={SHOP.y} w={SHOP.w} d={T} h={WH} top={wallTop} side={wall}
           front={{ bg: 'repeating-linear-gradient(90deg, #64748b 0 62px, #cbd5e1 62px 88px)' }} />
         <Box3 x={SHOP.x} y={SHOP.y + SHOP.h - T} w={SHOP.w} d={T} h={WH} top={wallTop} side={wall} />
         <Box3 x={SHOP.x} y={SHOP.y} w={T} d={SHOP.h} h={WH} top={wallTop} side={wall} />
-        <Box3 x={SHOP.x + SHOP.w - T} y={SHOP.y} w={T} d={SHOP.h} h={WH} top={wallTop} side={wall} />
+        <Box3 x={SHOP.x + SHOP.w - T} y={SHOP.y} w={T} d={SHOP.h} h={WH} top={wallTop} side={wall} /></>}
         {/* units on spots */}
         {spots.map((n) => {
           const u = bySpot.get(n); if (!u || moving.has(u.id)) return null;
