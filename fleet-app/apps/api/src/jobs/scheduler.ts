@@ -148,10 +148,8 @@ export function startScheduler() {
     every(60_000, 'demo', demoTick, 10_000);
   }
   if (checkinBotEnabled()) every(15_000, 'telegram_checkin_poll', pollCheckinUpdates, 9_000);
-  if (alertsBotEnabled()) {
-    every(15_000, 'telegram_alerts_poll', pollAlertsUpdates, 11_000);
-    every(60_000, 'telegram_alerts_send', async () => { const { sendPendingAlerts } = await import('../services/alertsTelegram.js'); await sendPendingAlerts(); }, 45_000);
-  }
+  if (alertsBotEnabled()) every(15_000, 'telegram_alerts_poll', pollAlertsUpdates, 11_000);
+  if (alertsBotEnabled() || telegramEnabled()) every(60_000, 'telegram_alerts_send', async () => { const { sendPendingAlerts } = await import('../services/alertsTelegram.js'); await sendPendingAlerts(); }, 45_000);
   if (telegramEnabled()) {
     every(15_000, 'telegram_poll', pollUpdates, 8_000);
     every(15 * 60_000, 'telegram_daily', async () => {
