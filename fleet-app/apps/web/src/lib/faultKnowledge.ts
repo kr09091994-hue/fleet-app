@@ -2,7 +2,32 @@
 // SPN = which signal / part, FMI = what kind of failure. Codes 520192+ are manufacturer-only (e.g. Detroit) — their
 // meaning is only in the maker's software, so we say that instead of guessing.
 
-export type PartKey = 'dpf' | 'scr' | 'doser' | 'nox' | 'deftank' | 'turbo' | 'intake' | 'exhaust' | 'head' | 'block' | 'pan' | 'crank' | 'cams' | 'damper' | 'pistons';
+export type PartKey = 'dpf' | 'scr' | 'doser' | 'nox' | 'deftank' | 'turbo' | 'intake' | 'exhaust' | 'head' | 'block' | 'pan' | 'crank' | 'cams' | 'damper' | 'pistons'
+  | 'clutch' | 'transmission' | 'battery' | 'brakes';
+
+/** Which realistic 3D model (made with Meshy, Settings → 3D models) shows each part, and where it sits on a Cascadia
+ *  (truck model space: 1 = truck length, x = toward the nose, y = driver side, z = up). */
+export const PART_VIEW: Record<PartKey, { model: string; name: string; at: [number, number, number]; size: number }> = {
+  dpf: { model: 'part_aftertreatment', name: 'DPF (in the aftertreatment box)', at: [0.13, -0.16, 0.13], size: 0.14 },
+  scr: { model: 'part_aftertreatment', name: 'SCR catalyst (in the aftertreatment box)', at: [0.13, -0.16, 0.13], size: 0.14 },
+  doser: { model: 'part_aftertreatment', name: 'DEF doser (on the aftertreatment box)', at: [0.13, -0.16, 0.13], size: 0.14 },
+  nox: { model: 'part_aftertreatment', name: 'NOx sensors (on the aftertreatment box)', at: [0.13, -0.16, 0.13], size: 0.14 },
+  deftank: { model: 'part_def_tank', name: 'DEF tank', at: [0.06, 0.17, 0.12], size: 0.1 },
+  turbo: { model: 'part_turbo', name: 'Turbocharger', at: [0.3, -0.07, 0.33], size: 0.07 },
+  intake: { model: 'part_egr', name: 'EGR valve & cooler', at: [0.31, -0.02, 0.38], size: 0.09 },
+  exhaust: { model: 'part_engine', name: 'Exhaust manifold (engine)', at: [0.3, -0.06, 0.3], size: 0.2 },
+  head: { model: 'part_injector', name: 'Fuel injectors (in the cylinder head)', at: [0.31, 0, 0.38], size: 0.06 },
+  block: { model: 'part_radiator', name: 'Radiator / cooling system', at: [0.46, 0, 0.3], size: 0.16 },
+  pan: { model: 'part_engine', name: 'Engine oil system', at: [0.3, 0, 0.22], size: 0.2 },
+  crank: { model: 'part_engine', name: 'Crankshaft sensor (engine)', at: [0.3, 0, 0.24], size: 0.2 },
+  cams: { model: 'part_engine', name: 'Camshaft sensor (engine)', at: [0.3, 0, 0.36], size: 0.2 },
+  pistons: { model: 'part_engine', name: 'Engine', at: [0.3, 0, 0.3], size: 0.2 },
+  damper: { model: 'part_fan_clutch', name: 'Fan & fan clutch', at: [0.42, 0, 0.32], size: 0.11 },
+  clutch: { model: 'part_clutch', name: 'Clutch', at: [0.17, 0, 0.26], size: 0.08 },
+  transmission: { model: 'part_transmission', name: 'Transmission', at: [0.08, 0, 0.24], size: 0.15 },
+  battery: { model: 'part_battery', name: 'Batteries / electrical', at: [-0.02, 0.16, 0.14], size: 0.09 },
+  brakes: { model: 'part_brakes', name: 'Brakes & ABS sensor', at: [0.38, -0.2, 0.1], size: 0.09 },
+};
 
 type Info = { part: PartKey | null; system: string; check: string };
 
@@ -20,7 +45,10 @@ const OIL = S('pan', 'Engine oil', 'Check the oil level and pressure right away;
 const CRANK = S('crank', 'Crankshaft speed / timing', 'Check the crank position sensor and its wiring.');
 const CAM = S('cams', 'Camshaft position', 'Check the camshaft position sensor and its wiring.');
 const FAN = S('damper', 'Engine fan / belt drive', 'Check the fan clutch, belts and the fan speed sensor.');
-const ELEC = S(null, 'Electrical / computer', 'Check batteries, charging voltage, grounds and connectors to the engine computer.');
+const ELEC = S('battery', 'Electrical / batteries', 'Check batteries, charging voltage, grounds and connectors to the engine computer.');
+const CLUTCH = S('clutch', 'Clutch', 'Check clutch adjustment and wear, the clutch actuator and air supply; a slipping clutch needs replacing.');
+const TRANS = S('transmission', 'Transmission', 'Check transmission oil level and temperature, the shift actuator, air supply and the transmission sensors (scan with the dealer software).');
+const BRAKE = S('brakes', 'Brakes / ABS', 'Check the ABS wheel speed sensor gap and wiring, the tone ring, and the air brake system.');
 const EXH = S('exhaust', 'Exhaust manifold / temperature', 'Check the exhaust temperature sensors and look for exhaust leaks.');
 
 const SPN: Record<number, Info> = {
@@ -39,6 +67,9 @@ const SPN: Record<number, Info> = {
   975: FAN, 1639: FAN, 986: FAN,
   168: ELEC, 158: ELEC, 629: ELEC, 639: ELEC,
   173: EXH,
+  522: CLUTCH, 560: TRANS, 177: TRANS, 127: TRANS, 191: TRANS, 161: TRANS, 523: TRANS, 524: TRANS, 4816: TRANS,
+  789: BRAKE, 790: BRAKE, 791: BRAKE, 792: BRAKE, 793: BRAKE, 794: BRAKE, 795: BRAKE, 796: BRAKE, 117: BRAKE, 118: BRAKE, 1056: BRAKE,
+  167: ELEC, 114: ELEC,
 };
 
 export const FMI: Record<number, string> = {
@@ -91,5 +122,9 @@ export function guessPart(d: string): PartKey | null {
   if (/cam/i.test(d)) return 'cams';
   if (/exhaust gas temp|exhaust temp/i.test(d)) return 'exhaust';
   if (/fan/i.test(d)) return 'damper';
+  if (/clutch/i.test(d)) return 'clutch';
+  if (/transmission|gear|shift|driveline/i.test(d)) return 'transmission';
+  if (/abs|brake|wheel speed/i.test(d)) return 'brakes';
+  if (/battery|voltage|alternator|charging/i.test(d)) return 'battery';
   return null;
 }
