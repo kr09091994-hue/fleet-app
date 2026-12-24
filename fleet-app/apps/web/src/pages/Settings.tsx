@@ -513,7 +513,7 @@ function ShopBotCard({ shop }: { shop: { enabled: boolean; bot: string | null } 
   );
 }
 
-const MODEL_NAMES: Record<string, string> = { dry_van: '🚛 Dry van trailer', reefer: '❄️ Reefer trailer', tree: '🌳 Tree' };
+const MODEL_NAMES: Record<string, string> = { dry_van: '🚛 Dry van trailer', reefer: '❄️ Reefer trailer', tree: '🌳 Tree', part_engine: '🔧 Engine (DD15)', part_aftertreatment: '🔧 Aftertreatment (DPF / SCR)', part_def_tank: '🔧 DEF tank', part_turbo: '🔧 Turbocharger', part_egr: '🔧 EGR valve & cooler', part_injector: '🔧 Fuel injector', part_radiator: '🔧 Radiator', part_fan_clutch: '🔧 Fan & fan clutch', part_clutch: '🔧 Clutch', part_transmission: '🔧 Transmission', part_battery: '🔧 Batteries', part_brakes: '🔧 Brakes & ABS' };
 const MODEL_STEP: Record<string, string> = { pending: 'Starting…', preview: 'Making the shape', refine: 'Painting it', ready: 'Ready — in the 3D yard', failed: 'Failed' };
 function Models3D() {
   const { data, loading, reload } = useApi<any>('/api/integrations/meshy/status', { poll: 15_000 });

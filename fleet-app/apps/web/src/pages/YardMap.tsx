@@ -619,7 +619,7 @@ function Yard3D({ spots, bySpot, shopUnits, moving, ghosts, now, focus, onOpen }
     Promise.all(scene.map((p) => glr.current!.setModel(p.model, p.kind)))
       .then(() => loadTruckModel()).then((m) => glr.current!.setModel(m)).then(() => { if (!off) setGl(true); }).catch(() => { glr.current = null; });
     fetch('/api/yard-models', { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : [])).then((list: any[]) => {
-      for (const k of Array.isArray(list) ? list : []) {
+      for (const k of (Array.isArray(list) ? list : []).filter((x: any) => !String(x.kind).startsWith('part_'))) {  // part models are for the fault explainer
         loadTruckModel(`/api/yard-models/${k.kind}/model?v=${k.version}`).then((m) => glr.current?.setModel(m, k.kind))
           .then(() => { if (!off && glr.current) setKinds((s) => ({ ...s, [k.kind]: { flip: !!k.flip } })); }).catch(() => { /* keep the drawn trailer */ });
       }
