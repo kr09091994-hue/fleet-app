@@ -353,16 +353,30 @@ export function Alerts() {
 
 /** Dashcam video of a safety event, played right here (road camera, plus driver camera when there is one). */
 function AlertVideo({ id }: { id: string }) {
-  const { data, loading } = useApi<{ forward: string | null; inward: string | null }>(`/api/alerts/${id}/video`);
+  const { data, loading, reload } = useApi<{ forward: string | null; inward: string | null; motive?: boolean; recall_requested_at?: string | null; recall_status?: string | null }>(`/api/alerts/${id}/video`);
   const [cam, setCam] = useState<'forward' | 'inward'>('forward');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const { can } = useAuth();
+  const sendTg = can('alerts.review') ? <button type="button" className="text-sm font-semibold text-blue-700" onClick={async () => { try { await post(`/api/alerts/${id}/telegram`); setMsg('📨 Queued for the alerts Telegram group (it goes out with the video when there is one).'); } catch (e) { setMsg((e as Error).message); } }}>📨 Send to alerts group</button> : null;
   if (loading && !data) return <div className="flex aspect-video items-center justify-center rounded-lg bg-slate-900 text-sm text-slate-300">Loading video…</div>;
-  if (!data?.forward && !data?.inward) return <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-500"><LuVideo className="mr-1 inline" /> No video for this event (the dashcam only records video for some event types).</p>;
+  if (!data?.forward && !data?.inward) return (
+    <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
+      <p><LuVideo className="mr-1 inline" /> {data?.motive ? (data.recall_requested_at ? `Video requested from the Motive dashcam ${ago(data.recall_requested_at)}${data.recall_status ? ` (${label(data.recall_status)})` : ''}. It comes when the truck is on and has signal — usually 5–60 minutes.` : 'Motive did not upload the clip for this event by itself.') : 'No video for this event (the dashcam only records video for some event types).'}</p>
+      <div className="flex flex-wrap items-center gap-3">
+        {data?.motive && !data.recall_requested_at && <Button size="sm" loading={busy} onClick={async () => { setBusy(true); try { await post(`/api/alerts/${id}/request-video`); reload(); } catch (e) { setMsg((e as Error).message); } finally { setBusy(false); } }}>📥 Get the video from the dashcam</Button>}
+        {data?.motive && data.recall_requested_at && <button type="button" className="text-sm font-semibold text-blue-700" onClick={() => reload()}>🔄 Check again</button>}
+        {sendTg}
+      </div>
+      {msg && <p className="text-sm text-slate-700">{msg}</p>}
+    </div>);
   const src = (cam === 'inward' ? data.inward : data.forward) || data.forward || data.inward!;
   return (
     <div className="space-y-2">
       {data.forward && data.inward && <Chips value={cam} onChange={(v) => setCam(v as any)} options={[{ value: 'forward', label: '🛣 Road camera' }, { value: 'inward', label: '👤 Driver camera' }]} />}
       <video key={src} src={src} controls playsInline autoPlay muted className="aspect-video w-full rounded-lg bg-black" />
-      <a href={src} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm font-semibold text-blue-700"><LuVideo /> Open video in a new tab / download</a>
+      <div className="flex flex-wrap items-center gap-4"><a href={src} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm font-semibold text-blue-700"><LuVideo /> Open video in a new tab / download</a>{sendTg}</div>
+      {msg && <p className="text-sm text-slate-700">{msg}</p>}
     </div>
   );
 }

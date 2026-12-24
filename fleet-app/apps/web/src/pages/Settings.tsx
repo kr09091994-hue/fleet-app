@@ -413,7 +413,20 @@ function Telegram() {
             { key: 'name', header: 'Chat', mobile: 'title' }, { key: 'linked_at', header: 'Linked', render: (r: any) => dateTime(r.linked_at) },
             { key: 'active', header: 'Status', render: (r: any) => r.active ? <Badge tone="green">Active</Badge> : <Badge>Removed</Badge> },
             { key: 'x', header: '', render: (r: any) => r.active && <Button size="sm" variant="ghost" onClick={async () => { await post(`/api/telegram/chats/${r.chat_id}/remove?bot=alerts`); reload(); }}>Remove</Button> }]} />
-        </div> : <p className="text-sm text-slate-600">Not set up yet. Create a bot with <b>@BotFather</b> (for example "Samsara alert"), then add its token in Railway as <code>TELEGRAM_ALERTS_BOT_TOKEN</code>. Until then violations and disconnects show only in the app (not in the PM service group).</p>}
+        </div> : <div className="grid gap-4 text-sm md:grid-cols-2">
+          <div className="space-y-3 text-slate-700">
+            <p>Driving violations (with the dashcam video), HOS violations and ELD / gateway disconnects go to their own group — <b>not</b> the PM service group.</p>
+            <div className="rounded-lg border border-blue-200 bg-blue-50 p-3">
+              <b>Quick way:</b> make a Telegram group (e.g. "Samsara alert"), add <b>@{data.bot || 'the PM bot'}</b> to it, then send in that group:
+              <div className="mt-1 font-mono text-lg font-bold text-blue-800">/alerts {data.linkCode}</div>
+            </div>
+            <p className="text-xs text-slate-500">Want the messages to come from a bot with its own name? Create one with @BotFather and add its token in Railway as <code>TELEGRAM_ALERTS_BOT_TOKEN</code>.</p>
+          </div>
+          <Table rows={(data.alerts?.chats || []).map((c: any) => ({ ...c, id: c.chat_id }))} empty="No alerts group linked yet." cols={[
+            { key: 'name', header: 'Chat', mobile: 'title' }, { key: 'linked_at', header: 'Linked', render: (r: any) => dateTime(r.linked_at) },
+            { key: 'active', header: 'Status', render: (r: any) => r.active ? <Badge tone="green">Active</Badge> : <Badge>Removed</Badge> },
+            { key: 'x', header: '', render: (r: any) => r.active && <Button size="sm" variant="ghost" onClick={async () => { await post(`/api/telegram/chats/${r.chat_id}/remove?bot=alerts`); reload(); }}>Remove</Button> }]} />
+        </div>}
       </Card>
       {data.checkin?.enabled && <Card title="📷 Check-in / check-out bot" className="lg:col-span-2">
         <div className="grid gap-4 text-sm md:grid-cols-2">
