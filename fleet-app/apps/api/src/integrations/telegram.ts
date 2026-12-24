@@ -177,6 +177,101 @@ export async function pollAlertsUpdates() {
   }
 }
 
+// ── Shop bot: finished work orders go to the repair shop's group ──
+export const shopBotEnabled = () => !!config.telegram.shopToken;
+let shopBotName: string | null = null;
+export async function shopBotUsername() {
+  if (!shopBotEnabled()) return null;
+  if (!shopBotName) shopBotName = (await callAlerts('getMe', {}, config.telegram.shopToken).catch(() => null))?.username ?? null;
+  return shopBotName;
+}
+/** Shop name as people say it: "ITTR (Instant Truck Trailer Repair)". */
+export const shopLabel = (v: { name: string; short_name?: string | null }) =>
+  v.short_name ? `${v.short_name} (${v.name.replace(/[,\s]+(llc|inc|corp|co)\.?$/i, '')})` : v.name;
+const money$ = (c: number | null | undefined) => `$${((Number(c) || 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+/** Work order summary for the shop's group. */
+export async function workOrderMessage(woId: string, db: Db = pool) {
+  const w = await one(`SELECT w.*, e.unit_number, e.make, e.model, e.year, e.vin, u.name AS mechanic, s.name AS signed_name, sv.name AS shop_vname, sv.short_name AS shop_sname
+    FROM work_orders w JOIN equipment e ON e.id = w.equipment_id LEFT JOIN users u ON u.id = w.assigned_to LEFT JOIN users s ON s.id = w.signed_by LEFT JOIN vendors sv ON sv.id = w.shop_vendor_id WHERE w.id = $1`, [woId], db);
+  if (!w) return null;
+  const parts = await q(`SELECT description, part_number, qty, unit_cost_cents, round(qty * unit_cost_cents)::int AS total_cents FROM work_order_parts WHERE work_order_id = $1 AND deleted_at IS NULL ORDER BY created_at`, [woId], db);
+  const tz = config.timezone; const d = (t: any) => (t ? new Date(t).toLocaleString('en-US', { timeZone: tz, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—');
+  const lines: (string | null)[] = [
+    `✅ <b>Work order #${w.wo_number} completed — Unit ${esc(w.unit_number)}</b>`,
+    [w.year, w.make, w.model].filter(Boolean).length ? `🚚 ${esc([w.year, w.make, w.model].filter(Boolean).join(' '))}${w.vin ? ` · VIN ${esc(w.vin)}` : ''}` : (w.vin ? `🚚 VIN ${esc(w.vin)}` : null),
+    `📅 Opened ${d(w.opened_at)} · Completed ${d(w.completed_at)}`,
+    w.shop_vname ? `🏭 Shop: ${esc(shopLabel({ name: w.shop_vname, short_name: w.shop_sname }))}` : null,
+    w.odometer ? `🛣 Odometer: ${Number(w.odometer).toLocaleString('en-US')} mi` : null,
+    w.mechanic ? `👨‍🔧 Mechanic: ${esc(w.mechanic)}` : null,
+    '', `🔧 <b>Work requested</b>`, esc(String(w.description || '').trim()),
+    w.resolution ? `\n🛠 <b>Work done</b>\n${esc(String(w.resolution).trim())}` : null,
+  ];
+  if (parts.length) {
+    lines.push('', `🔩 <b>Parts (${parts.length})</b>`);
+    for (const p of parts) lines.push(`• ${esc(p.description)}${p.part_number ? ` — #${esc(p.part_number)}` : ''} × ${Number(p.qty)}${p.unit_cost_cents ? ` = ${money$(p.total_cents)}` : ''}`);
+  }
+  const labor = Number(w.labor_hours) || 0;
+  const money = [
+    labor ? `Labor: ${labor} h${w.labor_rate_cents ? ` × ${money$(w.labor_rate_cents)}/h` : ''}` : '',
+    w.parts_cost_cents ? `Parts: ${money$(w.parts_cost_cents)}` : '',
+    w.tax_cents ? `Tax: ${money$(w.tax_cents)}` : '',
+    w.total_cost_cents ? `<b>Total: ${money$(w.total_cost_cents)}</b>` : '',
+  ].filter(Boolean);
+  if (money.length) lines.push('', `💵 ${money.join(' · ')}`);
+  if (w.signed_name) lines.push('', `✍️ Signed by ${esc(w.signed_name)}`);
+  lines.push('', '— Atlantic Union Fleet App');
+  return (lines.filter((l) => l !== null) as string[]).filter((l, i, a) => l !== '' || (i > 0 && a[i - 1] !== '')).join('\n');
+}
+/** Send a work order to its shop's group. Returns why not, if it couldn't. Never throws. */
+export async function sendWorkOrderToShop(woId: string, force = false): Promise<{ sent: boolean; reason?: string }> {
+  try {
+    const w = await one(`SELECT w.status, w.tg_shop_sent_at, v.name, v.short_name, v.telegram_chat_id FROM work_orders w LEFT JOIN vendors v ON v.id = w.shop_vendor_id WHERE w.id = $1`, [woId]);
+    if (!w) return { sent: false, reason: 'Work order not found.' };
+    if (w.status !== 'completed') return { sent: false, reason: 'Only completed work orders are sent.' };
+    if (!w.name) return { sent: false, reason: 'No shop picked (Other).' };
+    if (!w.telegram_chat_id) return { sent: false, reason: `${shopLabel(w)} has no Telegram group linked yet.` };
+    if (!shopBotEnabled()) return { sent: false, reason: 'Add TELEGRAM_SHOP_BOT_TOKEN in Railway first.' };
+    if (w.tg_shop_sent_at && !force) return { sent: false, reason: 'Already sent.' };
+    const text = await workOrderMessage(woId);
+    if (!text) return { sent: false, reason: 'Work order not found.' };
+    await sendAlertText(w.telegram_chat_id, text, config.telegram.shopToken);
+    await q(`UPDATE work_orders SET tg_shop_sent_at = now() WHERE id = $1`, [woId]);
+    return { sent: true };
+  } catch (e) { console.error('[telegram shop]', (e as Error).message); return { sent: false, reason: (e as Error).message }; }
+}
+let shopOffset = 0;
+/** The shop bot only links groups: "/start CODE" (each shop has its own code, from Settings → Telegram). */
+export async function pollShopUpdates() {
+  if (!shopBotEnabled()) return;
+  const tok = config.telegram.shopToken;
+  const off = Number((await one(`SELECT value FROM settings WHERE key = 'telegram_shop_offset'`))?.value ?? 0) || shopOffset;
+  const updates: any[] = await callAlerts('getUpdates', { offset: off, timeout: 0, allowed_updates: ['message'] }, tok);
+  for (const u of updates) {
+    shopOffset = u.update_id + 1;
+    await q(`INSERT INTO settings (key, value) VALUES ('telegram_shop_offset', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [JSON.stringify(shopOffset)]);
+    const m = u.message;
+    if (!m?.text || !m.chat || (m.date && Date.now() / 1000 - m.date > 300)) continue;
+    const chatId: number = m.chat.id;
+    const [cmdRaw, ...args] = m.text.trim().split(/\s+/);
+    const cmd = cmdRaw.toLowerCase().replace(/@\w+$/, '');
+    const name = m.chat.title || [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ') || String(chatId);
+    try {
+      if (cmd !== '/start' && cmd !== '/help') continue;
+      const linked = await one(`SELECT name, short_name FROM vendors WHERE telegram_chat_id = $1 AND deleted_at IS NULL`, [chatId]);
+      if (cmd === '/help' || (!args[0] && linked)) {
+        await sendAlertText(chatId, linked ? `✅ This group is linked to <b>${esc(shopLabel(linked))}</b>. Atlantic Union work orders done by this shop come here when they are completed.` : '🔒 This bot is private to Atlantic Union.', tok);
+        continue;
+      }
+      const v = args[0] ? await one(`SELECT id, name, short_name FROM vendors WHERE tg_link_code = $1 AND deleted_at IS NULL`, [args[0]]) : null;
+      if (!v) { await sendAlertText(chatId, '🔒 This bot is private to Atlantic Union.\nTo link this group, send:\n<code>/start CODE</code>\nThe code is in the Fleet App under <b>Settings → Telegram → Shop bot</b>.', tok); continue; }
+      await q(`UPDATE vendors SET telegram_chat_id = NULL, telegram_chat_name = NULL WHERE telegram_chat_id = $1 AND id <> $2`, [chatId, v.id]);
+      await q(`UPDATE vendors SET telegram_chat_id = $2, telegram_chat_name = $3, tg_linked_at = now(), tg_link_code = NULL WHERE id = $1`, [v.id, chatId, name]);
+      await audit(pool, { user: null, ip: 'telegram' }, 'vendors', v.id, 'update', null, { telegram_chat_id: chatId, telegram_chat_name: name });
+      await sendAlertText(chatId, `✅ Linked to <b>${esc(shopLabel(v))}</b>!\nWhen Atlantic Union completes a work order done by this shop, the details come here: unit, work done, parts, labor and totals.`, tok);
+    } catch (e) { console.error('[telegram shop]', (e as Error).message); }
+  }
+}
+
 let botName: string | null = null;
 /** The bot's @username (asked from Telegram once). */
 export async function botUsername() {
