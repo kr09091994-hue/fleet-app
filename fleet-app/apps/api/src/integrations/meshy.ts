@@ -23,6 +23,55 @@ export const meshyBalance = () => call('GET', '/openapi/v1/balance');
 
 // Ready-made descriptions for the models the yard map uses.
 export const MODEL_PROMPTS: Record<string, { prompt: string; texture: string }> = {
+  // realistic parts for the fault-code explainer
+  part_engine: {
+    prompt: 'A photorealistic Detroit Diesel DD15 inline six-cylinder heavy-duty truck engine, complete engine with valve cover, turbocharger, intake manifold, oil pan, belts and pulleys at the front, isolated single object, studio product shot',
+    texture: 'factory engine colors: dark grey cast iron block, black valve cover, silver aluminum parts, black hoses, realistic metal wear',
+  },
+  part_aftertreatment: {
+    prompt: 'A photorealistic heavy-duty truck exhaust aftertreatment one-box unit (DOC, DPF and SCR in one rectangular stainless steel housing) with inlet and outlet pipes, DEF doser and NOx sensors with wires, isolated single object',
+    texture: 'brushed stainless steel and aluminized steel housing, black sensor wires and connectors, heat discoloration near the pipes',
+  },
+  part_def_tank: {
+    prompt: 'A photorealistic semi truck DEF diesel exhaust fluid tank with blue filler cap, mounting straps and sensor wiring, isolated single object',
+    texture: 'white plastic tank, bright blue cap, black steel straps, black wiring',
+  },
+  part_turbo: {
+    prompt: 'A photorealistic heavy-duty diesel truck turbocharger with snail-shaped turbine and compressor housings and a variable geometry actuator, isolated single object',
+    texture: 'cast iron turbine housing with heat tint, silver aluminum compressor housing, black actuator',
+  },
+  part_egr: {
+    prompt: 'A photorealistic heavy-duty diesel truck EGR valve and EGR cooler assembly with tubes and electrical connector, isolated single object',
+    texture: 'stainless steel cooler, dark metal valve body, black connector',
+  },
+  part_injector: {
+    prompt: 'A photorealistic heavy-duty diesel common rail fuel injector, long cylindrical body with electrical connector on top and nozzle tip at the bottom, isolated single object',
+    texture: 'polished steel body, black plastic connector, brass and steel details',
+  },
+  part_radiator: {
+    prompt: 'A photorealistic semi truck radiator and charge air cooler stack with aluminum fins, top and bottom tanks and hose necks, isolated single object',
+    texture: 'aluminum fins and tubes, black plastic tanks, metal brackets',
+  },
+  part_fan_clutch: {
+    prompt: 'A photorealistic heavy-duty truck engine cooling fan with fan clutch hub, large black plastic multi-blade fan, isolated single object',
+    texture: 'black plastic fan blades, cast aluminum fan clutch hub',
+  },
+  part_clutch: {
+    prompt: 'A photorealistic heavy-duty truck clutch kit: pressure plate cover, two clutch discs with friction material and the flywheel, arranged slightly apart, isolated',
+    texture: 'machined steel flywheel, black painted pressure plate with springs, brown friction discs',
+  },
+  part_transmission: {
+    prompt: 'A photorealistic semi truck automated manual transmission like Detroit DT12 or Eaton, long gearbox housing with bell housing at the front and actuator on top, isolated single object',
+    texture: 'cast aluminum and dark grey painted housing, black actuator and wiring',
+  },
+  part_battery: {
+    prompt: 'A photorealistic set of four heavy-duty group 31 truck batteries in a battery box with cables and terminals, isolated',
+    texture: 'black battery cases, red and black cables, lead terminals',
+  },
+  part_brakes: {
+    prompt: 'A photorealistic heavy-duty truck wheel end with air disc brake caliper, brake rotor, brake chamber and ABS wheel speed sensor with wire, isolated',
+    texture: 'cast iron rotor, black caliper and brake chamber, black ABS sensor cable',
+  },
   tree: {
     prompt: 'A realistic full-grown deciduous shade tree like an American maple or oak, straight brown trunk, wide dense rounded leafy green canopy, summer, single tree standing on the ground, no pot, no grass base',
     texture: 'natural lush green leaves with lighter sunlit tips and darker shaded inner foliage, rough grey-brown bark',
