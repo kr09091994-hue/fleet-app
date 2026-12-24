@@ -242,6 +242,39 @@ export function registerRecords(r: Router) {
     try { return { ok: true, data: await motiveGet(path, params) }; } catch (e) { return { ok: false, error: (e as Error).message }; }
   });
 
+  // ── Meshy: 3D models for the yard map (trailers etc.). The key itself never leaves the server. ──
+  r.get('/api/integrations/meshy/status', perm('integrations.manage'), async () => {
+    const { meshyEnabled, meshyBalance, MODEL_PROMPTS } = await import('../integrations/meshy.js');
+    const models = await q(`SELECT kind, status, progress, error, thumbnail_url, credits, flip, trk_bytes, version, updated_at FROM yard_models ORDER BY kind`);
+    const presets = Object.keys(MODEL_PROMPTS);
+    if (!meshyEnabled()) return { configured: false, ok: false, error: 'MESHY_API_KEY is not set in Railway.', models, presets };
+    try {
+      const b = await meshyBalance();
+      return { configured: true, ok: true, balance: b.balance, monthly_credits: b.monthly_credits, permanent_credits: b.permanent_credits, monthly_resets_at: b.monthly_resets_at, models, presets };
+    } catch (e) { return { configured: true, ok: false, error: (e as Error).message, models, presets }; }
+  });
+  r.post('/api/integrations/meshy/models', perm('integrations.manage'), async (ctx) => {
+    const b = z.object({ kind: z.string().regex(/^[a-z0-9_]{2,30}$/), prompt: z.string().max(790).optional() }).parse(ctx.body);
+    const { meshyEnabled, startModel, MODEL_PROMPTS } = await import('../integrations/meshy.js');
+    if (!meshyEnabled()) throw badRequest('Add MESHY_API_KEY in Railway first.');
+    if (!b.prompt && !MODEL_PROMPTS[b.kind]) throw badRequest('Describe the model to make.');
+    if (await one(`SELECT 1 FROM yard_models WHERE kind = $1 AND status IN ('pending', 'preview', 'refine')`, [b.kind])) throw conflict('This model is already being made.');
+    return startModel(b.kind, b.prompt);
+  });
+  r.post('/api/integrations/meshy/models/:kind/turn', perm('integrations.manage'), async (ctx) => {
+    const m = await one(`UPDATE yard_models SET flip = NOT flip, version = version + 1, updated_at = now() WHERE kind = $1 RETURNING kind, flip`, [ctx.params.kind]);
+    if (!m) throw notFound(); return m;
+  });
+  // The finished models, for the 3D yard map.
+  r.get('/api/yard-models', async (ctx) => { requireUser(ctx); return q(`SELECT kind, flip, version FROM yard_models WHERE status = 'ready' AND trk IS NOT NULL`); });
+  r.get('/api/yard-models/:kind/model', async (ctx) => {
+    requireUser(ctx);
+    const m = await one(`SELECT trk FROM yard_models WHERE kind = $1 AND trk IS NOT NULL`, [ctx.params.kind]);
+    if (!m) throw notFound();
+    ctx.res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': m.trk.length, 'Cache-Control': 'private, max-age=604800' });
+    ctx.res.end(m.trk); ctx.handled = true;
+  });
+
   // Fill past weeks' mileage from Samsara (runs in the background, result in the sync state as "history_backfill").
   r.post('/api/integrations/samsara/history', perm('integrations.manage'), async (ctx) => {
     if (!samsaraEnabled()) throw badRequest('Add SAMSARA_API_TOKEN to the server environment first.');
