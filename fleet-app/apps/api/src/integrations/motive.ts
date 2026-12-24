@@ -24,6 +24,42 @@ async function mget(path: string, params: Record<string, string | number> = {}):
   throw new Error(`Motive ${path}: too many retries`);
 }
 
+async function mpost(path: string, body: unknown): Promise<any> {
+  const r = await fetch(new URL(path, config.motive.baseUrl), { method: 'POST', headers: { 'X-Api-Key': config.motive.apiKey, Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const t = await r.text();
+  if (!r.ok) throw new Error(`Motive ${r.status} ${path}: ${t.slice(0, 300)}`);
+  return t ? JSON.parse(t) : {};
+}
+
+/** Ask the dashcam to upload the clip of an event that Motive did not upload by itself ("video recall", 1 minute around the event). */
+export async function motiveRequestRecall(raw: any): Promise<string | null> {
+  const t = Date.parse(raw?.start_time ?? raw?.end_time ?? '');
+  const num = raw?.vehicle?.number;
+  if (!Number.isFinite(t) || !num) return null;
+  const res = await mpost('/v1/video_recall_requests', { vehicle_number: String(num), start_time: new Date(t - 20_000).toISOString().replace(/\.\d{3}Z$/, 'Z'), duration: 1, recall_type: 'regular' });
+  const x = res?.video_recall_request ?? res?.data ?? res;
+  return x?.id != null ? String(x.id) : null;
+}
+/** Download links of a finished video recall (road + driver camera), or null while it is still being prepared. */
+export async function motiveRecallVideo(id: string): Promise<{ forward: string | null; inward: string | null; status: string } | null> {
+  const res = await mget(`/v1/video_recall_requests/${encodeURIComponent(id)}`);
+  const x = res?.video_recall_request ?? res?.data ?? res;
+  let forward: string | null = null, inward: string | null = null;
+  const urlOf = (o: any): string | null => {
+    if (!o || typeof o !== 'object') return null;
+    for (const [k, v] of Object.entries(o)) if (typeof v === 'string' && /^https?:\/\//.test(v) && /url|download|video|media/i.test(k)) return v;
+    for (const v of Object.values(o)) { const u = typeof v === 'object' ? urlOf(v) : null; if (u) return u; }
+    return null;
+  };
+  for (const c0 of x?.cameras ?? []) {
+    const c = c0?.camera ?? c0;
+    const u = urlOf(c);
+    if (!u) continue;
+    if (/driver/i.test(String(c.camera_position ?? c.position ?? c.cam_position ?? JSON.stringify(c)))) inward = inward ?? u; else forward = forward ?? u;
+  }
+  return { forward, inward, status: String(x?.status ?? '') };
+}
+
 /** Motive lists are paged with per_page / page_no and wrap each item, e.g. { vehicles: [{ vehicle: {...} }] }. */
 async function* paged(path: string, listKey: string, itemKey: string, params: Record<string, string | number> = {}) {
   for (let page = 1; page <= 100; page++) {

@@ -84,11 +84,11 @@ export async function pollCheckinUpdates() {
 
 // ── Alerts bot: Samsara / Motive violations (with dashcam video) and device disconnects, in their own group ──
 export const alertsBotEnabled = () => !!config.telegram.alertsToken;
-async function callAlerts(method: string, body: Record<string, unknown> | FormData) {
+async function callAlerts(method: string, body: Record<string, unknown> | FormData, token = config.telegram.alertsToken) {
   let r: Response | undefined;
   for (let i = 0; i < 3; i++) {
     try {
-      r = await fetch(`https://api.telegram.org/bot${config.telegram.alertsToken}/${method}`, body instanceof FormData
+      r = await fetch(`https://api.telegram.org/bot${token}/${method}`, body instanceof FormData
         ? { method: 'POST', body, signal: AbortSignal.timeout(120_000) }
         : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
       break;
@@ -98,8 +98,8 @@ async function callAlerts(method: string, body: Record<string, unknown> | FormDa
   if (!j.ok) throw new Error(`Telegram (alerts bot) ${method}: ${j.description || r!.status}`);
   return j.result;
 }
-async function sendAlertText(chatId: number | string, text: string) {
-  for (let i = 0; i < text.length; i += 3900) await callAlerts('sendMessage', { chat_id: chatId, text: text.slice(i, i + 3900), parse_mode: 'HTML', disable_web_page_preview: true });
+async function sendAlertText(chatId: number | string, text: string, token = config.telegram.alertsToken) {
+  for (let i = 0; i < text.length; i += 3900) await callAlerts('sendMessage', { chat_id: chatId, text: text.slice(i, i + 3900), parse_mode: 'HTML', disable_web_page_preview: true }, token);
 }
 let alertsBotName: string | null = null;
 export async function alertsBotUsername() {
@@ -118,8 +118,10 @@ async function fetchClip(url: string): Promise<Blob | null> {
 }
 /** Send to every chat linked to the alerts bot: the message, with the road + driver camera videos when given. Never throws. */
 export async function sendAlert(text: string, videos: string[] = []) {
-  if (!alertsBotEnabled()) return 0;
-  const chats = await q(`SELECT chat_id FROM telegram_alert_chats WHERE active`);
+  // Groups linked to the alerts bot, plus alerts groups linked to the main bot with "/alerts CODE" (never the PM service group).
+  const chats = (await q(`SELECT chat_id, via_main FROM telegram_alert_chats WHERE active`))
+    .filter((c: any) => (c.via_main ? telegramEnabled() : alertsBotEnabled()))
+    .map((c: any) => ({ ...c, token: c.via_main ? config.telegram.botToken : config.telegram.alertsToken }));
   if (!chats.length) return 0;
   const clips = await Promise.all(videos.slice(0, 2).map((u) => fetchClip(u)));
   let sent = 0;
@@ -129,17 +131,17 @@ export async function sendAlert(text: string, videos: string[] = []) {
         const fd = new FormData();
         fd.set('chat_id', String(c.chat_id)); fd.set('caption', text.slice(0, 1024)); fd.set('parse_mode', 'HTML'); fd.set('supports_streaming', 'true');
         fd.set('video', clips[0], 'road-camera.mp4');
-        await callAlerts('sendVideo', fd);
-        if (text.length > 1024) await sendAlertText(c.chat_id, text.slice(1024));
+        await callAlerts('sendVideo', fd, c.token);
+        if (text.length > 1024) await sendAlertText(c.chat_id, text.slice(1024), c.token);
         if (clips[1]) {
           const fd2 = new FormData();
           fd2.set('chat_id', String(c.chat_id)); fd2.set('caption', '👤 Driver camera'); fd2.set('supports_streaming', 'true'); fd2.set('video', clips[1], 'driver-camera.mp4');
-          await callAlerts('sendVideo', fd2).catch((e) => console.error('[telegram alerts] driver video', (e as Error).message));
+          await callAlerts('sendVideo', fd2, c.token).catch((e) => console.error('[telegram alerts] driver video', (e as Error).message));
         }
       } else {
         // Clip could not be downloaded: send the text with the video links.
         const links = videos.map((u, i) => `🎥 <a href="${u.replace(/&/g, '&amp;').replace(/"/g, '%22')}">${i === 0 ? 'Road camera video' : 'Driver camera video'}</a>`).join('\n');
-        await sendAlertText(c.chat_id, text + (links ? `\n${links}` : ''));
+        await sendAlertText(c.chat_id, text + (links ? `\n${links}` : ''), c.token);
       }
       sent++;
     } catch (e) { console.error(`[telegram alerts] chat …${String(c.chat_id).slice(-4)}:`, (e as Error).message); }
@@ -296,6 +298,18 @@ export async function handleUpdate(u: any) {
   const [cmdRaw, ...args] = text.split(/\s+/);
   const cmd = cmdRaw.toLowerCase().replace(/@\w+$/, '');
   const name = [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') || msg.chat.title || String(chatId);
+
+  // "/alerts CODE" in a group: that group gets the Samsara / Motive alerts (violations with video, unplugged devices) — not oil changes.
+  if (cmd === '/alerts') {
+    const code = (await one(`SELECT value FROM settings WHERE key = 'telegram_link_code'`))?.value;
+    if (!code || args[0] !== code) return sendTo(chatId, `🔒 To make this the alerts group, send:\n<code>/alerts CODE</code>\nThe code is in the Fleet App under <b>Settings → Telegram</b>.`);
+    const title = msg.chat.title || name;
+    await q(`INSERT INTO telegram_alert_chats (chat_id, name, via_main) VALUES ($1, $2, true) ON CONFLICT (chat_id) DO UPDATE SET active = true, via_main = true, name = EXCLUDED.name, linked_at = now()`, [chatId, title]);
+    // An alerts group is not a PM group: it does not get oil change messages.
+    await q(`UPDATE telegram_chats SET active = false WHERE chat_id = $1`, [chatId]);
+    await audit(pool, { user: null, ip: 'telegram' }, 'telegram_alert_chats', null, 'create', null, { chat_id: chatId, name: title, via_main: true });
+    return sendTo(chatId, '✅ This is now the <b>Samsara / Motive alerts</b> group:\n🚨 stop sign, red light, phone, seat belt, distraction, drowsiness, collision, unsafe lane change, severe speeding — with the dashcam video\n⏱ HOS violations\n🔌 ELD / gateway unplugged and back online\n\nOil change / PM messages stay in the PM service group.');
+  }
 
   if (cmd === '/start') {
     if (await linkedChat(chatId)) {

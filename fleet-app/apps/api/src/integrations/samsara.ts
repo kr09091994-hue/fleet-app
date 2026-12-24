@@ -255,8 +255,8 @@ export async function upsertEvent(e: EventIn, db: Db = pool) {
 
 // Violations go to the alerts Telegram group (Samsara and Motive alike), with the dashcam video. Only new ones (last 6 hours), so a first import does not flood the chat.
 const TG_VIOLATION = /stop sign|rolling|red light|phone|mobile|seat ?belt|distract|drows|collision|crash|unsafe lane|severe speeding|^hos/i;
-async function telegramViolation(row: any, db: Db) {
-  if (Date.now() - Date.parse(row.occurred_at) > 6 * 3600_000) return;
+export async function telegramViolation(row: any, db: Db = pool, force = false) {
+  if (!force && Date.now() - Date.parse(row.occurred_at) > 6 * 3600_000) return;
   // Engine fault codes stay in the app (they repeat every day while the light is on); violations go to Telegram.
   if (!(row.category === 'hos' || row.category === 'device' || (row.category === 'safety' && TG_VIOLATION.test(row.event_type || '')))) return;
   const { publicBase } = await import('./telegram.js');
@@ -272,7 +272,7 @@ async function telegramViolation(row: any, db: Db) {
     + (row.description && row.description !== row.event_type ? `ℹ️ ${esc(row.description)}\n` : '')
     + `📡 ${src} · ${publicBase()}/alerts?id=${row.id}`;
   // Not to the PM service group: it waits for the dashcam video, then goes to the alerts group (services/alertsTelegram.ts).
-  await q(`UPDATE samsara_events SET tg_state = 'pending', tg_text = $2, tg_queued_at = now() WHERE id = $1 AND tg_state IS NULL`, [row.id, text], db);
+  await q(`UPDATE samsara_events SET tg_state = 'pending', tg_text = $2, tg_queued_at = now() WHERE id = $1 AND (tg_state IS NULL OR $3)`, [row.id, text, force], db);
 }
 
 async function idsFor(vehicleId?: string, driverId?: string) {
