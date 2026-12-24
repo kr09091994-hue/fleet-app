@@ -633,7 +633,10 @@ function Yard3D({ spots, bySpot, shopUnits, moving, ghosts, now, focus, onOpen }
   const cam: Cam = { rot: view.rot, tilt: view.tilt, scale, W, H, P: 2400, cw, ch: height };
   const trucksGl: TruckInst[] = [];
   if (gl) {
-    for (const kind of ['yard_wall', 'yard_door', 'yard_sign', 'yard_solid', 'yard_leaves']) trucksGl.push({ x: 0, y: 0, heading: 0, len: 1, kind, noShadow: true });
+    for (const kind of ['yard_wall', 'yard_door', 'yard_sign', 'yard_solid']) trucksGl.push({ x: 0, y: 0, heading: 0, len: 1, kind, noShadow: true });
+    // trees: the Meshy tree when it's made, otherwise the drawn ones
+    if (kinds.tree) TREES.forEach((t, i) => trucksGl.push({ x: t.x, y: t.y, heading: (i * 2.39996) % (Math.PI * 2), len: 46 + ((i * 37) % 13), kind: 'tree', noShadow: true }));
+    else for (const kind of ['yard_leaves', 'yard_trunks']) trucksGl.push({ x: 0, y: 0, heading: 0, len: 1, kind, noShadow: true });
     for (const n of spots) {
       const u = bySpot.get(n); if (!u || moving.has(u.id)) continue;
       const s = spotGeo(n); const lk = unitLook(u); const side = s.side === 'L' ? 'right' : s.side === 'R' ? 'left' : 'bottom';

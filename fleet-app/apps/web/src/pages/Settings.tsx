@@ -482,7 +482,7 @@ function Terminals() {
   );
 }
 
-const MODEL_NAMES: Record<string, string> = { dry_van: '🚛 Dry van trailer', reefer: '❄️ Reefer trailer' };
+const MODEL_NAMES: Record<string, string> = { dry_van: '🚛 Dry van trailer', reefer: '❄️ Reefer trailer', tree: '🌳 Tree' };
 const MODEL_STEP: Record<string, string> = { pending: 'Starting…', preview: 'Making the shape', refine: 'Painting it', ready: 'Ready — in the 3D yard', failed: 'Failed' };
 function Models3D() {
   const { data, loading, reload } = useApi<any>('/api/integrations/meshy/status', { poll: 15_000 });
