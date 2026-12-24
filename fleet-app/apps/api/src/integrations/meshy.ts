@@ -23,6 +23,10 @@ export const meshyBalance = () => call('GET', '/openapi/v1/balance');
 
 // Ready-made descriptions for the models the yard map uses.
 export const MODEL_PROMPTS: Record<string, { prompt: string; texture: string }> = {
+  tree: {
+    prompt: 'A realistic full-grown deciduous shade tree like an American maple or oak, straight brown trunk, wide dense rounded leafy green canopy, summer, single tree standing on the ground, no pot, no grass base',
+    texture: 'natural lush green leaves with lighter sunlit tips and darker shaded inner foliage, rough grey-brown bark',
+  },
   dry_van: {
     prompt: 'A realistic 53-foot dry van semi trailer, long rectangular box trailer with smooth white aluminum side panels, flat front wall, rear swing doors, landing gear legs near the front, tandem axles with black tires at the rear, no truck attached, full side view',
     texture: 'clean glossy white aluminum panels with thin silver vertical rivet lines, silver rear doors with door handles and red tail lights, black rubber tires with silver rims, grey landing gear, black underside',
