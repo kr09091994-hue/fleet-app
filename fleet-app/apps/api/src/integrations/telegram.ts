@@ -192,8 +192,8 @@ const money$ = (c: number | null | undefined) => `$${((Number(c) || 0) / 100).to
 /** Work order for the shop's group. kind 'new' = the job (sent when the work order is given to the shop);
  *  'done' = short note that the work is finished (sent when it's completed & signed). */
 export async function workOrderMessage(woId: string, kind: 'new' | 'done' = 'done', db: Db = pool) {
-  const w = await one(`SELECT w.*, e.unit_number, e.make, e.model, e.year, e.vin, u.name AS mechanic, s.name AS signed_name, sv.name AS shop_vname, sv.short_name AS shop_sname
-    FROM work_orders w JOIN equipment e ON e.id = w.equipment_id LEFT JOIN users u ON u.id = w.assigned_to LEFT JOIN users s ON s.id = w.signed_by LEFT JOIN vendors sv ON sv.id = w.shop_vendor_id WHERE w.id = $1`, [woId], db);
+  const w = await one(`SELECT w.*, e.unit_number, e.make, e.model, e.year, e.vin, u.name AS mechanic, s.name AS signed_name, c.name AS requested_by, sv.name AS shop_vname, sv.short_name AS shop_sname
+    FROM work_orders w JOIN equipment e ON e.id = w.equipment_id LEFT JOIN users u ON u.id = w.assigned_to LEFT JOIN users s ON s.id = w.signed_by LEFT JOIN users c ON c.id = w.created_by LEFT JOIN vendors sv ON sv.id = w.shop_vendor_id WHERE w.id = $1`, [woId], db);
   if (!w) return null;
   const tz = config.timezone; const d = (t: any) => (t ? new Date(t).toLocaleString('en-US', { timeZone: tz, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—');
   // each requested job on its own line (lines that only repeat the unit number are left out)
@@ -207,6 +207,7 @@ export async function workOrderMessage(woId: string, kind: 'new' | 'done' = 'don
     w.vin ? `🔢 VIN ${esc(w.vin)}` : null,
     w.shop_vname ? `🏭 ${esc(shopLabel({ name: w.shop_vname, short_name: w.shop_sname }))}` : null,
     w.priority === 'urgent' ? '🚨 <b>URGENT</b>' : w.priority === 'high' ? '⚠️ High priority' : null,
+    w.requested_by ? `👤 Requested by <b>${esc(w.requested_by)}</b>` : null,
     w.odometer ? `🛣 ${Number(w.odometer).toLocaleString('en-US')} mi` : null,
     '', `🔧 <b>Work to do</b>`, ...list.map((l) => `🔸 ${esc(l)}`),
     '', `📅 ${d(w.opened_at)}`,
