@@ -260,17 +260,25 @@ export async function telegramViolation(row: any, db: Db = pool, force = false) 
   // Engine fault codes stay in the app (they repeat every day while the light is on); violations go to Telegram.
   if (!(row.category === 'hos' || row.category === 'device' || (row.category === 'safety' && TG_VIOLATION.test(row.event_type || '')))) return;
   const { publicBase } = await import('./telegram.js');
-  const x = await one(`SELECT e.unit_number, d.name AS driver FROM samsara_events s LEFT JOIN equipment e ON e.id = s.equipment_id LEFT JOIN drivers d ON d.id = s.driver_id WHERE s.id = $1`, [row.id], db);
+  // Place name: the event's own address, else the truck's GPS place if it was reported within 20 minutes of the event.
+  const x = await one(`SELECT e.unit_number, d.name AS driver,
+      CASE WHEN e.location_updated_at IS NOT NULL AND abs(extract(epoch FROM (e.location_updated_at - s.occurred_at))) < 1200 THEN e.last_location END AS near
+    FROM samsara_events s LEFT JOIN equipment e ON e.id = s.equipment_id LEFT JOIN drivers d ON d.id = s.driver_id WHERE s.id = $1`, [row.id], db);
   const esc = (t: any) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const when = new Date(row.occurred_at).toLocaleString('en-US', { timeZone: config.timezone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const src = String(row.samsara_event_id).startsWith('motive:') ? 'Motive' : 'Samsara';
   const icon = row.category === 'hos' ? '⏱' : row.category === 'device' ? '🔌' : '🚨';
-  const text = `${icon} <b>${esc(String(row.event_type).toUpperCase())}</b>${x?.unit_number ? ` — Unit ${esc(x.unit_number)}` : ''}\n`
-    + (x?.driver ? `👤 Driver: ${esc(x.driver)}\n` : '')
+  // Clean message: short tappable links, no long web addresses.
+  const map = row.lat != null && row.lng != null ? `https://maps.google.com/?q=${row.lat},${row.lng}` : null;
+  const place = row.address || x?.near || null;
+  const desc = row.description && row.description !== row.event_type
+    ? String(row.description).split(' · ').filter((p) => p && p !== row.event_type && p !== row.address && !/video in Motive/.test(p)).join(' · ') : '';
+  const text = `${icon} <b>${esc(String(row.event_type).toUpperCase())}</b>\n`
+    + `🚛 Unit <b>${esc(x?.unit_number ?? '—')}</b>${x?.driver ? `  ·  👤 ${esc(x.driver)}` : ''}\n`
     + `🕒 ${when}\n`
-    + (row.address ? `📍 ${esc(row.address)}\n` : row.lat ? `📍 https://maps.google.com/?q=${row.lat},${row.lng}\n` : '')
-    + (row.description && row.description !== row.event_type ? `ℹ️ ${esc(row.description)}\n` : '')
-    + `📡 ${src} · ${publicBase()}/alerts?id=${row.id}`;
+    + (place ? `📍 ${map ? `<a href="${map}">${esc(place)}</a>` : esc(place)}\n` : map ? `📍 <a href="${map}">Open on map</a>\n` : '')
+    + (desc ? `ℹ️ ${esc(desc)}\n` : '')
+    + `\n<a href="${publicBase()}/alerts?id=${row.id}">Open in Fleet App</a>  ·  📡 ${src}`;
   // Not to the PM service group: it waits for the dashcam video, then goes to the alerts group (services/alertsTelegram.ts).
   await q(`UPDATE samsara_events SET tg_state = 'pending', tg_text = $2, tg_queued_at = now() WHERE id = $1 AND (tg_state IS NULL OR $3)`, [row.id, text, force], db);
 }
