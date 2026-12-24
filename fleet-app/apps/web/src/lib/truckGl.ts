@@ -4,13 +4,15 @@
 // using exactly the same camera (CSS perspective + scale · rotateX(tilt) · rotateZ(rot)).
 
 export type Cam = { rot: number; tilt: number; scale: number; W: number; H: number; P: number; cw: number; ch: number };
-export type TruckInst = { x: number; y: number; heading: number; len: number; ring?: string };
+/** kind = which model ('truck', 'dry_van', 'reefer'…); wide = width ÷ length, for the shadow and ring. */
+export type TruckInst = { x: number; y: number; heading: number; len: number; ring?: string; kind?: string; wide?: number };
 
 type Model = { pos: Float32Array; nrm: Int8Array; uv: Uint16Array; idx: Uint16Array | Uint32Array; jpg: Blob };
 
-let modelPromise: Promise<Model> | null = null;
+const modelCache = new Map<string, Promise<Model>>();
 export function loadTruckModel(url = '/truck.trk'): Promise<Model> {
-  modelPromise ??= fetch(url).then((r) => { if (!r.ok) throw new Error('truck model ' + r.status); return r.arrayBuffer(); }).then((buf) => {
+  const hit = modelCache.get(url); if (hit) return hit;
+  const p = fetch(url, { credentials: 'same-origin' }).then((r) => { if (!r.ok) throw new Error('truck model ' + r.status); return r.arrayBuffer(); }).then((buf) => {
     const dv = new DataView(buf);
     if (dv.getUint32(0, true) !== 0x314b5254) throw new Error('bad truck model'); // 'TRK1'
     const nv = dv.getUint32(4, true), ni = dv.getUint32(8, true), jl = dv.getUint32(12, true), short = dv.getUint32(16, true) === 1;
@@ -19,10 +21,13 @@ export function loadTruckModel(url = '/truck.trk'): Promise<Model> {
     const nrm = new Int8Array(buf, o, nv * 3); o += nv * 3; o += (4 - (o % 4)) % 4;
     const uv = new Uint16Array(buf, o, nv * 2); o += nv * 4;
     const idx = short ? new Uint16Array(buf, o, ni) : new Uint32Array(buf, o, ni); o += ni * (short ? 2 : 4); o += (4 - (o % 4)) % 4;
-    const jpg = new Blob([new Uint8Array(buf, o, jl)], { type: 'image/jpeg' });
+    const img = new Uint8Array(buf, o, jl);
+    const jpg = new Blob([img], { type: img[0] === 0x89 && img[1] === 0x50 ? 'image/png' : 'image/jpeg' });
     return { pos, nrm, uv, idx, jpg };
   });
-  return modelPromise;
+  p.catch(() => modelCache.delete(url));
+  modelCache.set(url, p);
+  return p;
 }
 
 const VS = `
@@ -73,10 +78,8 @@ void main() {
 export class TruckRenderer {
   private gl: WebGLRenderingContext;
   private prog: WebGLProgram;
-  private n = 0; private short = true;
-  private bufs: Record<string, WebGLBuffer> = {};
+  private models = new Map<string, { bufs: Record<string, WebGLBuffer>; n: number; short: boolean; tex: WebGLTexture }>();
   private quad: Record<string, WebGLBuffer> = {};
-  private tex: WebGLTexture | null = null;
   private loc: Record<string, any> = {};
   ready = false;
 
@@ -100,17 +103,18 @@ export class TruckRenderer {
   }
   private buf(data: ArrayBufferView, target = this.gl.ARRAY_BUFFER) { const gl = this.gl; const b = gl.createBuffer()!; gl.bindBuffer(target, b); gl.bufferData(target, data, gl.STATIC_DRAW); return b; }
 
-  async setModel(m: Model) {
+  has(kind: string) { return this.models.has(kind); }
+  async setModel(m: Model, kind = 'truck') {
     const gl = this.gl;
-    this.bufs.pos = this.buf(m.pos); this.bufs.nrm = this.buf(m.nrm); this.bufs.uv = this.buf(m.uv);
-    this.bufs.idx = this.buf(m.idx, gl.ELEMENT_ARRAY_BUFFER); this.n = m.idx.length; this.short = m.idx instanceof Uint16Array;
+    const bufs: Record<string, WebGLBuffer> = { pos: this.buf(m.pos), nrm: this.buf(m.nrm), uv: this.buf(m.uv), idx: this.buf(m.idx, gl.ELEMENT_ARRAY_BUFFER) };
     const img = await createImageBitmap(m.jpg);
-    this.tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.tex);
+    const tex = gl.createTexture()!; gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, img as any);
     const pot = (v: number) => (v & (v - 1)) === 0;
     if (pot(img.width) && pot(img.height)) { gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); }
     else gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.models.set(kind, { bufs, n: m.idx.length, short: m.idx instanceof Uint16Array, tex });
     this.ready = true;
   }
 
@@ -137,19 +141,23 @@ export class TruckRenderer {
     // 1) ground: shadows and status rings (no depth, blended)
     gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     this.bind(this.quad); gl.uniform1f(l.uFlat, 1);
-    for (const k of trucks) {
-      // the quad is scaled by "len" in both directions, so stretch it with a second pass per axis via heading trick:
-      // shadow: length x width ≈ 1.05 x 0.42 of the truck length
-      this.ground(k, 1.04, 0.40, [0, 0, 0, 0]);
-      if (k.ring) { const c = hex(k.ring); this.ground(k, 1.14, 0.50, [c[0], c[1], c[2], 0.9]); }
+    const shown = trucks.filter((k) => this.models.has(k.kind || 'truck'));
+    for (const k of shown) {
+      // shadow ≈ the vehicle's footprint, a status ring a little bigger
+      const wd = k.wide ?? 0.40;
+      this.ground(k, 1.04, wd, [0, 0, 0, 0]);
+      if (k.ring) { const c = hex(k.ring); this.ground(k, 1.12, wd + 0.10, [c[0], c[1], c[2], 0.9]); }
     }
-    // 2) trucks
+    // 2) vehicles, one model at a time
     gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
-    this.bind(this.bufs); gl.uniform1f(l.uFlat, 0);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tex); gl.uniform1i(l.uTex, 0);
-    for (const k of trucks) {
-      gl.uniform4f(l.uInst, k.x, k.y, k.heading, k.len);
-      gl.drawElements(gl.TRIANGLES, this.n, this.short ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT, 0);
+    gl.uniform1f(l.uFlat, 0); gl.activeTexture(gl.TEXTURE0); gl.uniform1i(l.uTex, 0);
+    for (const [kind, md] of this.models) {
+      const list = shown.filter((k) => (k.kind || 'truck') === kind); if (!list.length) continue;
+      this.bind(md.bufs); gl.bindTexture(gl.TEXTURE_2D, md.tex);
+      for (const k of list) {
+        gl.uniform4f(l.uInst, k.x, k.y, k.heading, k.len);
+        gl.drawElements(gl.TRIANGLES, md.n, md.short ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT, 0);
+      }
     }
   }
   private ground(k: TruckInst, sx: number, sy: number, ring: number[]) {
