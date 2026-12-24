@@ -112,6 +112,8 @@ export async function syncMotiveVehicles() {
             eld_serial = CASE WHEN (eld_serial IS NULL OR eld_serial = '') AND eld_provider ILIKE 'motive%' THEN $2 ELSE eld_serial END WHERE id = $1`,
           [ex.id, eld?.identifier ? String(eld.identifier).toUpperCase() : null, eld?.model ?? null, eld?.id != null ? String(eld.id) : null]);
       } else if (addNew && num) {
+        // A truck the owner removed ("not my truck") stays removed: never import it again.
+        if (await one(`SELECT 1 FROM equipment WHERE motive_vehicle_id = $1 AND deleted_at IS NOT NULL`, [String(v.id)])) continue;
         const clash = await one(`SELECT id FROM equipment WHERE lower(unit_number) = lower($1) AND deleted_at IS NULL`, [num]);
         await q(`INSERT INTO equipment (unit_number, type, vin, make, model, year, plate, motive_vehicle_id, notes) VALUES ($1,'tractor',$2,$3,$4,$5,$6,$7,'Imported from Motive')`,
           [clash ? `${num} (Motive)` : num, vin, v.make ?? null, v.model ?? null, v.year ? Number(v.year) || null : null, v.license_plate_number ?? null, String(v.id)]);
