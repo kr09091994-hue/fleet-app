@@ -33,7 +33,19 @@ const checkSchema = z.object({
   photo_slots: z.array(z.object({ slot: z.string().trim().min(1).max(80), photo_ids: z.array(z.string().uuid()).max(10) })).max(30).optional(),
   client_id: z.string().uuid().optional().nullable(),
   occurred_at: z.string().datetime({ offset: true }).optional().nullable(),
+  // owner-operator: our things given to him / taken back (Samsara, PrePass, ELD, plate, file folder, other)
+  devices: z.array(z.object({
+    item: z.enum(['samsara', 'prepass', 'eld', 'plate', 'folder', 'other']),
+    action: z.enum(['give', 'none', 'returned', 'keeps']),
+    id: z.string().uuid().optional().nullable(),
+    label: z.string().trim().max(60).optional().nullable(),
+    number: z.string().trim().max(60).optional().nullable(),
+  })).max(40).optional(),
 });
+
+/** Our things the owner-operator truck still has (given, not returned yet). */
+const ooHeld = (equipmentId: string | null) => q(`SELECT d.id, d.equipment_id, d.item, d.label, d.number, d.given_at, u.name AS given_by_name
+  FROM oo_devices d LEFT JOIN users u ON u.id = d.given_by WHERE d.returned_at IS NULL AND ($1::uuid IS NULL OR d.equipment_id = $1) ORDER BY d.given_at`, [equipmentId]);
 
 const DEFECT_SELECT = `SELECT d.*, e.unit_number, e.type AS equipment_type, e.status AS equipment_status,
   ru.name AS reported_by_name, au.name AS assigned_to_name, pu.name AS repaired_by_name, cu.name AS closed_by_name,
@@ -94,8 +106,9 @@ export function registerOperations(r: Router) {
       FROM equipment e LEFT JOIN open_trips ot ON ot.equipment_id = e.id LEFT JOIN equipment otr ON otr.id = ot.trailer_id WHERE e.id = $1 AND e.deleted_at IS NULL`, [ctx.params.equipmentId]);
     if (!eq) throw notFound();
     const s = await getSettings();
-    return { equipment: eq, blockers: eq.out_driver_id ? [] : await checkoutBlockers(pool, eq.id, driverId), checkedOut: !!eq.out_driver_id, pretripItems: s.pretrip_items };
+    return { equipment: eq, blockers: eq.out_driver_id ? [] : await checkoutBlockers(pool, eq.id, driverId), checkedOut: !!eq.out_driver_id, pretripItems: s.pretrip_items, devices: await ooHeld(eq.id) };
   });
+  r.get('/api/checkin/oo-devices', perm('checkin.submit'), async () => ooHeld(null));
 
   r.post('/api/checkin', perm('checkin.submit'), async (ctx) => {
     const u = requireUser(ctx);
@@ -104,7 +117,18 @@ export function registerOperations(r: Router) {
     if (!driverId) throw badRequest('Your login is not linked to a driver profile. Ask a manager to link it.');
     // drivers can only submit for themselves; dispatch/managers can submit on behalf of a driver
     if (driverId !== u.driverId && !hasPerm(ctx, 'checkin.viewAll')) throw forbidden('You can only check in/out for yourself.');
-    const res = await tx((db) => submitCheck(db, ctx, { ...b, driver_id: driverId!, defects: b.defects as any }));
+    const res = await tx(async (db) => {
+      const out = await submitCheck(db, ctx, { ...b, driver_id: driverId!, defects: b.defects as any });
+      if (!(out as any).duplicate && out?.event?.id && b.devices?.length) {
+        for (const d of b.devices) {
+          if (d.action === 'give') await q(`INSERT INTO oo_devices (equipment_id, item, label, number, given_at, given_by, given_check_id) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+            [b.equipment_id, d.item, d.item === 'other' ? (d.label || 'Other device') : null, d.number || null, out.event.occurred_at, u.id, out.event.id], db);
+          else if (d.action === 'returned' && d.id) await q(`UPDATE oo_devices SET returned_at = $2, returned_by = $3, returned_check_id = $4 WHERE id = $1 AND equipment_id = $5 AND returned_at IS NULL`,
+            [d.id, out.event.occurred_at, u.id, out.event.id, b.equipment_id], db);
+        }
+      }
+      return out;
+    });
     // Photos, damage and details go to the Telegram group right away (in the background, so the driver isn't kept waiting).
     if (res?.event?.id) sendCheckToTelegram(res.event.id).catch((e) => console.error('[telegram] check photos', (e as Error).message));
     return res;
