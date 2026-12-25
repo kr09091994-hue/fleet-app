@@ -169,7 +169,7 @@ export function startScheduler() {
   // Samsara / Motive device unplugged → alert + Telegram (every 5 minutes, after the data syncs).
   if (samsaraEnabled() || motiveEnabled()) every(5 * 60_000, 'device_watch', async () => { const { runDeviceWatch } = await import('../services/deviceWatch.js'); await runDeviceWatch(); }, 120_000);
   // Meshy: moves 3D model jobs along (preview → texture → download → ready). Does nothing when no job is running.
-  if (config.meshy.apiKey) every(30_000, 'meshy_models', async () => { const { stepModels } = await import('../integrations/meshy.js'); await stepModels(); }, 20_000);
+  if (config.meshy.apiKey) every(30_000, 'meshy_models', async () => { const { stepModels } = await import('../integrations/meshy.js'); await stepModels(); const { stepImages } = await import('../services/faultImages.js'); await stepImages(); }, 20_000);
   console.log(`[jobs] motive: ${motiveEnabled() ? 'live' : 'off'}`);
   console.log(`[jobs] scheduler started (samsara: ${samsaraEnabled() ? 'live' : config.samsara.demoMode ? 'demo' : 'off'})`);
 }
