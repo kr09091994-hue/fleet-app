@@ -3,7 +3,7 @@
 // meaning is only in the maker's software, so we say that instead of guessing.
 
 export type PartKey = 'dpf' | 'scr' | 'doser' | 'nox' | 'deftank' | 'turbo' | 'intake' | 'exhaust' | 'head' | 'block' | 'pan' | 'crank' | 'cams' | 'damper' | 'pistons'
-  | 'clutch' | 'transmission' | 'battery' | 'brakes';
+  | 'clutch' | 'transmission' | 'battery' | 'brakes' | 'mirror';
 
 /** Which realistic 3D model (made with Meshy, Settings → 3D models) shows each part, and where it sits on a Cascadia
  *  (truck model space: 1 = truck length, x = toward the nose, y = driver side, z = up). */
@@ -27,6 +27,7 @@ export const PART_VIEW: Record<PartKey, { model: string; name: string; at: [numb
   transmission: { model: 'part_transmission', name: 'Transmission', at: [0.08, 0, 0.24], size: 0.15 },
   battery: { model: 'part_battery', name: 'Batteries / electrical', at: [-0.02, 0.16, 0.14], size: 0.09 },
   brakes: { model: 'part_brakes', name: 'Brakes & ABS sensor', at: [0.38, -0.2, 0.1], size: 0.09 },
+  mirror: { model: 'part_mirror', name: 'Passenger mirror (heated)', at: [0.33, -0.21, 0.6], size: 0.07 },
 };
 
 type Info = { part: PartKey | null; system: string; check: string };
@@ -86,14 +87,57 @@ export type FaultCode = {
   part: PartKey | null; system: string; check: string; maker: boolean; fmiText: string;
 };
 
+/** Realistic photos (Settings → 3D models → Fault photos): where the part is on the truck, and the problem close up. */
+export const PART_PHOTOS: Record<PartKey, { where: string; what: string }> = {
+  dpf: { where: 'after:where', what: 'dpf:what' }, scr: { where: 'after:where', what: 'scr:what' }, doser: { where: 'after:where', what: 'doser:what' },
+  nox: { where: 'after:where', what: 'nox:what' }, deftank: { where: 'deftank:where', what: 'deftank:what' }, turbo: { where: 'turbo:where', what: 'turbo:what' },
+  intake: { where: 'egr:where', what: 'egr:what' }, exhaust: { where: 'engine:where', what: 'exhaust:what' }, head: { where: 'injector:where', what: 'injector:what' },
+  block: { where: 'cooling:where', what: 'cooling:what' }, pan: { where: 'oil:where', what: 'oil:what' }, crank: { where: 'engine:where', what: 'crank:what' },
+  cams: { where: 'engine:where', what: 'cam:what' }, pistons: { where: 'engine:where', what: 'engine:what' }, damper: { where: 'fan:where', what: 'fan:what' },
+  clutch: { where: 'clutch:where', what: 'clutch:what' }, transmission: { where: 'trans:where', what: 'trans:what' }, battery: { where: 'battery:where', what: 'battery:what' },
+  brakes: { where: 'brakes:where', what: 'brakes:what' }, mirror: { where: 'mirror:where', what: 'mirror:what' },
+};
+
+/** Plain words for each part: what it is, why the code happens, and whether the truck can keep going. */
+export const PART_EXPLAIN: Record<PartKey, { what: string; why: string; drive: string; level: 'ok' | 'soon' | 'stop' }> = {
+  dpf: { what: 'The DPF is a filter in the exhaust that catches soot (black smoke). It cleans itself by burning the soot off — a "regen".', why: 'Lots of idling or short trips make soot faster than it can burn off, or a regen keeps getting stopped.', drive: 'OK to drive for now. If it gets fuller the truck loses power (derate).', level: 'soon' },
+  scr: { what: 'The SCR catalyst uses DEF to clean NOx gases out of the exhaust.', why: 'Old or bad DEF, a DEF doser blocked with crystals, a bad NOx sensor, or an exhaust leak before the SCR.', drive: 'Drive carefully — if it keeps happening the truck can go into derate (speed limited).', level: 'soon' },
+  doser: { what: 'The DEF doser sprays DEF into the exhaust in front of the SCR.', why: 'DEF crystals block the nozzle, or the DEF pump or lines lose pressure.', drive: 'Leads to SCR codes and derate — fix soon.', level: 'soon' },
+  nox: { what: 'The NOx sensors measure the exhaust gases before and after the SCR.', why: 'The sensor itself failing is very common; also damaged wiring or connectors.', drive: 'Can lead to derate if not fixed — fix soon.', level: 'soon' },
+  deftank: { what: 'The DEF tank holds the diesel exhaust fluid (the blue-cap tank).', why: 'Low DEF, a bad level/temperature sensor, or the tank heater not working in cold weather.', drive: 'Fill DEF now — running out puts the truck in a 5 mph derate.', level: 'soon' },
+  turbo: { what: 'The turbo pushes extra air into the engine for power.', why: 'Boost hose leaks, a sticking turbo actuator (VGT), or a worn turbo.', drive: 'Low power. Stop if there is heavy smoke or a loud whistle.', level: 'soon' },
+  intake: { what: 'The EGR sends some exhaust back into the engine to lower emissions.', why: 'Carbon buildup in the EGR valve or a leaking EGR cooler.', drive: 'Usually drivable short term — a leaking EGR cooler can damage the engine, check soon.', level: 'soon' },
+  exhaust: { what: 'The exhaust manifold carries hot exhaust from the engine to the turbo.', why: 'Cracks or leaking gaskets from heat.', drive: 'Check soon — leaks cause other codes and low power.', level: 'soon' },
+  head: { what: 'The fuel injectors spray fuel into each cylinder.', why: 'Dirty fuel, worn injectors or low fuel pressure.', drive: 'Rough running or low power — fix soon.', level: 'soon' },
+  block: { what: 'The cooling system (radiator, coolant, thermostat) keeps the engine from overheating.', why: 'Low coolant, a leak, a bad thermostat or coolant sensor.', drive: 'STOP if the temperature gauge is high or coolant is low.', level: 'stop' },
+  pan: { what: 'Engine oil protects the engine.', why: 'Low oil level, a leak, or a bad oil pressure sensor.', drive: 'If oil pressure is low, STOP the engine right away.', level: 'stop' },
+  crank: { what: 'The crank sensor tells the engine computer how fast the engine turns.', why: 'The sensor or its wiring failing.', drive: 'Can cause stalling or a no-start — fix soon.', level: 'soon' },
+  cams: { what: 'The cam sensor tells the engine computer the timing.', why: 'The sensor or its wiring failing.', drive: 'Can cause hard starting or stalling — fix soon.', level: 'soon' },
+  pistons: { what: 'Inside the engine.', why: 'Needs a shop scan to find the cause.', drive: 'Have it checked.', level: 'soon' },
+  damper: { what: 'The fan cools the radiator; the fan clutch turns it on and off.', why: 'Fan clutch or its air solenoid failing.', drive: 'Watch the temperature gauge.', level: 'soon' },
+  clutch: { what: 'The clutch connects the engine to the transmission.', why: 'A worn clutch, wrong adjustment, or the clutch actuator.', drive: 'It can slip or not engage — fix soon.', level: 'soon' },
+  transmission: { what: 'The transmission changes the gears (automated on most Cascadias).', why: 'Low transmission oil, the shift actuator, air supply or a sensor.', drive: 'If it will not shift, stop in a safe place.', level: 'soon' },
+  battery: { what: 'The batteries and charging system.', why: 'Weak batteries, corroded terminals or cables, or the alternator.', drive: 'The truck could fail to start — test the batteries.', level: 'soon' },
+  brakes: { what: 'ABS sensors read each wheel speed so the brakes do not lock up.', why: 'Sensor too far from the tone ring, damaged wire, or a dirty tone ring.', drive: 'Normal brakes still work, ABS may be off — fix soon (DOT inspection item).', level: 'soon' },
+  mirror: { what: 'The heated mirror keeps the glass clear of ice and fog.', why: 'A short in the mirror heater or its wiring/connector inside the door.', drive: 'Safe to drive — the engine is not affected. Fix when convenient.', level: 'ok' },
+};
+
+// Manufacturer codes we can explain. The same number can mean something else from a different computer, so it says so.
+const MAKER: Record<number, { part: PartKey; system: string; description: string; check: string }> = {
+  520289: { part: 'mirror', system: 'Heated mirror — passenger door module (DCMP)', description: 'Mirror heater circuit (FMI 4 = shorted to ground)',
+    check: 'On a Cascadia this comes from the passenger door module: check the heated mirror, its wiring and connector in the door. It shows up mostly in cold weather and does not affect the engine. (If the shop sees it from the engine computer instead, it is an engine brake code.)' },
+};
+
 /** Parse "SPN 4364 FMI 17 — Aftertreatment 1 SCR Conversion Efficiency" (or similar) into a code with its meaning. */
 export function explainCode(name: string, extra: Partial<FaultCode> = {}): FaultCode {
   const spn = Number(/SPN\s*:?\s*(\d+)/i.exec(name)?.[1] ?? NaN);
   const fmi = Number(/FMI\s*:?\s*(\d+)/i.exec(name)?.[1] ?? NaN);
-  const description = (name.split(/\s+[—–-]\s+/).slice(1).join(' — ') || name).trim();
+  let description = (name.split(/\s+[—–-]\s+/).slice(1).join(' — ') || name).trim();
+  if (Number.isFinite(spn) && MAKER[spn]) description = MAKER[spn].description;
   const ok = Number.isFinite(spn);
-  const maker = ok && spn >= 520192;
-  const info = ok ? SPN[spn] : undefined;
+  const known = ok ? MAKER[spn] : undefined;
+  const maker = ok && spn >= 520192 && !known;
+  const info = ok ? (known ? { part: known.part, system: known.system, check: known.check } : SPN[spn]) : undefined;
   return {
     key: name, spn: ok ? spn : null, fmi: Number.isFinite(fmi) ? fmi : null,
     label: ok ? `SPN ${spn}${Number.isFinite(fmi) ? ` · FMI ${fmi}` : ''}` : name, description,
