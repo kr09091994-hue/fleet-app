@@ -7,3 +7,7 @@
 html { -webkit-tap-highlight-color: transparent; }
 body { font-family: var(--font-sans); color: #0f172a; }
 input[type="date"] { min-height: 2.75rem; }
+
+/* slow zoom on fault-explainer photos */
+@keyframes kenburns { from { transform: scale(1); } to { transform: scale(1.09) translate(-1%, -1%); } }
+.kenburns { animation-name: kenburns; animation-timing-function: linear; animation-fill-mode: forwards; }
