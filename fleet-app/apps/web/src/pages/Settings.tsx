@@ -513,7 +513,31 @@ function ShopBotCard({ shop }: { shop: { enabled: boolean; bot: string | null } 
   );
 }
 
-const MODEL_NAMES: Record<string, string> = { dry_van: '🚛 Dry van trailer', reefer: '❄️ Reefer trailer', tree: '🌳 Tree', part_engine: '🔧 Engine (DD15)', part_aftertreatment: '🔧 Aftertreatment (DPF / SCR)', part_def_tank: '🔧 DEF tank', part_turbo: '🔧 Turbocharger', part_egr: '🔧 EGR valve & cooler', part_injector: '🔧 Fuel injector', part_radiator: '🔧 Radiator', part_fan_clutch: '🔧 Fan & fan clutch', part_clutch: '🔧 Clutch', part_transmission: '🔧 Transmission', part_battery: '🔧 Batteries', part_brakes: '🔧 Brakes & ABS' };
+function FaultPhotosCard() {
+  const { data, reload } = useApi<any>('/api/integrations/meshy/fault-images', { poll: 15_000 });
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const rows: any[] = data?.rows || [];
+  const ready = rows.filter((r) => r.status === 'ready').length, working = rows.filter((r) => ['pending', 'working'].includes(r.status)).length, failed = rows.filter((r) => r.status === 'failed');
+  const make = async (again = false) => { setBusy(true); try { const r = await post('/api/integrations/meshy/fault-images', { again }); toast(`${r.queued} photos started`); reload(); } catch (e: any) { toast(e.message || 'Could not start'); } finally { setBusy(false); } };
+  return (
+    <Card title="📷 Fault photos (realistic, for the fault-code explainer)" className="lg:col-span-2">
+      <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+        <div>
+          <div><b>{ready}</b> of {data?.total ?? '…'} photos ready{working ? ` · ${working} being made` : ''}{failed.length ? ` · ${failed.length} failed` : ''}</div>
+          <div className="text-slate-500">Each code shows a photo of where the part is on the truck and a close-up of the problem. Made with your Meshy credits.</div>
+          {failed.slice(0, 3).map((f) => <div key={f.key} className="text-xs text-red-600">{f.key}: {f.error}</div>)}
+        </div>
+        <div className="flex gap-2">
+          <Button size="sm" disabled={busy} onClick={() => make(false)}>{ready ? 'Make missing photos' : 'Make all photos'}</Button>
+          {ready > 0 && <Button size="sm" variant="ghost" disabled={busy} onClick={() => make(true)}>Make all again</Button>}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+const MODEL_NAMES: Record<string, string> = { dry_van: '🚛 Dry van trailer', reefer: '❄️ Reefer trailer', tree: '🌳 Tree', part_engine: '🔧 Engine (DD15)', part_aftertreatment: '🔧 Aftertreatment (DPF / SCR)', part_def_tank: '🔧 DEF tank', part_turbo: '🔧 Turbocharger', part_egr: '🔧 EGR valve & cooler', part_injector: '🔧 Fuel injector', part_radiator: '🔧 Radiator', part_fan_clutch: '🔧 Fan & fan clutch', part_clutch: '🔧 Clutch', part_transmission: '🔧 Transmission', part_battery: '🔧 Batteries', part_brakes: '🔧 Brakes & ABS', part_mirror: '🔧 Side mirror (heated)' };
 const MODEL_STEP: Record<string, string> = { pending: 'Starting…', preview: 'Making the shape', refine: 'Painting it', ready: 'Ready — in the 3D yard', failed: 'Failed' };
 function Models3D() {
   const { data, loading, reload } = useApi<any>('/api/integrations/meshy/status', { poll: 15_000 });
@@ -535,6 +559,7 @@ function Models3D() {
         {data.error && <p className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{data.error}</p>}
         <p className="mt-3 text-sm text-slate-600">The app uses Meshy to make the real 3D models in the yard map. Each new model uses about 30 credits. The key stays in Railway (<code>MESHY_API_KEY</code>) and is never shown here.</p>
       </Card>
+      <FaultPhotosCard />
       <Card title="Yard map models" pad={false}>
         <div className="divide-y">
           <div className="flex items-center justify-between gap-3 p-4"><div><div className="font-semibold">🚚 Truck (Freightliner Cascadia)</div><div className="text-sm text-slate-500">Ready — in the 3D yard</div></div></div>
