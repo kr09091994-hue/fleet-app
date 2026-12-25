@@ -119,7 +119,7 @@ export function Segmented<T extends string>({ value, onChange, options, size = '
     <div className="inline-flex w-full rounded-xl bg-slate-100 p-1">
       {options.map((o) => {
         const on = o.value === value;
-        const tone = on ? (o.tone === 'red' ? 'bg-red-600 text-white' : o.tone === 'green' ? 'bg-emerald-600 text-white' : o.tone === 'yellow' ? 'bg-amber-500 text-white' : 'bg-white text-slate-900 shadow') : 'text-slate-600';
+        const tone = on ? (o.tone === 'red' ? 'bg-red-600 text-white' : o.tone === 'green' ? 'bg-emerald-600 text-white' : o.tone === 'yellow' ? 'bg-amber-500 text-white' : o.tone === 'blue' ? 'bg-blue-600 text-white' : 'bg-white text-slate-900 shadow') : 'text-slate-600';
         return <button key={o.value} type="button" onClick={() => onChange(o.value)} className={cx('flex-1 rounded-lg px-3 font-semibold transition', size === 'lg' ? 'h-12 text-base' : 'h-9 text-sm', tone)}>{o.label}</button>;
       })}
     </div>
