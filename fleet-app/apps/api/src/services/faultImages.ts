@@ -9,7 +9,7 @@ const GLOW = 'that part is clearly highlighted with a bright red glowing outline
 
 export const IMAGE_PROMPTS: Record<string, string> = {
   // where on the truck
-  'after:where': `${TRUCK}, passenger side three-quarter view from low angle; the exhaust aftertreatment box (the large rectangular stainless steel DPF/SCR unit mounted on the frame under the passenger door steps, behind the front wheel) — ${GLOW}. ${STYLE}`,
+  'after:where': `${TRUCK} seen from its RIGHT (passenger) side: the truck faces to the right of the picture, camera at the right front corner, low angle; on this side there is NO fuel tank; the one-box exhaust aftertreatment unit (a large square stainless steel box with round exhaust pipe connections, mounted on the right frame rail under the passenger door steps, between the front wheel and the drive wheels) — ${GLOW}. Do not show or highlight any fuel tank. ${STYLE}`,
   'deftank:where': `${TRUCK}, driver side view; the DEF tank (white tank with blue cap mounted on the frame next to the round aluminum fuel tank, under the driver door steps) — ${GLOW}. ${STYLE}`,
   'engine:where': `${TRUCK}, front three-quarter view with the big hood tilted fully forward and open, showing the Detroit DD15 diesel engine in the engine bay; the whole engine — ${GLOW}. ${STYLE}`,
   'turbo:where': `${TRUCK}, hood tilted fully open, close view of the engine bay from the passenger side; the turbocharger on the right side of the Detroit DD15 engine — ${GLOW}. ${STYLE}`,
