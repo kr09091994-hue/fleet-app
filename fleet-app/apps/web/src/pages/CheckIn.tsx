@@ -44,6 +44,14 @@ const OO_TEXT: Record<string, { out: string; in: string }> = {
   both: { out: 'Taking his own truck + our trailer', in: 'Bringing back his truck + our trailer' },
 };
 
+// Our things we may give an owner-operator, and take back later. Same list on Check OUT and Check IN.
+export const OO_DEVICES: [string, string, string][] = [
+  ['samsara', 'Samsara', 'Serial #'], ['prepass', 'PrePass', 'PrePass #'], ['eld', 'ELD', 'ELD / serial #'],
+  ['plate', 'License plate', 'Plate #'], ['folder', 'File folder', 'What is in it'], ['other', 'Other device', 'Serial # (optional)'],
+];
+const devName = (d: any) => (d.item === 'other' ? d.label || 'Other device' : OO_DEVICES.find((x) => x[0] === d.item)?.[1] || d.item) + (d.number ? ` #${d.number}` : '');
+type DevAns = { action: '' | 'give' | 'none' | 'returned' | 'keeps'; number?: string; label?: string };
+
 const FUEL = [{ v: 100, l: 'Full' }, { v: 75, l: '¾' }, { v: 50, l: '½' }, { v: 25, l: '¼' }, { v: 10, l: 'Low' }];
 
 export function CheckInOut() {
@@ -165,6 +173,7 @@ function CheckForm({ unitId, want, oo = '', onBack, onSwitch }: { unitId: string
   const [err, setErr] = useState<any>(null);
   const [done, setDone] = useState<any>(null);
   const [clientId] = useState(uuid);
+  const [devs, setDevs] = useState<Record<string, DevAns>>({});
 
   const load = async (drv = driverId) => {
     try {
@@ -229,6 +238,12 @@ function CheckForm({ unitId, want, oo = '', onBack, onSwitch }: { unitId: string
     if (!skipPhotos && missing.length) { setErr(new Error(`Take all truck photos first — ${missing.length} missing: ${missing.join(', ')}.`)); return; }
     const missingT = TRAILER_PHOTOS.filter(([s]) => trailerPhotos && !(slots[s] || []).length).map(([s]) => s);
     if (!skipPhotos && missingT.length) { setErr(new Error(`Take all trailer photos first — ${missingT.length} missing: ${missingT.join(', ')}.`)); return; }
+    if (oo) {
+      const held: any[] = info.devices || [];
+      const left = [...held.map((h) => (devs['h:' + h.id]?.action ? '' : devName(h))), ...OO_DEVICES.map(([k, n]) => (devs[k]?.action ? '' : n))].filter(Boolean);
+      if (left.length) { setErr(new Error(`Our things (Samsara, PrePass, ELD…): answer each one — ${left.join(', ')}.`)); return; }
+      if (devs.other?.action === 'give' && !(devs.other.label || '').trim()) { setErr(new Error('Write what the other device is.')); return; }
+    }
     if (!damage) { setErr(new Error('Answer "Any damage on the truck?"')); return; }
     if (damage === 'yes' && !defects.length) { setErr(new Error('Add the damage (what and where) with a photo, or choose "No damage".')); return; }
     for (const d of defects) if (d.description.trim().length < 3) { setErr(new Error('Describe each damage / problem you added (or remove it).')); return; }
@@ -239,14 +254,26 @@ function CheckForm({ unitId, want, oo = '', onBack, onSwitch }: { unitId: string
       ...failed.map(([item, c]) => ({ description: `${item}${c.note ? ': ' + c.note : ''}`, severity: 'major' as const, category: 'pretrip', photo_ids: (c.photos || []).map((p) => p.id) })),
       ...defects.map((d) => ({ description: d.description.trim(), severity: d.severity, photo_ids: d.photos.map((p) => p.id) })),
     ];
+    const held: any[] = info.devices || [];
+    const devices = oo ? [
+      ...held.map((h) => ({ item: h.item, id: h.id, action: devs['h:' + h.id].action })),
+      ...OO_DEVICES.map(([k]) => ({ item: k, action: devs[k].action, number: devs[k].number?.trim() || null, label: k === 'other' ? devs[k].label?.trim() || null : null })),
+    ] : undefined;
+    const devLine = oo ? (() => {
+      const gave = OO_DEVICES.filter(([k]) => devs[k].action === 'give').map(([k]) => devName({ item: k, label: devs[k].label?.trim(), number: devs[k].number?.trim() }));
+      const back = held.filter((h) => devs['h:' + h.id].action === 'returned').map(devName);
+      const keeps = held.filter((h) => devs['h:' + h.id].action === 'keeps').map(devName);
+      return '📦 Our things — ' + [gave.length ? `GAVE him: ${gave.join(', ')}` : '', back.length ? `TOOK BACK: ${back.join(', ')}` : '', keeps.length ? `he STILL HAS: ${keeps.join(', ')}` : '', !gave.length && !back.length && !keeps.length ? 'none' : ''].filter(Boolean).join(' · ');
+    })() : '';
     const body = {
+      devices,
       type, equipment_id: unitId, driver_id: driverId, trailer_mode: trailerMode,
       trailer_id: trailerMode === 'trailer' && trailerId !== '__new' ? trailerId || null : null,
       trailer_number: trailerMode === 'trailer' && trailerId === '__new' ? newTrailer.trim() : null,
       odometer: oo === 'trailer' ? null : odoNum, odometer_source: oo === 'trailer' ? undefined : odoNum === null ? undefined : samsaraOdo && odoNum === samsaraOdo ? 'samsara' : samsaraOdo ? 'samsara_corrected' : 'driver',
       fuel_pct: oo === 'trailer' ? null : fuel, lat: geo?.lat, lng: geo?.lng, photo_ids: photos.map((p) => p.id),
       notes: [oo ? `🤝 OWNER-OPERATOR — ${OO_TEXT[oo][type]} · Company: ${ooCompany.trim()}${ooPhone.trim() ? ` · Phone: ${ooPhone.trim()}` : ''}` : '',
-        needTrailer ? `Trailer: ${load_ === 'loaded' ? 'LOADED' : 'EMPTY'}${seal.trim() ? ` · Seal # ${seal.trim()}` : ''}` : '', notes].filter(Boolean).join('\n') || null,
+        devLine, needTrailer ? `Trailer: ${load_ === 'loaded' ? 'LOADED' : 'EMPTY'}${seal.trim() ? ` · Seal # ${seal.trim()}` : ''}` : '', notes].filter(Boolean).join('\n') || null,
       photo_slots: [...(truckPhotos ? TRUCK_PHOTOS : []), ...(trailerPhotos ? TRAILER_PHOTOS : [])].filter(([s]) => (slots[s] || []).length).map(([s]) => ({ slot: s, photo_ids: slots[s].map((p) => p.id) })),
       checklist: Object.entries(checks).map(([item, c]) => ({ item, ok: !!c.ok, ...(c.note ? { note: c.note } : {}) })),
       defects: allDefects, client_id: clientId, occurred_at: new Date().toISOString(),
@@ -296,6 +323,7 @@ function CheckForm({ unitId, want, oo = '', onBack, onSwitch }: { unitId: string
               </div>
             </Card>
           )}
+          {oo && <OoDevicesCard type={type} held={info.devices || []} devs={devs} setDevs={setDevs} />}
           <Card>
             <div className="space-y-4">
               <TrailerPicker type={type} mode={trailerMode} setMode={setTrailerMode} trailerId={trailerId} setTrailerId={setTrailerId}
@@ -523,6 +551,8 @@ function OwnerOpTruckPick({ mode, oo, units, loading, reload, onBack, onPick }: 
   const [f, setF] = useState<any>({ unit_number: '', plate: '', plate_state: '', company: '', make: '' });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<any>(null);
+  const { data: held } = useApi<any[]>('/api/checkin/oo-devices');
+  const hasOf = (id: string) => (held || []).filter((d) => d.equipment_id === id);
   const q = filter.trim().toLowerCase();
   const ownerOp = units.filter((u) => u.ownership === 'owner_operator' && !['sold', 'inactive'].includes(u.status))
     .filter((u) => !q || u.unit_number.toLowerCase().includes(q) || (u.company || '').toLowerCase().includes(q) || (u.plate || '').toLowerCase().includes(q) || (u.current_driver || '').toLowerCase().includes(q))
@@ -548,6 +578,7 @@ function OwnerOpTruckPick({ mode, oo, units, loading, reload, onBack, onPick }: 
               <div className="text-2xl font-bold text-slate-900">{u.unit_number}</div>
               <div className="mt-1 text-xs text-slate-500">{u.company || 'Owner-operator'}{u.plate ? ` · ${u.plate}` : ''}</div>
               <div className="mt-2">{u.current_driver ? <Badge tone="gray">Out · {u.current_driver}</Badge> : <Badge tone="green">In the yard / not out</Badge>}</div>
+              {hasOf(u.id).length > 0 && <div className="mt-2 rounded-lg bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900">📦 Has our: {hasOf(u.id).map(devName).join(', ')}</div>}
             </button>
           ))}
           <button onClick={() => { setAdd(true); setF((x: any) => ({ ...x, unit_number: filter.trim() })); }} className="rounded-xl border-2 border-dashed border-violet-300 bg-violet-50 p-4 text-left text-violet-800 transition hover:border-violet-500">
@@ -569,5 +600,46 @@ function OwnerOpTruckPick({ mode, oo, units, loading, reload, onBack, onPick }: 
         </Card>
       )}
     </div>
+  );
+}
+
+/** Owner-operator: our things (Samsara, PrePass, ELD, plate, file folder, other). What he has from before comes first —
+ *  take it back or he keeps it. Then each thing: give it now, or None. Same on Check OUT and Check IN. */
+function OoDevicesCard({ type, held, devs, setDevs }: { type: 'in' | 'out'; held: any[]; devs: Record<string, DevAns>; setDevs: React.Dispatch<React.SetStateAction<Record<string, DevAns>>> }) {
+  const set = (k: string, v: Partial<DevAns>) => setDevs((x) => ({ ...x, [k]: { ...(x[k] || { action: '' }), ...v } as DevAns }));
+  const noneRest = () => setDevs((x) => { const y = { ...x }; for (const [k] of OO_DEVICES) if (!y[k]?.action) y[k] = { action: 'none' }; return y; });
+  return (
+    <Card title="📦 Our things — Samsara, PrePass, ELD, plate, folder" actions={<button type="button" className="text-sm font-semibold text-blue-700" onClick={noneRest}>None for the rest</button>}>
+      {held.length > 0 && (
+        <div className="mb-4 rounded-xl border-2 border-amber-300 bg-amber-50 p-3">
+          <div className="mb-2 font-bold text-amber-900">⚠️ He has our things — {type === 'in' ? 'take them back' : 'check them'}</div>
+          <ul className="space-y-3">
+            {held.map((h) => (
+              <li key={h.id}>
+                <div className="mb-1 text-sm"><b>{devName(h)}</b> <span className="text-slate-600">· given {ago(h.given_at)}{h.given_by_name ? ` by ${h.given_by_name}` : ''}</span></div>
+                <Segmented value={devs['h:' + h.id]?.action || ''} onChange={(v: any) => set('h:' + h.id, { action: v })}
+                  options={[{ value: 'returned', label: '✅ Got it back', tone: 'green' }, { value: 'keeps', label: 'He still has it', tone: 'yellow' }] as any} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <p className="mb-3 text-sm text-slate-600">{held.length ? 'Giving him anything else now?' : 'What are we giving him?'} Didn't give it → <b>None</b>.</p>
+      <ul className="space-y-3">
+        {OO_DEVICES.map(([k, name, ph]) => {
+          const a = devs[k] || { action: '' };
+          return (
+            <li key={k} className={cx('rounded-lg border p-2', a.action === 'give' ? 'border-blue-300 bg-blue-50' : a.action === 'none' ? 'border-slate-200 bg-slate-50' : 'border-slate-200')}>
+              <div className="mb-1.5 text-sm font-semibold text-slate-800">{name}</div>
+              <Segmented value={a.action} onChange={(v: any) => set(k, { action: v })} options={[{ value: 'none', label: 'None' }, { value: 'give', label: '📦 Giving him', tone: 'blue' }] as any} />
+              {a.action === 'give' && <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                {k === 'other' && <Input placeholder="What device? e.g. Dash camera" value={a.label || ''} onChange={(e) => set(k, { label: e.target.value })} />}
+                <Input placeholder={ph} value={a.number || ''} onChange={(e) => set(k, { number: k === 'plate' ? e.target.value.toUpperCase() : e.target.value })} />
+              </div>}
+            </li>
+          );
+        })}
+      </ul>
+    </Card>
   );
 }
