@@ -265,6 +265,26 @@ export function registerRecords(r: Router) {
     const m = await one(`UPDATE yard_models SET flip = NOT flip, version = version + 1, updated_at = now() WHERE kind = $1 RETURNING kind, flip`, [ctx.params.kind]);
     if (!m) throw notFound(); return m;
   });
+  // Realistic photos for the fault-code explainer (Meshy text-to-image).
+  r.get('/api/integrations/meshy/fault-images', perm('integrations.manage'), async () => (await import('../services/faultImages.js')).imageStatus());
+  r.post('/api/integrations/meshy/fault-images', perm('integrations.manage'), async (ctx) => {
+    const b = z.object({ keys: z.array(z.string().max(40)).max(80).optional(), again: z.boolean().optional() }).parse(ctx.body ?? {});
+    const { meshyEnabled } = await import('../integrations/meshy.js');
+    if (!meshyEnabled()) throw badRequest('Add MESHY_API_KEY in Railway first.');
+    const { queueImages, stepImages } = await import('../services/faultImages.js');
+    const queued = await queueImages(b.keys, !!b.again); await stepImages();
+    return { queued };
+  });
+  r.get('/api/fault-images', async (ctx) => { requireUser(ctx); return q(`SELECT key, version FROM fault_images WHERE status = 'ready'`); });
+  r.get('/api/fault-images/:key/image', async (ctx) => {
+    requireUser(ctx);
+    const { imageRow } = await import('../services/faultImages.js');
+    const m = await imageRow(String(ctx.params.key).replace('.', ':'));
+    if (!m) throw notFound();
+    ctx.res.writeHead(200, { 'Content-Type': m.mime || 'image/png', 'Content-Length': m.image.length, 'Cache-Control': 'private, max-age=604800' });
+    ctx.res.end(m.image); ctx.handled = true;
+  });
+
   // The finished models, for the 3D yard map.
   r.get('/api/yard-models', async (ctx) => { requireUser(ctx); return q(`SELECT kind, flip, version FROM yard_models WHERE status = 'ready' AND trk IS NOT NULL`); });
   r.get('/api/yard-models/:kind/model', async (ctx) => {
