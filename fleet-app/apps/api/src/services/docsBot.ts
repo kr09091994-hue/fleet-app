@@ -222,43 +222,72 @@ async function fileOnDriver(r: any, read: DriverDocRead, driver: { id: string; n
   if (read.kind === 'medical' && read.medical_expires) await q(`UPDATE drivers SET medical_expiry = $2, updated_at = now() WHERE id = $1`, [driver.id, read.medical_expires]);
   await q(`UPDATE tg_doc_inbox SET status = 'done', driver_id = $2, document_id = $3, updated_at = now() WHERE id = $1`, [r.id, driver.id, doc.id]);
 
-  const open = `${publicBase()}/drivers/${driver.id}`;
+  await updateCard(r, read, driver, created);
+}
+
+/** Latest document of each kind on the driver, with its summary line. */
+async function driverPapers(driverId: string) {
+  const rows = await q(`SELECT doc_type, issued_at::text AS issued, expires_at::text AS expires, notes, created_at FROM documents
+    WHERE owner_type = 'driver' AND owner_id = $1 AND deleted_at IS NULL ORDER BY COALESCE(issued_at, created_at::date) DESC, created_at DESC`, [driverId]);
+  const pick = (types: string[]) => rows.find((x: any) => types.includes(x.doc_type)) || null;
+  return { mvr: pick(['MVR', 'MVR review']), psp: pick(['PSP report', 'PSP']), medical: pick(['DOT medical card']), contract: pick(['Contract']) };
+}
+const firstLine = (notes?: string | null) => (notes || '').split('\n').find((l) => l && l !== 'From the Telegram docs group') || '';
+
+/** The driver's card in the group: one tidy message per driver (the license reply). It is edited when his MVR, PSP,
+ *  medical card or contract comes in: the "Order" button turns into ✅ and a short line shows what the report says. */
+async function cardFor(driver: { id: string; name: string }, read: DriverDocRead | null, created: boolean) {
+  const d = await one(`SELECT name, cdl_number, cdl_state, cdl_class, cdl_expiry::text AS exp, dob::text AS dob, medical_expiry::text AS med FROM drivers WHERE id = $1`, [driver.id]);
   const unit = await one(`SELECT e.unit_number FROM open_trips ot JOIN equipment e ON e.id = ot.equipment_id WHERE ot.driver_id = $1 LIMIT 1`, [driver.id]).catch(() => null);
-  const head = `${created ? '🆕 Added to the Fleet App' : '✅ Saved on'} <b>${esc(driver.name)}</b>${unit?.unit_number ? ` · unit <b>${esc(unit.unit_number)}</b>` : ''}`;
-  const unsure = read.confidence === 'low' ? '\n⚠️ <i>The photo was hard to read — please check the numbers.</i>' : '';
-  let text = '';
-  let buttons: any[][] = [[{ text: '👤 Open in Fleet App', url: open }]];
+  const p = await driverPapers(driver.id);
+  const soon = (x?: string | null) => x && Date.parse(x) < Date.now() + 30 * 864e5;
+  const line = (emoji: string, name: string, doc: any) => doc
+    ? `✅ <b>${name}</b> · ${us(doc.issued || String(doc.created_at).slice(0, 10))}${firstLine(doc.notes) ? ` — ${esc(firstLine(doc.notes))}` : ''}`
+    : `${emoji} <b>${name}</b> — not yet`;
+  const text = `🪪 <b>${esc(d?.name || driver.name)}</b>${unit?.unit_number ? ` · unit <b>${esc(unit.unit_number)}</b>` : ''}${created ? ' · 🆕 added to the Fleet App' : ''}\n\n`
+    + `Date of birth: <code>${us(d?.dob ?? read?.dob ?? null)}</code>\n`
+    + `License #: <code>${esc(d?.cdl_number ?? read?.license_number ?? '—')}</code>\n`
+    + `State: <code>${esc(d?.cdl_state ?? read?.license_state ?? '—')}</code>${d?.cdl_class ? ` · Class ${esc(d.cdl_class)}` : ''}\n`
+    + `License expires: ${us(d?.exp ?? null)}${soon(d?.exp) ? ' ⚠️' : ''}\n\n`
+    + `${line('🔎', 'PSP', p.psp)}\n${line('📋', 'MVR', p.mvr)}`
+    + (p.medical ? `\n✅ <b>Medical card</b> · expires ${us(p.medical.expires)}${soon(p.medical.expires) ? ' ⚠️' : ''}` : '')
+    + (p.contract ? `\n✅ <b>Contract</b> · ${us(p.contract.issued || String(p.contract.created_at).slice(0, 10))}` : '')
+    + (read?.confidence === 'low' ? '\n\n⚠️ <i>The photo was hard to read — please check the numbers.</i>' : '')
+    + (!p.psp || !p.mvr ? '\n\n<i>Tap a line to copy it. Post the PDF here when it comes.</i>' : '');
+  const open = `${publicBase()}/drivers/${driver.id}`;
+  const buttons = [[
+    p.psp ? { text: '✅ PSP done', url: open } : { text: '🔎 Order PSP (FMCSA)', url: PSP_URL },
+    p.mvr ? { text: '✅ MVR done', url: open } : { text: '📋 Order MVR (StarPoint)', url: STARPOINT_URL },
+  ], [{ text: '👤 Open in Fleet App', url: open }]];
+  return { text, reply_markup: { inline_keyboard: buttons } };
+}
+
+async function updateCard(r: any, read: DriverDocRead, driver: { id: string; name: string }, created: boolean) {
+  const chatId = Number(r.chat_id);
   if (read.kind === 'license') {
-    const d = await one(`SELECT cdl_number, cdl_state, cdl_class, cdl_expiry::text AS exp, dob::text AS dob FROM drivers WHERE id = $1`, [driver.id]);
-    const expSoon = d?.exp && Date.parse(d.exp) < Date.now() + 30 * 864e5;
-    text = `🪪 <b>Driver's license</b> — ${head}\n\n`
-      + `Name: <b>${esc([read.first_name, read.last_name].filter(Boolean).join(' ') || driver.name)}</b>\n`
-      + `Date of birth: <code>${us(d?.dob ?? read.dob)}</code>\n`
-      + `License #: <code>${esc(d?.cdl_number ?? read.license_number ?? '—')}</code>\n`
-      + `State: <code>${esc(d?.cdl_state ?? read.license_state ?? '—')}</code>${d?.cdl_class ? ` · Class ${esc(d.cdl_class)}` : ''}\n`
-      + `Expires: ${us(d?.exp ?? read.license_expires)}${expSoon ? ' ⚠️ <b>expires soon</b>' : ''}\n\n`
-      + `👉 Order the <b>PSP</b> (FMCSA) and the <b>MVR</b> (StarPoint) with the buttons — tap a line above to copy it.\n`
-      + `When the PDF comes, post it here and I'll save it on him.${unsure}`;
-    buttons = [[{ text: '🔎 Order PSP (FMCSA)', url: PSP_URL }, { text: '📋 Order MVR (StarPoint)', url: STARPOINT_URL }], [{ text: '👤 Open in Fleet App', url: open }]];
-  } else if (read.kind === 'mvr') {
-    const bad = (read.violations ?? 0) > 0 || (read.accidents ?? 0) > 0 || (read.license_status && !/valid/i.test(read.license_status));
-    text = `📋 <b>MVR</b> — ${head}\n${read.report_date ? `Report date: ${us(read.report_date)}\n` : ''}`
-      + `${read.license_status ? `License: <b>${esc(read.license_status)}</b>\n` : ''}`
-      + `Violations: <b>${read.violations ?? '—'}</b> · Accidents: <b>${read.accidents ?? '—'}</b>\n`
-      + (read.items.length ? read.items.map((i) => `• ${esc(i)}`).join('\n') + '\n' : '')
-      + (bad ? '⚠️ <b>Has items — please review.</b>' : '✅ Clean.') + unsure;
-  } else if (read.kind === 'psp') {
-    const bad = (read.crashes ?? 0) > 0 || (read.oos ?? 0) > 0;
-    text = `🔎 <b>PSP report</b> — ${head}\n${read.report_date ? `Report date: ${us(read.report_date)}\n` : ''}`
-      + `Crashes (5 yrs): <b>${read.crashes ?? '—'}</b> · Inspections (3 yrs): <b>${read.inspections ?? '—'}</b> · Out-of-service: <b>${read.oos ?? '—'}</b>\n`
-      + (read.items.length ? read.items.map((i) => `• ${esc(i)}`).join('\n') + '\n' : '')
-      + (bad ? '⚠️ <b>Has crashes / out-of-service — please review.</b>' : '✅ No crashes or out-of-service.') + unsure;
-  } else if (read.kind === 'contract') {
-    text = `📝 <b>Contract</b> — ${head}${read.report_date ? `\nSigned: ${us(read.report_date)}` : ''}${read.summary ? `\n${esc(read.summary)}` : ''}${unsure}`;
-  } else {
-    const exp = read.medical_expires;
-    const soon = exp && Date.parse(exp) < Date.now() + 30 * 864e5;
-    text = `🩺 <b>Medical card</b> — ${head}\nExpires: <b>${us(exp)}</b>${soon ? ' ⚠️ <b>expires soon</b>' : ''}${unsure}`;
+    const card = await cardFor(driver, read, created);
+    const sent = await say(chatId, card.text, { reply_parameters: { message_id: Number(r.message_id) }, reply_markup: card.reply_markup });
+    await q(`UPDATE tg_doc_inbox SET reply_message_id = $2 WHERE id = $1`, [r.id, sent?.message_id ?? null]);
+    return;
   }
-  await say(Number(r.chat_id), text, { reply_parameters: { message_id: Number(r.message_id) }, reply_markup: { inline_keyboard: buttons } });
+  // MVR / PSP / medical / contract: update the driver's card (no new message), and put a 👌 on the posted file.
+  const lic = await one(`SELECT reply_message_id FROM tg_doc_inbox WHERE chat_id = $1 AND driver_id = $2 AND status = 'done' AND reply_message_id IS NOT NULL
+    AND created_at > now() - interval '45 days' ORDER BY created_at DESC LIMIT 1`, [chatId, driver.id]);
+  if (lic) {
+    const card = await cardFor(driver, null, false);
+    const ok = await tg('editMessageText', { chat_id: chatId, message_id: Number(lic.reply_message_id), text: card.text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: card.reply_markup })
+      .then(() => true).catch((e) => /not modified/i.test((e as Error).message));
+    if (ok) {
+      await tg('setMessageReaction', { chat_id: chatId, message_id: Number(r.message_id), reaction: [{ type: 'emoji', emoji: '👌' }] }).catch(() => {});
+      // short note only when the report has something to look at
+      const bad = read.kind === 'mvr' ? ((read.violations ?? 0) > 0 || (read.accidents ?? 0) > 0 || (read.license_status && !/valid/i.test(read.license_status)))
+        : read.kind === 'psp' ? ((read.crashes ?? 0) > 0 || (read.oos ?? 0) > 0) : false;
+      if (bad) await say(chatId, `⚠️ <b>${esc(driver.name)}</b> — ${KIND_NAME[read.kind]} has items to review:\n${read.items.map((i) => `• ${esc(i)}`).join('\n') || esc(read.summary || '')}`, { reply_parameters: { message_id: Number(r.message_id) } });
+      return;
+    }
+  }
+  // no card for him yet in this group: post one (it shows his papers and the buttons)
+  const card = await cardFor(driver, null, created);
+  const sent = await say(chatId, card.text, { reply_parameters: { message_id: Number(r.message_id) }, reply_markup: card.reply_markup });
+  await q(`UPDATE tg_doc_inbox SET reply_message_id = $2 WHERE id = $1`, [r.id, sent?.message_id ?? null]);
 }
