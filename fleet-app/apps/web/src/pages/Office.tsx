@@ -352,6 +352,61 @@ export function Alerts() {
 }
 
 /** Dashcam video of a safety event, played right here (road camera, plus driver camera when there is one). */
+/** Dashcam clip with the truck's speed on top of it. The speed comes from the GPS (Samsara) around the event;
+ *  the clip is lined up so the event is in its middle, so the number can be off by a second or two. */
+function SpeedVideo({ id, src }: { id: string; src: string }) {
+  const { data: sp } = useApi<{ at: number; points: { t: number; mph: number }[]; at_speed: number | null; max_speed: number | null; speed_limit: number | null; source: string | null }>(`/api/alerts/${id}/speed`);
+  const [tm, setTm] = useState({ cur: 0, dur: 0 });
+  const pts = sp?.points || [];
+  const clipT = tm.dur ? sp ? sp.at - (tm.dur / 2) * 1000 + tm.cur * 1000 : 0 : 0;
+  const speedAt = (t: number) => {
+    if (!pts.length) return null;
+    if (t <= pts[0].t) return pts[0].mph;
+    for (let i = 1; i < pts.length; i++) if (t <= pts[i].t) { const a = pts[i - 1], b = pts[i]; return Math.round(a.mph + ((b.mph - a.mph) * (t - a.t)) / Math.max(1, b.t - a.t)); }
+    return pts[pts.length - 1].mph;
+  };
+  const now = pts.length && tm.dur ? speedAt(clipT) : sp?.at_speed ?? null;
+  const limit = sp?.speed_limit ?? null;
+  const over = now != null && (limit ? now > limit : now > 70);
+  // the little speed line under the video: the clip's time span
+  const t0 = sp && tm.dur ? sp.at - (tm.dur / 2) * 1000 : 0, t1 = sp && tm.dur ? sp.at + (tm.dur / 2) * 1000 : 0;
+  const inClip = pts.filter((p) => p.t >= t0 - 3000 && p.t <= t1 + 3000);
+  const maxV = Math.max(10, ...inClip.map((p) => p.mph), limit || 0);
+  const X = (t: number) => ((t - t0) / Math.max(1, t1 - t0)) * 100, Y = (v: number) => 36 - (v / maxV) * 32;
+  return (
+    <div className="space-y-1.5">
+      <div className="relative overflow-hidden rounded-lg bg-black">
+        <video key={src} src={src} controls playsInline autoPlay muted className="aspect-video w-full"
+          onLoadedMetadata={(e) => setTm({ cur: 0, dur: e.currentTarget.duration || 0 })} onTimeUpdate={(e) => setTm({ cur: e.currentTarget.currentTime, dur: e.currentTarget.duration || 0 })} />
+        {now != null && (
+          <div className={cx('pointer-events-none absolute left-3 top-3 rounded-xl px-3 py-1.5 text-white shadow-lg backdrop-blur', over ? 'bg-red-600/85' : 'bg-black/65')}>
+            <div className="flex items-baseline gap-1"><span className="text-3xl font-extrabold tabular-nums leading-none">{now}</span><span className="text-sm font-semibold">mph</span></div>
+            {limit != null && <div className="text-[11px] font-semibold opacity-90">limit {limit}</div>}
+          </div>
+        )}
+      </div>
+      {sp && (sp.at_speed != null || sp.max_speed != null) && (
+        <div className="rounded-lg bg-slate-50 px-3 py-2 text-sm">
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700">
+            {sp.at_speed != null && <span>⏱️ Speed at the event: <b>{sp.at_speed} mph</b></span>}
+            {sp.max_speed != null && <span>🔝 Highest in the clip: <b>{sp.max_speed} mph</b></span>}
+            {limit != null && <span>🚧 Limit: <b>{limit} mph</b></span>}
+          </div>
+          {inClip.length > 1 && tm.dur > 0 && (
+            <svg viewBox="0 0 100 40" preserveAspectRatio="none" className="mt-2 h-10 w-full">
+              {limit != null && <line x1="0" x2="100" y1={Y(limit)} y2={Y(limit)} stroke="#f87171" strokeDasharray="2 2" strokeWidth="0.5" vectorEffect="non-scaling-stroke" />}
+              <polyline fill="none" stroke="#2563eb" strokeWidth="2" vectorEffect="non-scaling-stroke" points={inClip.map((p) => `${X(p.t)},${Y(p.mph)}`).join(' ')} />
+              <line x1="50" x2="50" y1="0" y2="40" stroke="#ef4444" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+              <line x1={X(clipT)} x2={X(clipT)} y1="0" y2="40" stroke="#0f172a" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+            </svg>
+          )}
+          <div className="mt-1 text-xs text-slate-500">{sp.source === 'samsara_gps' ? 'Speed from the truck GPS (Samsara). Red line = the event. The number on the video follows the clip and can be off by a second or two.' : 'Speed from the dashcam event.'}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AlertVideo({ id }: { id: string }) {
   const { data, loading, reload } = useApi<{ forward: string | null; inward: string | null; motive?: boolean; recall_requested_at?: string | null; recall_status?: string | null }>(`/api/alerts/${id}/video`);
   const [cam, setCam] = useState<'forward' | 'inward'>('forward');
@@ -374,7 +429,7 @@ function AlertVideo({ id }: { id: string }) {
   return (
     <div className="space-y-2">
       {data.forward && data.inward && <Chips value={cam} onChange={(v) => setCam(v as any)} options={[{ value: 'forward', label: '🛣 Road camera' }, { value: 'inward', label: '👤 Driver camera' }]} />}
-      <video key={src} src={src} controls playsInline autoPlay muted className="aspect-video w-full rounded-lg bg-black" />
+      <SpeedVideo id={id} src={src} />
       <div className="flex flex-wrap items-center gap-4"><a href={src} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm font-semibold text-blue-700"><LuVideo /> Open video in a new tab / download</a>{sendTg}</div>
       {msg && <p className="text-sm text-slate-700">{msg}</p>}
     </div>

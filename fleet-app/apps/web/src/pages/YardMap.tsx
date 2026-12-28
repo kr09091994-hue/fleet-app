@@ -364,7 +364,7 @@ function UnitPopup({ unit: u, spots, bySpot, canEdit, onClose, onMoved }: { unit
   ];
   const trailer = isTrailer(u);
   const where = u.place === 'spot' ? `Spot ${u.yard_spot}` : u.place === 'shop' ? `In the shop${u.shop_name ? ` — ${u.shop_name}` : ''}` : u.place === 'parked' ? `Parked / home time${u.parked_where ? ` — ${u.parked_where}` : ''}`
-    : u.place === 'road' ? (trailer ? `On truck ${u.attached_truck_unit}` : `On the road with ${u.driver_name}`) : u.place === 'dropped' ? `Dropped: ${u.drop_location}` : u.place === 'yard_no_spot' ? 'In yard — no free spot' : 'Not in the yard';
+    : u.place === 'road' ? (trailer ? `On truck ${u.attached_truck_unit}` : u.gps_road ? `On the road — GPS ${Math.round(u.miles_from_yard)} mi away (not checked out)` : `On the road with ${u.driver_name}`) : u.place === 'dropped' ? `Dropped: ${u.drop_location}` : u.place === 'yard_no_spot' ? 'In yard — no free spot' : 'Not in the yard';
   const canMove = canEdit && (u.place === 'spot' || u.place === 'yard_no_spot' || u.place === 'off');
   const move = async (to: string | null) => {
     setBusy(true); setErr(null);
@@ -378,6 +378,7 @@ function UnitPopup({ unit: u, spots, bySpot, canEdit, onClose, onMoved }: { unit
           {!trailer && u.unit_category && <Badge tone={u.unit_category === 'company' ? 'blue' : u.unit_category === 'investor' ? 'purple' : 'gray'}>{label(u.unit_category)}</Badge>}
           {u.company && <span className="text-slate-500">{u.company}</span>}</div>
         <div className="rounded-lg bg-slate-50 p-3"><div className="text-xs font-semibold uppercase text-slate-500">Where</div><div className="text-base font-semibold">{where}</div>
+          {u.place === 'road' && u.gps_road && <div className="text-xs text-slate-500">Last seen {u.last_location || 'away'} · {ago(u.location_updated_at)}. Check it out to a driver so the app knows who has it.</div>}
           {u.place === 'road' && !trailer && u.out_at && <div className="text-xs text-slate-500">Out since {ago(u.out_at)}{u.last_location ? ` · last seen ${u.last_location}` : ''}</div>}</div>
         {u.driver_name && <div>Driver: <b>{u.driver_name}</b>{u.driver_phone && <> · <a className="text-blue-700" href={`tel:${u.driver_phone}`}>{phone(u.driver_phone)}</a></>}</div>}
         {!trailer && u.trailer_unit && <div>Pulling trailer <b>{u.trailer_unit}</b></div>}
