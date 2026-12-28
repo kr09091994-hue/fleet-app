@@ -291,7 +291,7 @@ async function cardFor(driver: { id: string; name: string }, read: DriverDocRead
   const soon = (x?: string | null) => x && Date.parse(x) < Date.now() + 30 * 864e5;
   const res = { psp: shortResult('psp', p.psp?.extracted), mvr: shortResult('mvr', p.mvr?.extracted) };
   const line = (emoji: string, name: string, doc: any, r: { text: string; bad: boolean } | null) => doc
-    ? `${r?.bad ? '⚠️' : '✅'} <b>${name}</b> · ${us(doc.issued || String(doc.created_at).slice(0, 10))}${r ? ` — ${esc(r.text)}` : ''}${doc.issued && Date.parse(doc.issued) < Date.now() - 30 * 864e5 ? ' · <i>old report</i>' : ''}`
+    ? `✅ <b>${name}</b> · ${us(doc.issued || String(doc.created_at).slice(0, 10))}${r ? ` — ${esc(r.text)}` : ''}${doc.issued && Date.parse(doc.issued) < Date.now() - 30 * 864e5 ? ' · <i>old report</i>' : ''}`
     : `${emoji} <b>${name}</b> — not yet`;
   const text = `🪪 <b>${esc(d?.name || driver.name)}</b>${unit?.unit_number ? ` · unit <b>${esc(unit.unit_number)}</b>` : ''}${created ? ' · 🆕 added to the Fleet App' : ''}\n\n`
     + `Date of birth: <code>${us(d?.dob ?? read?.dob ?? null)}</code>\n`
@@ -305,8 +305,8 @@ async function cardFor(driver: { id: string; name: string }, read: DriverDocRead
     + (!p.psp || !p.mvr ? '\n\n<i>Tap a line to copy it. Post the PDF here when it comes.</i>' : '');
   const open = `${publicBase()}/drivers/${driver.id}`;
   const buttons = [[
-    p.psp ? { text: `${res.psp?.bad ? '⚠️' : '✅'} PSP`, url: p.psp.share_token ? docLink(p.psp.share_token) : open } : { text: '🔎 Order PSP (FMCSA)', url: PSP_URL },
-    p.mvr ? { text: `${res.mvr?.bad ? '⚠️' : '✅'} MVR`, url: p.mvr.share_token ? docLink(p.mvr.share_token) : open } : { text: '📋 Order MVR (StarPoint)', url: STARPOINT_URL },
+    p.psp ? { text: '✅ PSP', url: p.psp.share_token ? docLink(p.psp.share_token) : open } : { text: '🔎 Order PSP (FMCSA)', url: PSP_URL },
+    p.mvr ? { text: '✅ MVR', url: p.mvr.share_token ? docLink(p.mvr.share_token) : open } : { text: '📋 Order MVR (StarPoint)', url: STARPOINT_URL },
   ], [{ text: '👤 Open in Fleet App', url: open }]];
   return { text, reply_markup: { inline_keyboard: buttons } };
 }
