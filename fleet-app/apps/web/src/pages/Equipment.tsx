@@ -15,6 +15,7 @@ import { FileThumbs, History, PhotoGrid, ProofButtons } from '../components/widg
 import { PrePassHistoryModal } from '../components/PrePassOverview';
 import { get } from '../lib/api';
 import { DriverContactModal } from '../components/DriverContact';
+import { DriverFileCard } from '../components/DriverFile';
 import { AttachTrailerModal, TrailerMovesCard, UnattachTrailerModal, trailerWhere } from '../components/TrailerMoves';
 
 const TYPES = ['tractor', 'straight_truck', 'trailer', 'reefer', 'other'];
@@ -207,6 +208,7 @@ export function EquipmentDetail({ id }: { id: string }) {
           ]} />
           {tab === 'overview' && (
             <div className="grid gap-4 lg:grid-cols-2">
+              {data.driverFile && <DriverFileCard driver={data.driverFile.driver} docs={data.driverFile.docs} current={data.driverFile.current} />}
               {downtime.find((d: any) => !d.ended_at) && <ShopVisitPanel visitId={downtime.find((d: any) => !d.ended_at).id} unit={e} onChanged={reload} />}
               <Card title="Details" actions={can('equipment.edit') && <div className="flex gap-1">
                 <Link to={`/yard?unit=${encodeURIComponent(e.unit_number)}`} className="mr-2 self-center whitespace-nowrap text-xs font-semibold text-blue-700">🗺 Yard map</Link><Select className="h-8 w-36 text-xs" value="" onChange={(ev) => ev.target.value && setStatusModal(ev.target.value)}><option value="">Change status…</option>{!['trailer', 'reefer'].includes(e.type) && <option value="yard">In yard (ready / not ready)</option>}{['active', 'parked', 'in_shop', 'oos', 'inactive', 'sold'].map((s) => <option key={s} value={s} disabled={s === e.status}>{label(s)}{s === e.status ? ' (now)' : ''}</option>)}</Select>
@@ -602,11 +604,12 @@ export function DriverDetail({ id }: { id: string }) {
   const [contact, setContact] = useState<any>(null);
   return (
     <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => {
-      const { driver: d, checks, alerts, documents, defects } = data;
+      const { driver: d, checks, alerts, documents, defects, unit } = data;
       return (
         <>
           <PageHeader back="/drivers" title={d.name} subtitle={<StatusBadge value={d.status} />} actions={can('drivers.edit') && <Button variant="secondary" icon={<LuPencil />} onClick={() => setEdit(true)}>Edit</Button>} />
           <div className="grid gap-4 lg:grid-cols-2">
+            <DriverFileCard driver={d} docs={documents} current={unit ? !!unit.current : undefined} unit={unit?.unit_number} className="lg:col-span-2" />
             <Card title="Details" actions={can('drivers.edit') && <button type="button" onClick={() => setContact(d)} className="text-xs font-semibold text-blue-700">✏️ Edit phone / email</button>}><KV items={[['Phone', d.phone ? <a href={`tel:${d.phone}`} className="text-blue-700">{phone(d.phone)}</a> : '—'], ['Second phone', d.phone2 ? <a href={`tel:${d.phone2}`} className="text-blue-700">{phone(d.phone2)}</a> : null], ['Email', d.email ? <a href={`mailto:${d.email}`} className="text-blue-700">{d.email}</a> : '—'], ['Type', d.driver_type ? DRIVER_TYPES[d.driver_type] : null], ['Notes', d.notes], ['Employee ID', d.employee_id], ['CDL', [d.cdl_class && `Class ${d.cdl_class}`, d.cdl_number, d.cdl_state].filter(Boolean).join(' · ')],
               ['Endorsements', d.endorsements], ['CDL expires', date(d.cdl_expiry)], ['Medical card expires', date(d.medical_expiry)], ['Hire date', date(d.hire_date)], ['Samsara', d.samsara_driver_id ? <Badge tone="green">Linked</Badge> : <Badge>Not linked</Badge>]]} /></Card>
             <Card title="Documents" pad={false}><Table rows={documents} empty="No documents." cols={[

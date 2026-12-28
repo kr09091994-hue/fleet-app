@@ -497,6 +497,7 @@ function DocsBotCard({ docs, reload }: { docs: any; reload: () => void }) {
             ['AI reader', docs.ai ? <Badge tone="green">Ready</Badge> : <Badge tone="red">Add ANTHROPIC_API_KEY</Badge>],
             ['Group', docs.chat ? <span><Badge tone="green">Linked</Badge> <span className="text-slate-500">{docs.chat.name}</span></span> : <span className="text-slate-400">Not linked</span>],
             ['Last 30 days', `${docs.done || 0} filed · ${docs.unmatched || 0} waiting for a name · ${docs.waiting || 0} in progress`],
+            ['Last message seen', docs.last_seen ? `${docs.last_seen.what} in ${docs.last_seen.chat}${docs.last_seen.linked ? '' : ' (not the linked group)'} · ${new Date(docs.last_seen.at).toLocaleString()}` : 'Nothing yet'],
           ]} />
           <p>Post a driver's <b>license</b>, <b>MVR</b>, <b>PSP report</b> or <b>medical card</b> in the group (photo or PDF). The AI reads it, finds the driver (or adds him, for a license), saves it on his page and answers in the group. For a license it answers with name, date of birth, license # and state, and buttons to order the <b>PSP (FMCSA)</b> and the <b>MVR (StarPoint)</b>.</p>
         </div>

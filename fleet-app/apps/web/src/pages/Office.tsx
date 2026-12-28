@@ -478,7 +478,7 @@ export function AlertModal({ alert: a, onClose, onDone }: { alert: any; onClose:
 }
 
 // ── Documents ──
-const DOC_TYPES = { equipment: ['Registration / IRP cab card', 'Annual DOT inspection', 'Insurance card', 'Permit', 'Lease agreement', 'Title', 'Other'], driver: ['CDL', 'DOT medical card', 'MVR review', 'Drug & alcohol clearinghouse query', 'Road test certificate', 'Other'], company: ['IFTA license', 'UCR registration', 'Operating authority (MC)', 'Insurance policy', 'IRP account', 'Other'] };
+const DOC_TYPES = { equipment: ['Registration / IRP cab card', 'Annual DOT inspection', 'Insurance card', 'Permit', 'Lease agreement', 'Title', 'Other'], driver: ['CDL', 'DOT medical card', 'MVR', 'PSP report', 'Contract', 'MVR review', 'Drug & alcohol clearinghouse query', 'Road test certificate', 'Other'], company: ['IFTA license', 'UCR registration', 'Operating authority (MC)', 'Insurance policy', 'IRP account', 'Other'] };
 
 export function Documents() {
   const { can } = useAuth();
