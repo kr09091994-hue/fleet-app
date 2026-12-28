@@ -308,7 +308,7 @@ async function cardFor(driver: { id: string; name: string }, read: DriverDocRead
     p.psp ? { text: '✅ PSP', url: p.psp.share_token ? docLink(p.psp.share_token) : open } : { text: '🔎 Order PSP (FMCSA)', url: PSP_URL },
     p.mvr ? { text: '✅ MVR', url: p.mvr.share_token ? docLink(p.mvr.share_token) : open } : { text: '📋 Order MVR (StarPoint)', url: STARPOINT_URL },
   ], [{ text: '👤 Open in Fleet App', url: open }]];
-  return { text, reply_markup: { inline_keyboard: buttons } };
+  return { text, reply_markup: { inline_keyboard: buttons }, complete: !!(p.psp && p.mvr) };
 }
 
 /** Take the posted file out of the group once it is saved in the Fleet App (works when the bot has the
@@ -317,25 +317,45 @@ const removePosted = (chatId: number, messageId: number) => tg('deleteMessage', 
 
 async function updateCard(r: any, read: DriverDocRead, driver: { id: string; name: string }, created: boolean) {
   const chatId = Number(r.chat_id), msgId = Number(r.message_id);
-  await showCard(chatId, driver, read.kind === 'license' ? read : null, created);
+  if (read.kind === 'license') {
+    // the license photo stays; the card goes right under it (as a reply). An older license photo of him goes away.
+    const prev = await one(`SELECT license_message_id FROM tg_doc_cards WHERE chat_id = $1 AND driver_id = $2`, [chatId, driver.id]);
+    if (prev?.license_message_id && Number(prev.license_message_id) !== msgId) await removePosted(chatId, Number(prev.license_message_id));
+    await q(`INSERT INTO tg_doc_cards (chat_id, driver_id, message_id, license_message_id) VALUES ($1,$2,0,$3)
+      ON CONFLICT (chat_id, driver_id) DO UPDATE SET license_message_id = EXCLUDED.license_message_id`, [chatId, driver.id, msgId]);
+    await showCard(chatId, driver, read, created, true);
+  } else {
+    await showCard(chatId, driver, null, created);
+    // MVR / PSP / medical / contract: the file is now in the Fleet App, take it out of the group (or 👌 if the bot may not delete)
+    if (!(await removePosted(chatId, msgId))) await tg('setMessageReaction', { chat_id: chatId, message_id: msgId, reaction: [{ type: 'emoji', emoji: '👌' }] }).catch(() => {});
+  }
   await q(`UPDATE tg_doc_inbox SET reply_message_id = (SELECT message_id FROM tg_doc_cards WHERE chat_id = $2 AND driver_id = $3) WHERE id = $1`, [r.id, chatId, driver.id]);
-  // the posted file is now in the Fleet App: take it out of the group (or mark it 👌 if the bot may not delete)
-  if (!(await removePosted(chatId, msgId))) await tg('setMessageReaction', { chat_id: chatId, message_id: msgId, reaction: [{ type: 'emoji', emoji: '👌' }] }).catch(() => {});
 }
 
-/** Keep exactly one card per driver in the group: edit it if it is there; otherwise post a new one and delete the old one. */
-async function showCard(chatId: number, driver: { id: string; name: string }, read: DriverDocRead | null, created: boolean) {
+/** Keep exactly one card per driver in the group, right under his license photo: edit it if it is there; otherwise post a
+ *  new one and delete the old one. When both the MVR and PSP are done, the license photo is removed (the card stays). */
+async function showCard(chatId: number, driver: { id: string; name: string }, read: DriverDocRead | null, created: boolean, fresh = false) {
   const card = await cardFor(driver, read, created);
-  const old = await one(`SELECT message_id FROM tg_doc_cards WHERE chat_id = $1 AND driver_id = $2`, [chatId, driver.id]);
-  if (old) {
-    const ok = await tg('editMessageText', { chat_id: chatId, message_id: Number(old.message_id), text: card.text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: card.reply_markup })
+  const old = await one(`SELECT message_id, license_message_id FROM tg_doc_cards WHERE chat_id = $1 AND driver_id = $2`, [chatId, driver.id]);
+  let ok = false;
+  // a new license photo: post the card under it (and drop the old card); otherwise edit the card in place
+  if (old?.message_id && !fresh) {
+    ok = await tg('editMessageText', { chat_id: chatId, message_id: Number(old.message_id), text: card.text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: card.reply_markup })
       .then(() => true).catch((e) => /not modified/i.test((e as Error).message));
-    if (ok) { await q(`UPDATE tg_doc_cards SET updated_at = now(), refreshed = true WHERE chat_id = $1 AND driver_id = $2`, [chatId, driver.id]); return; }
   }
-  const sent = await say(chatId, card.text, { reply_markup: card.reply_markup });
-  await q(`INSERT INTO tg_doc_cards (chat_id, driver_id, message_id, refreshed) VALUES ($1,$2,$3,true) ON CONFLICT (chat_id, driver_id) DO UPDATE SET message_id = EXCLUDED.message_id, updated_at = now(), refreshed = true`,
-    [chatId, driver.id, sent.message_id]);
-  if (old) await removePosted(chatId, Number(old.message_id));
+  if (ok) await q(`UPDATE tg_doc_cards SET updated_at = now(), refreshed = true WHERE chat_id = $1 AND driver_id = $2`, [chatId, driver.id]);
+  else {
+    const sent = await say(chatId, card.text, { reply_markup: card.reply_markup,
+      ...(old?.license_message_id ? { reply_parameters: { message_id: Number(old.license_message_id), allow_sending_without_reply: true } } : {}) });
+    await q(`INSERT INTO tg_doc_cards (chat_id, driver_id, message_id, refreshed) VALUES ($1,$2,$3,true) ON CONFLICT (chat_id, driver_id) DO UPDATE SET message_id = EXCLUDED.message_id, updated_at = now(), refreshed = true`,
+      [chatId, driver.id, sent.message_id]);
+    if (old?.message_id && Number(old.message_id) !== sent.message_id) await removePosted(chatId, Number(old.message_id));
+  }
+  // both reports in: the license photo is not needed in the group any more
+  if (old?.license_message_id && card.complete) {
+    await removePosted(chatId, Number(old.license_message_id));
+    await q(`UPDATE tg_doc_cards SET license_message_id = NULL WHERE chat_id = $1 AND driver_id = $2`, [chatId, driver.id]);
+  }
 }
 
 /** Once after an update: redraw the cards so they all have the newest look. */
