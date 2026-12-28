@@ -251,13 +251,31 @@ async function fileOnDriver(r: any, read: DriverDocRead, driver: { id: string; n
 
 /** Latest document of each kind on the driver, with its summary line. */
 async function driverPapers(driverId: string) {
-  const rows = await q(`SELECT doc_type, issued_at::text AS issued, expires_at::text AS expires, notes, created_at, share_token FROM documents
-    WHERE owner_type = 'driver' AND owner_id = $1 AND deleted_at IS NULL ORDER BY COALESCE(issued_at, created_at::date) DESC, created_at DESC`, [driverId]);
+  const rows = await q(`SELECT d.doc_type, d.issued_at::text AS issued, d.expires_at::text AS expires, d.notes, d.created_at, d.share_token,
+      (SELECT i.extracted FROM tg_doc_inbox i WHERE i.document_id = d.id LIMIT 1) AS extracted FROM documents d
+    WHERE d.owner_type = 'driver' AND d.owner_id = $1 AND d.deleted_at IS NULL ORDER BY COALESCE(d.issued_at, d.created_at::date) DESC, d.created_at DESC`, [driverId]);
   const pick = (types: string[]) => rows.find((x: any) => types.includes(x.doc_type)) || null;
   return { mvr: pick(['MVR', 'MVR review']), psp: pick(['PSP report', 'PSP']), medical: pick(['DOT medical card']), contract: pick(['Contract']) };
 }
 /** Link behind the ✅ button: opens that one PDF, no login needed (the link itself is the key). */
 const docLink = (token: string) => `${publicBase()}/api/public/docs/${token}`;
+/** Short, clean result line for the card, e.g. "1 crash · 2 inspections · 2 out-of-service". */
+function shortResult(kind: 'mvr' | 'psp', x: any): { text: string; bad: boolean } | null {
+  if (!x) return null;
+  const n = (v: any) => (v == null ? null : Number(v));
+  const pl = (v: number, one: string, many: string) => `${v} ${v === 1 ? one : many}`;
+  if (kind === 'psp') {
+    const c = n(x.crashes), i = n(x.inspections), o = n(x.oos);
+    if (c == null && i == null && o == null) return null;
+    const parts = [c != null ? (c ? pl(c, 'crash', 'crashes') : 'no crashes') : '', i != null ? pl(i, 'inspection', 'inspections') : '', o ? pl(o, 'out-of-service', 'out-of-service') : ''].filter(Boolean);
+    return { text: parts.join(' · '), bad: (c ?? 0) > 0 || (o ?? 0) > 0 };
+  }
+  const v = n(x.violations), a = n(x.accidents), st = x.license_status ? String(x.license_status) : null;
+  if (v == null && a == null && !st) return null;
+  const bad = (v ?? 0) > 0 || (a ?? 0) > 0 || (!!st && !/valid/i.test(st));
+  const parts = [st ? st.toUpperCase() : '', v != null ? (v ? pl(v, 'violation', 'violations') : 'no violations') : '', a != null ? (a ? pl(a, 'accident', 'accidents') : 'no accidents') : ''].filter(Boolean);
+  return { text: parts.join(' · '), bad };
+}
 const firstLine = (notes?: string | null) => (notes || '').split('\n').find((l) => l && l !== 'From the Telegram docs group') || '';
 
 /** The driver's card in the group: one tidy message per driver (the license reply). It is edited when his MVR, PSP,
@@ -267,23 +285,24 @@ async function cardFor(driver: { id: string; name: string }, read: DriverDocRead
   const unit = await one(`SELECT e.unit_number FROM open_trips ot JOIN equipment e ON e.id = ot.equipment_id WHERE ot.driver_id = $1 LIMIT 1`, [driver.id]).catch(() => null);
   const p = await driverPapers(driver.id);
   const soon = (x?: string | null) => x && Date.parse(x) < Date.now() + 30 * 864e5;
-  const line = (emoji: string, name: string, doc: any) => doc
-    ? `✅ <b>${name}</b> · ${us(doc.issued || String(doc.created_at).slice(0, 10))}${doc.issued && Date.parse(doc.issued) < Date.now() - 30 * 864e5 ? ' ⚠️ <i>older than 30 days</i>' : ''}${firstLine(doc.notes) ? ` — ${esc(firstLine(doc.notes))}` : ''}`
+  const res = { psp: shortResult('psp', p.psp?.extracted), mvr: shortResult('mvr', p.mvr?.extracted) };
+  const line = (emoji: string, name: string, doc: any, r: { text: string; bad: boolean } | null) => doc
+    ? `${r?.bad ? '⚠️' : '✅'} <b>${name}</b> · ${us(doc.issued || String(doc.created_at).slice(0, 10))}${r ? ` — ${esc(r.text)}` : ''}${doc.issued && Date.parse(doc.issued) < Date.now() - 30 * 864e5 ? ' · <i>old report</i>' : ''}`
     : `${emoji} <b>${name}</b> — not yet`;
   const text = `🪪 <b>${esc(d?.name || driver.name)}</b>${unit?.unit_number ? ` · unit <b>${esc(unit.unit_number)}</b>` : ''}${created ? ' · 🆕 added to the Fleet App' : ''}\n\n`
     + `Date of birth: <code>${us(d?.dob ?? read?.dob ?? null)}</code>\n`
     + `License #: <code>${esc(d?.cdl_number ?? read?.license_number ?? '—')}</code>\n`
     + `State: <code>${esc(d?.cdl_state ?? read?.license_state ?? '—')}</code>${d?.cdl_class ? ` · Class ${esc(d.cdl_class)}` : ''}\n`
     + `License expires: ${us(d?.exp ?? null)}${soon(d?.exp) ? ' ⚠️' : ''}\n\n`
-    + `${line('🔎', 'PSP', p.psp)}\n${line('📋', 'MVR', p.mvr)}`
+    + `${line('🔎', 'PSP', p.psp, res.psp)}\n${line('📋', 'MVR', p.mvr, res.mvr)}`
     + (p.medical ? `\n✅ <b>Medical card</b> · expires ${us(p.medical.expires)}${soon(p.medical.expires) ? ' ⚠️' : ''}` : '')
     + (p.contract ? `\n✅ <b>Contract</b> · ${us(p.contract.issued || String(p.contract.created_at).slice(0, 10))}` : '')
     + (read?.confidence === 'low' ? '\n\n⚠️ <i>The photo was hard to read — please check the numbers.</i>' : '')
     + (!p.psp || !p.mvr ? '\n\n<i>Tap a line to copy it. Post the PDF here when it comes.</i>' : '');
   const open = `${publicBase()}/drivers/${driver.id}`;
   const buttons = [[
-    p.psp ? { text: '✅ PSP', url: p.psp.share_token ? docLink(p.psp.share_token) : open } : { text: '🔎 Order PSP (FMCSA)', url: PSP_URL },
-    p.mvr ? { text: '✅ MVR', url: p.mvr.share_token ? docLink(p.mvr.share_token) : open } : { text: '📋 Order MVR (StarPoint)', url: STARPOINT_URL },
+    p.psp ? { text: `${res.psp?.bad ? '⚠️' : '✅'} PSP`, url: p.psp.share_token ? docLink(p.psp.share_token) : open } : { text: '🔎 Order PSP (FMCSA)', url: PSP_URL },
+    p.mvr ? { text: `${res.mvr?.bad ? '⚠️' : '✅'} MVR`, url: p.mvr.share_token ? docLink(p.mvr.share_token) : open } : { text: '📋 Order MVR (StarPoint)', url: STARPOINT_URL },
   ], [{ text: '👤 Open in Fleet App', url: open }]];
   return { text, reply_markup: { inline_keyboard: buttons } };
 }
@@ -320,9 +339,5 @@ async function updateCard(r: any, read: DriverDocRead, driver: { id: string; nam
     const id = await post(card.text, card.reply_markup);
     await q(`UPDATE tg_doc_inbox SET reply_message_id = $2 WHERE id = $1`, [r.id, id]);
   }
-  // a short note only when the report has something to look at
-  const bad = read.kind === 'mvr' ? ((read.violations ?? 0) > 0 || (read.accidents ?? 0) > 0 || (read.license_status && !/valid/i.test(read.license_status)))
-    : read.kind === 'psp' ? ((read.crashes ?? 0) > 0 || (read.oos ?? 0) > 0) : false;
-  if (bad) await post(`⚠️ <b>${esc(driver.name)}</b> — ${KIND_NAME[read.kind]} has items to review:\n${read.items.map((i) => `• ${esc(i)}`).join('\n') || esc(read.summary || '')}`);
   if (!(await removePosted(chatId, msgId))) await tg('setMessageReaction', { chat_id: chatId, message_id: msgId, reaction: [{ type: 'emoji', emoji: '👌' }] }).catch(() => {});
 }
