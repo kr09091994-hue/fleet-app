@@ -14,25 +14,25 @@ import { Badge, Card, Empty, LinkButton, Loadable, PageHeader, StatusBadge, Tabl
 import { DriverScores, WeekBars } from '../components/Charts';
 
 type Tone = 'default' | 'red' | 'yellow' | 'green' | 'blue' | 'violet';
-const TONE: Record<Tone, { num: string; bubble: string; bar: string }> = {
-  default: { num: 'text-slate-900', bubble: 'bg-slate-100', bar: 'bg-slate-300' },
-  red: { num: 'text-red-600', bubble: 'bg-red-50', bar: 'bg-red-500' },
-  yellow: { num: 'text-amber-600', bubble: 'bg-amber-50', bar: 'bg-amber-400' },
-  green: { num: 'text-emerald-600', bubble: 'bg-emerald-50', bar: 'bg-emerald-500' },
-  blue: { num: 'text-blue-700', bubble: 'bg-blue-50', bar: 'bg-blue-500' },
-  violet: { num: 'text-violet-700', bubble: 'bg-violet-50', bar: 'bg-violet-500' },
+const TONE: Record<Tone, { num: string; chip: string; glow: string; pill: string; pillText: string; bar: string }> = {
+  default: { num: 'text-slate-900', chip: 'from-slate-100 to-slate-200 ring-slate-200', glow: 'bg-slate-300/30', pill: 'bg-slate-100 text-slate-600', pillText: 'Info', bar: 'bg-slate-300' },
+  red: { num: 'text-red-600', chip: 'from-red-50 to-red-100 ring-red-200', glow: 'bg-red-400/25', pill: 'bg-red-50 text-red-700 ring-1 ring-red-200', pillText: 'Action', bar: 'bg-gradient-to-r from-red-500 to-rose-400' },
+  yellow: { num: 'text-amber-600', chip: 'from-amber-50 to-amber-100 ring-amber-200', glow: 'bg-amber-300/30', pill: 'bg-amber-50 text-amber-700 ring-1 ring-amber-200', pillText: 'Watch', bar: 'bg-gradient-to-r from-amber-400 to-yellow-300' },
+  green: { num: 'text-emerald-600', chip: 'from-emerald-50 to-emerald-100 ring-emerald-200', glow: 'bg-emerald-300/25', pill: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200', pillText: 'All good', bar: 'bg-gradient-to-r from-emerald-500 to-teal-400' },
+  blue: { num: 'text-blue-700', chip: 'from-blue-50 to-blue-100 ring-blue-200', glow: 'bg-blue-300/25', pill: 'bg-blue-50 text-blue-700 ring-1 ring-blue-200', pillText: 'Open', bar: 'bg-gradient-to-r from-blue-500 to-sky-400' },
+  violet: { num: 'text-violet-700', chip: 'from-violet-50 to-violet-100 ring-violet-200', glow: 'bg-violet-300/25', pill: 'bg-violet-50 text-violet-700 ring-1 ring-violet-200', pillText: 'Devices', bar: 'bg-gradient-to-r from-violet-500 to-fuchsia-400' },
 };
 
-/** Section heading: emoji badge, title, one-line description and a hairline. */
+/** Section heading: small gold eyebrow, title, one-line description and a hairline. */
 function SectionHead({ emoji, title, sub, right }: { emoji: string; title: string; sub?: React.ReactNode; right?: React.ReactNode }) {
   return (
-    <div className="mb-3 flex items-center gap-3">
-      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-xl shadow-sm">{emoji}</span>
+    <div className="mb-4 flex items-end gap-3">
+      <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-[#0f1f3a] to-[#1d3461] text-xl shadow-md shadow-slate-900/20 ring-1 ring-[#d4a72c]/40">{emoji}</span>
       <div className="min-w-0">
-        <h2 className="text-lg font-bold leading-tight text-slate-900">{title}</h2>
+        <h2 className="text-xl font-extrabold leading-tight tracking-tight text-slate-900">{title}</h2>
         {sub && <p className="text-sm leading-snug text-slate-500">{sub}</p>}
       </div>
-      <div className="ml-2 hidden h-px flex-1 bg-slate-200 sm:block" />
+      <div className="mb-2 ml-2 hidden h-px flex-1 bg-gradient-to-r from-slate-300 via-slate-200 to-transparent sm:block" />
       {right}
     </div>
   );
@@ -42,66 +42,120 @@ function Section({ emoji, title, sub, children }: { emoji: string; title: string
   return (
     <section>
       <SectionHead emoji={emoji} title={title} sub={sub} />
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[repeat(auto-fill,minmax(250px,1fr))]">{children}</div>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-[repeat(auto-fill,minmax(230px,1fr))]">{children}</div>
     </section>
   );
 }
 
-/** One dashboard tile: emoji bubble + label on top, the number, a short line under it, a coloured status bar on the left. */
+/** One dashboard card: icon chip + status pill, a big number, a short line, and a soft glow in its colour. */
 function Tile({ emoji, label: l, value, sub, tone = 'default', to, onClick, active }:
   { emoji: string; label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: Tone; to?: string; onClick?: () => void; active?: boolean }) {
   const t = TONE[tone];
   const body = (
-    <div className={cx('relative h-full overflow-hidden rounded-2xl border bg-white p-4 pl-5 text-left shadow-sm transition',
-      active ? 'border-blue-500 ring-2 ring-blue-200' : 'border-slate-200', (to || onClick) && 'hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-md')}>
-      <span className={cx('absolute inset-y-0 left-0 w-1.5', t.bar)} />
-      <div className="flex items-center gap-3">
-        <span className={cx('grid h-10 w-10 shrink-0 place-items-center rounded-xl text-xl', t.bubble)}>{emoji}</span>
-        <span className="text-[15px] font-semibold leading-snug text-slate-800">{l}</span>
-        {(to || onClick) && <LuChevronRight className="ml-auto shrink-0 text-slate-300" />}
+    <div className={cx('group relative isolate h-full overflow-hidden rounded-2xl border bg-white p-5 text-left shadow-[0_1px_2px_rgba(15,23,42,.04),0_8px_24px_-12px_rgba(15,23,42,.12)] transition duration-200',
+      active ? 'border-[#d4a72c] ring-2 ring-[#d4a72c]/40' : 'border-slate-200/80', (to || onClick) && 'hover:-translate-y-1 hover:border-slate-300 hover:shadow-[0_18px_40px_-16px_rgba(15,23,42,.28)]')}>
+      <span className="pointer-events-none absolute inset-[1px] overflow-hidden rounded-[15px]"><span className={cx('absolute -right-10 -top-10 h-32 w-32 rounded-full blur-2xl transition group-hover:scale-125', t.glow)} /></span>
+      <div className="relative flex items-center gap-3">
+        <span className={cx('grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-gradient-to-br text-xl ring-1', t.chip)}>{emoji}</span>
+        <span className="min-w-0 flex-1 text-[13px] font-bold uppercase leading-tight tracking-wide text-slate-500">{l}</span>
       </div>
-      <div className={cx('mt-3 text-2xl font-bold tabular-nums leading-none', t.num)}>{value}</div>
-      {sub && <div className="mt-1.5 text-sm leading-snug text-slate-500">{sub}</div>}
+      <div className="relative mt-3 flex items-end gap-2">
+        <span className={cx('text-4xl font-extrabold tabular-nums leading-none tracking-tight', t.num)}>{value}</span>
+        <span className={cx('mb-1 ml-auto shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider', t.pill)}>{t.pillText}</span>
+        {(to || onClick) && <LuChevronRight className="mb-1 shrink-0 text-slate-300 transition group-hover:translate-x-1 group-hover:text-slate-500" />}
+      </div>
+      {sub && <div className="relative mt-2 text-sm leading-snug text-slate-500">{sub}</div>}
+      <span className={cx('absolute inset-x-0 bottom-0 h-1 opacity-80', t.bar)} />
     </div>
   );
   if (onClick) return <button type="button" onClick={onClick} aria-pressed={!!active} className="block w-full">{body}</button>;
-  return to ? <Link to={to} className="block">{body}</Link> : body;
+  return to ? <Link to={to} className="block h-full">{body}</Link> : body;
 }
 
-/** The fleet in one strip: big, clickable numbers. */
-function HeroStat({ emoji, label: l, value, sub, onClick, active, tone = 'default' }: { emoji: string; label: string; value: React.ReactNode; sub?: React.ReactNode; onClick?: () => void; active?: boolean; tone?: Tone }) {
+/** A glass KPI card on the dark hero: number, line under it and a bar showing its share of the active fleet. */
+function HeroStat({ emoji, label: l, value, sub, onClick, active, tone = 'default', share, color = '#34d399' }: { emoji: string; label: string; value: React.ReactNode; sub?: React.ReactNode; onClick?: () => void; active?: boolean; tone?: Tone; share?: number; color?: string }) {
   return (
     <button type="button" onClick={onClick} aria-pressed={!!active}
-      className={cx('group relative flex flex-col items-start gap-1 px-4 py-4 text-left transition hover:bg-white/10', active && 'bg-white/15')}>
-      <span className="flex items-center gap-2 text-[15px] font-semibold text-emerald-50"><span className="text-xl">{emoji}</span>{l}</span>
-      <span className={cx('text-3xl font-bold tabular-nums leading-tight', tone === 'red' ? 'text-red-200' : tone === 'yellow' ? 'text-amber-200' : 'text-white')}>{value}</span>
-      {sub && <span className="text-sm leading-snug text-emerald-100/90">{sub}</span>}
-      {active && <span className="absolute inset-x-4 bottom-0 h-1 rounded-t bg-white" />}
+      className={cx('group relative flex flex-col items-start gap-1 overflow-hidden rounded-2xl border p-4 text-left backdrop-blur transition duration-200 hover:-translate-y-0.5',
+        active ? 'border-[#d4a72c]/80 bg-white/[0.14] shadow-lg shadow-black/20' : 'border-white/10 bg-white/[0.06] hover:border-white/25 hover:bg-white/[0.1]')}>
+      <span className="flex items-center gap-2 whitespace-nowrap text-sm font-semibold text-slate-300"><span className="text-lg">{emoji}</span>{l}</span>
+      <span className={cx('mt-1 text-4xl font-extrabold tabular-nums leading-none tracking-tight', tone === 'red' ? 'text-red-300' : tone === 'yellow' ? 'text-amber-200' : 'text-white')}>{value}</span>
+      {sub && <span className="text-sm leading-snug text-slate-300/90">{sub}</span>}
+      {share !== undefined && (
+        <span className="mt-2 block h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+          <span className="block h-full rounded-full transition-all duration-700" style={{ width: `${Math.max(2, Math.min(100, share * 100))}%`, background: color }} />
+        </span>
+      )}
+      {active && <span className="absolute right-3 top-3 h-2 w-2 rounded-full bg-[#d4a72c] shadow-[0_0_10px_#d4a72c]" />}
     </button>
+  );
+}
+
+/** Donut: how the active fleet is split right now. */
+function FleetRing({ parts, total }: { parts: { label: string; value: number; color: string }[]; total: number }) {
+  const R = 52, C = 2 * Math.PI * R;
+  let off = 0;
+  const onRoad = parts[0]?.value ?? 0;
+  const pct = total ? Math.round((onRoad / total) * 100) : 0;
+  return (
+    <div className="flex items-center gap-5">
+      <div className="relative h-36 w-36 shrink-0">
+        <svg viewBox="0 0 128 128" className="h-full w-full -rotate-90">
+          <circle cx="64" cy="64" r={R} fill="none" stroke="rgba(255,255,255,.08)" strokeWidth="14" />
+          {total > 0 && parts.map((p) => {
+            const len = (p.value / total) * C;
+            const el = <circle key={p.label} cx="64" cy="64" r={R} fill="none" stroke={p.color} strokeWidth="14" strokeLinecap="butt"
+              strokeDasharray={`${Math.max(0, len - 2)} ${C}`} strokeDashoffset={-off} className="transition-all duration-700" />;
+            off += len;
+            return el;
+          })}
+        </svg>
+        <div className="absolute inset-0 grid place-items-center text-center">
+          <div><div className="text-3xl font-extrabold leading-none text-white">{pct}%</div><div className="mt-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">on the road</div></div>
+        </div>
+      </div>
+      <ul className="space-y-1.5 text-sm">
+        {parts.map((p) => (
+          <li key={p.label} className="flex items-center gap-2 text-slate-300">
+            <span className="h-2.5 w-2.5 rounded-sm" style={{ background: p.color }} />
+            <span className="w-24">{p.label}</span><b className="tabular-nums text-white">{p.value}</b>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
 type Todo = { emoji: string; text: React.ReactNode; tone: 'red' | 'yellow' | 'blue'; to?: string; onClick?: () => void };
 function NeedsAttention({ items }: { items: Todo[] }) {
   const sorted = [...items].sort((a, b) => ({ red: 0, yellow: 1, blue: 2 }[a.tone] - { red: 0, yellow: 1, blue: 2 }[b.tone]));
+  const red = items.filter((i) => i.tone === 'red').length, yellow = items.filter((i) => i.tone === 'yellow').length;
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
-        <h2 className="flex items-center gap-2 text-lg font-bold text-slate-900">🎯 Needs attention</h2>
-        {items.length > 0 && <Badge tone={items.some((i) => i.tone === 'red') ? 'red' : 'yellow'}>{items.length} item{items.length === 1 ? '' : 's'}</Badge>}
+    <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,.04),0_8px_24px_-12px_rgba(15,23,42,.12)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-gradient-to-r from-slate-50 to-white px-5 py-4">
+        <div className="flex items-center gap-3">
+          <span className="relative grid h-10 w-10 place-items-center rounded-xl bg-red-50 text-xl ring-1 ring-red-100">🎯
+            {red > 0 && <span className="absolute -right-0.5 -top-0.5 h-3 w-3 animate-ping rounded-full bg-red-400/70" />}
+            {red > 0 && <span className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full bg-red-500 ring-2 ring-white" />}
+          </span>
+          <div><h2 className="text-xl font-extrabold tracking-tight text-slate-900">Needs attention</h2><p className="text-sm text-slate-500">Most urgent first · tap to open</p></div>
+        </div>
+        <div className="flex gap-2">
+          {red > 0 && <span className="rounded-full bg-red-50 px-3 py-1 text-xs font-bold text-red-700 ring-1 ring-red-200">{red} urgent</span>}
+          {yellow > 0 && <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-700 ring-1 ring-amber-200">{yellow} to watch</span>}
+        </div>
       </div>
       {!items.length ? (
-        <div className="flex items-center gap-3 px-4 py-5 text-emerald-700"><span className="text-2xl">✅</span><span className="font-semibold">All clear. Nothing urgent right now.</span></div>
+        <div className="flex items-center gap-3 px-5 py-6 text-emerald-700"><span className="grid h-10 w-10 place-items-center rounded-xl bg-emerald-50 text-xl ring-1 ring-emerald-100">✅</span><span className="text-lg font-semibold">All clear. Nothing urgent right now.</span></div>
       ) : (
-        <ul className="grid divide-y divide-slate-100 md:grid-cols-2 md:divide-y-0">
+        <ul className="grid gap-3 p-4 md:grid-cols-2">
           {sorted.map((it, i) => {
-            const cls = cx('flex w-full items-center gap-3 px-4 py-3 text-left text-[15px] transition md:border-b md:border-slate-100',
-              it.tone === 'red' ? 'hover:bg-red-50' : it.tone === 'yellow' ? 'hover:bg-amber-50' : 'hover:bg-blue-50');
+            const cls = cx('group flex w-full items-center gap-3 rounded-xl border px-4 py-3 text-left text-[15px] transition hover:-translate-y-0.5 hover:shadow-md',
+              it.tone === 'red' ? 'border-red-100 bg-gradient-to-r from-red-50/80 to-white hover:border-red-200' : it.tone === 'yellow' ? 'border-amber-100 bg-gradient-to-r from-amber-50/80 to-white hover:border-amber-200' : 'border-blue-100 bg-gradient-to-r from-blue-50/80 to-white hover:border-blue-200');
             const inner = <>
-              <span className={cx('h-2.5 w-2.5 shrink-0 rounded-full', it.tone === 'red' ? 'bg-red-500' : it.tone === 'yellow' ? 'bg-amber-400' : 'bg-blue-500')} />
-              <span className="text-xl">{it.emoji}</span>
-              <span className="min-w-0 flex-1 text-slate-800">{it.text}</span>
-              <LuChevronRight className="shrink-0 text-slate-300" />
+              <span className={cx('grid h-10 w-10 shrink-0 place-items-center rounded-xl text-xl ring-1', it.tone === 'red' ? 'bg-white ring-red-200' : it.tone === 'yellow' ? 'bg-white ring-amber-200' : 'bg-white ring-blue-200')}>{it.emoji}</span>
+              <span className="min-w-0 flex-1 text-slate-700">{it.text}</span>
+              <LuChevronRight className="shrink-0 text-slate-300 transition group-hover:translate-x-1 group-hover:text-slate-500" />
             </>;
             return <li key={i}>{it.onClick ? <button type="button" onClick={it.onClick} className={cls}>{inner}</button> : <Link to={it.to!} className={cls}>{inner}</Link>}</li>;
           })}
@@ -180,15 +234,19 @@ function OfficeDashboard() {
   const now = new Date();
   const hour = now.getHours();
   const today = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  const greeting = `${hour < 12 ? '☀️ Good morning' : hour < 17 ? '🌤️ Good afternoon' : '🌙 Good evening'}, ${user?.name.split(' ')[0]}`;
+  const actions = <>
+    {can('checkin.submit') && <Link to="/check" className="inline-flex h-10 items-center gap-2 rounded-xl text-sm bg-gradient-to-b from-[#e8bd45] to-[#c99a22] px-4 font-bold text-[#0f1f3a] shadow-lg shadow-black/20 transition hover:brightness-105"><LuTruck /> Check In / Out</Link>}
+    {can('pm.inspect') && <Link to="/pm" className="inline-flex h-10 items-center gap-2 rounded-xl text-sm border border-white/20 bg-white/10 px-4 font-semibold text-white backdrop-blur transition hover:bg-white/20"><LuClipboardCheck /> New Inspection</Link>}
+    {can('yard.submit') && <Link to="/yard/new" className="inline-flex h-10 items-center gap-2 rounded-xl text-sm border border-white/20 bg-white/10 px-4 font-semibold text-white backdrop-blur transition hover:bg-white/20"><LuClipboardList /> Yard Check</Link>}
+  </>;
   return (
     <>
-      <PageHeader title={`${hour < 12 ? '☀️ Good morning' : hour < 17 ? '🌤️ Good afternoon' : '🌙 Good evening'}, ${user?.name.split(' ')[0]}`}
-        subtitle={<>📅 {today} · Everything that needs attention, at a glance. Updates every minute.</>}
-        actions={<>
-          {can('checkin.submit') && <LinkButton to="/check" icon={<LuTruck />}>Check In / Out</LinkButton>}
-          {can('pm.inspect') && <LinkButton to="/pm" variant="secondary" icon={<LuClipboardCheck />}>New Inspection</LinkButton>}
-          {can('yard.submit') && <LinkButton to="/yard/new" variant="secondary" icon={<LuClipboardList />}>Yard Check</LinkButton>}
-        </>} />
+      {!fleet.data && <PageHeader title={greeting} subtitle={<>📅 {today}</>} actions={<>
+        {can('checkin.submit') && <LinkButton to="/check" icon={<LuTruck />}>Check In / Out</LinkButton>}
+        {can('pm.inspect') && <LinkButton to="/pm" variant="secondary" icon={<LuClipboardCheck />}>New Inspection</LinkButton>}
+        {can('yard.submit') && <LinkButton to="/yard/new" variant="secondary" icon={<LuClipboardList />}>Yard Check</LinkButton>}
+      </>} />}
       <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => {
         const c = data.cards;
         const inYard = fleetRows.filter((r: any) => r.board_status === 'in_yard');
@@ -207,21 +265,45 @@ function OfficeDashboard() {
         if (can('invoices.view') && c.invoices_to_approve) todo.push({ emoji: '🧾', tone: 'blue', to: '/invoices?status=submitted', text: <><b>{c.invoices_to_approve} invoice{c.invoices_to_approve === 1 ? '' : 's'} to approve</b>{c.invoices_to_approve_cents !== undefined ? ` · ${money(c.invoices_to_approve_cents)}` : ''}</> });
         return (
           <div className="space-y-7">
-            {fleet.data && (
-              <section className="overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-600 via-emerald-700 to-green-800 text-white shadow-lg">
-                <div className="flex items-center justify-between gap-2 px-4 pt-3">
-                  <h2 className="text-lg font-bold">🚛 Fleet at a glance</h2>
-                  <span className="text-sm text-emerald-100">Tap a number to see the trucks</span>
-                </div>
-                <div className="grid grid-cols-2 divide-white/15 sm:grid-cols-3 lg:grid-cols-5 lg:divide-x">
-                  <HeroStat emoji="✅" label="Active trucks" value={fleetRows.length} sub={`${n('parked')} parked / home time`} onClick={() => showActive('all')} active={!inactiveOpen && filter === 'all'} />
-                  <HeroStat emoji="🛣️" label="On the road" value={n('out')} sub="Checked out to drivers" onClick={() => pick('out')} active={!inactiveOpen && filter === 'out'} />
-                  <HeroStat emoji="🅿️" label="In the yard" value={inYard.length} sub={`${ready} ready · ${inYard.length - ready} not ready`} onClick={() => pick('in_yard')} active={!inactiveOpen && filter === 'in_yard'} />
-                  <HeroStat emoji="🔧" label="Shop / OOS" value={<>{c.in_shop}<span className="text-emerald-200"> / </span>{c.oos}</>} sub={late ? `${late} late in shop` : 'In shop / out of service'} onClick={() => pick('shop')} active={!inactiveOpen && filter === 'shop'} tone={c.oos ? 'red' : 'default'} />
-                  <HeroStat emoji="💤" label="Inactive" value={inactive.data?.length ?? '…'} sub={inactive.data?.some((r: any) => r.status === 'sold') ? `${inactive.data.filter((r: any) => r.status === 'sold').length} sold` : 'Not in the fleet list'} onClick={showInactive} active={inactiveOpen} />
+            {fleet.data && (() => {
+              const act = fleetRows.length || 1;
+              const shopN = (c.in_shop ?? 0) + (c.oos ?? 0);
+              const parts = [
+                { label: 'On the road', value: n('out'), color: '#34d399' },
+                { label: 'In the yard', value: inYard.length, color: '#38bdf8' },
+                { label: 'Parked', value: n('parked'), color: '#a78bfa' },
+                { label: 'Shop / OOS', value: shopN, color: c.oos ? '#f87171' : '#fbbf24' },
+              ];
+              return (
+              <section className="relative overflow-hidden rounded-3xl bg-[#0f1f3a] text-white shadow-2xl shadow-slate-900/30">
+                <div className="pointer-events-none absolute inset-0" style={{ background: 'radial-gradient(900px 380px at 0% -20%, rgba(56,189,248,.22), transparent 60%), radial-gradient(700px 380px at 100% 0%, rgba(212,167,44,.22), transparent 60%), linear-gradient(135deg, #0f1f3a 0%, #16305a 55%, #0b1730 100%)' }} />
+                <div className="pointer-events-none absolute inset-0 opacity-[0.06]" style={{ backgroundImage: 'linear-gradient(rgba(255,255,255,.7) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.7) 1px, transparent 1px)', backgroundSize: '36px 36px', maskImage: 'linear-gradient(to bottom, black, transparent 85%)' }} />
+                <div className="relative p-5 sm:p-7">
+                  <div className="flex flex-wrap items-center justify-between gap-6">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-bold uppercase tracking-[0.2em] text-[#e8bd45]">Atlantic Union · Fleet command
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-400/15 px-2 py-0.5 text-[10px] tracking-wider text-emerald-300 ring-1 ring-emerald-400/30"><span className="relative flex h-1.5 w-1.5"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" /><span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400" /></span>LIVE</span>
+                      </div>
+                      <h1 className="mt-2 text-3xl font-extrabold tracking-tight sm:text-4xl">{greeting}</h1>
+                      <p className="mt-1 text-slate-300">📅 {today} · Updates every minute</p>
+                      <div className="mt-5 flex flex-wrap gap-2">{actions}</div>
+                    </div>
+                    <div className="rounded-2xl border border-white/10 bg-white/[0.05] p-4 backdrop-blur">
+                      <div className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-400">Fleet right now · {fleetRows.length} active</div>
+                      <FleetRing parts={parts} total={parts.reduce((a, p) => a + p.value, 0)} />
+                    </div>
+                  </div>
+                  <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                    <HeroStat emoji="✅" label="Active trucks" value={fleetRows.length} sub={`${n('parked')} parked / home time`} onClick={() => showActive('all')} active={!inactiveOpen && filter === 'all'} share={1} color="#e8bd45" />
+                    <HeroStat emoji="🛣️" label="On the road" value={n('out')} sub="Checked out to drivers" onClick={() => pick('out')} active={!inactiveOpen && filter === 'out'} share={n('out') / act} color="#34d399" />
+                    <HeroStat emoji="🅿️" label="In the yard" value={inYard.length} sub={`${ready} ready · ${inYard.length - ready} not ready`} onClick={() => pick('in_yard')} active={!inactiveOpen && filter === 'in_yard'} share={inYard.length / act} color="#38bdf8" />
+                    <HeroStat emoji="🔧" label="Shop / OOS" value={<>{c.in_shop}<span className="text-slate-500"> / </span>{c.oos}</>} sub={late ? `${late} late in shop` : 'In shop / out of service'} onClick={() => pick('shop')} active={!inactiveOpen && filter === 'shop'} tone={c.oos ? 'red' : 'default'} share={shopN / act} color={c.oos ? '#f87171' : '#fbbf24'} />
+                    <HeroStat emoji="💤" label="Inactive" value={inactive.data?.length ?? '…'} sub={inactive.data?.some((r: any) => r.status === 'sold') ? `${inactive.data.filter((r: any) => r.status === 'sold').length} sold` : 'Not in the fleet list'} onClick={showInactive} active={inactiveOpen} />
+                  </div>
                 </div>
               </section>
-            )}
+              );
+            })()}
 
             <NeedsAttention items={todo} />
 
