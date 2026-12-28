@@ -2,6 +2,7 @@
 // The AI reads it, finds the driver in the Fleet App (or adds him, for a license), files the document on him and answers in
 // the group. For a license it answers with everything needed to order the PSP (FMCSA) and the MVR (StarPoint).
 // Railway variable: TELEGRAM_DOCS_BOT_TOKEN. The bot must be an admin of the group (so it sees photos, not only commands).
+import crypto from 'node:crypto';
 import { audit } from '../lib/audit.js';
 import { config } from '../lib/config.js';
 import { one, pool, q } from '../lib/db.js';
@@ -211,8 +212,8 @@ const us = (d: string | null) => (d ? `${d.slice(5, 7)}/${d.slice(8, 10)}/${d.sl
 async function fileOnDriver(r: any, read: DriverDocRead, driver: { id: string; name: string }, fileId: string | null, created: boolean) {
   const expires = read.kind === 'license' ? read.license_expires : read.kind === 'medical' ? read.medical_expires : null;
   const notes = [read.summary, ...read.items, 'From the Telegram docs group'].filter(Boolean).join('\n');
-  const doc = await one(`INSERT INTO documents (owner_type, owner_id, doc_type, number, issued_at, expires_at, file_id, notes) VALUES ('driver',$1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-    [driver.id, DOC_TYPE[read.kind], read.kind === 'license' ? read.license_number : null, read.report_date, expires, fileId, notes]);
+  const doc = await one(`INSERT INTO documents (owner_type, owner_id, doc_type, number, issued_at, expires_at, file_id, notes, share_token) VALUES ('driver',$1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+    [driver.id, DOC_TYPE[read.kind], read.kind === 'license' ? read.license_number : null, read.report_date, expires, fileId, notes, fileId ? crypto.randomBytes(18).toString('base64url') : null]);
   if (fileId) await q(`UPDATE files SET linked_type = 'document', linked_id = $2 WHERE id = $1`, [fileId, doc.id]);
   if (read.kind === 'license') {
     await q(`UPDATE drivers SET cdl_number = COALESCE($2, cdl_number), cdl_state = COALESCE($3, cdl_state), cdl_class = COALESCE($4, cdl_class),
@@ -227,11 +228,13 @@ async function fileOnDriver(r: any, read: DriverDocRead, driver: { id: string; n
 
 /** Latest document of each kind on the driver, with its summary line. */
 async function driverPapers(driverId: string) {
-  const rows = await q(`SELECT doc_type, issued_at::text AS issued, expires_at::text AS expires, notes, created_at FROM documents
+  const rows = await q(`SELECT doc_type, issued_at::text AS issued, expires_at::text AS expires, notes, created_at, share_token FROM documents
     WHERE owner_type = 'driver' AND owner_id = $1 AND deleted_at IS NULL ORDER BY COALESCE(issued_at, created_at::date) DESC, created_at DESC`, [driverId]);
   const pick = (types: string[]) => rows.find((x: any) => types.includes(x.doc_type)) || null;
   return { mvr: pick(['MVR', 'MVR review']), psp: pick(['PSP report', 'PSP']), medical: pick(['DOT medical card']), contract: pick(['Contract']) };
 }
+/** Link behind the ✅ button: opens that one PDF, no login needed (the link itself is the key). */
+const docLink = (token: string) => `${publicBase()}/api/public/docs/${token}`;
 const firstLine = (notes?: string | null) => (notes || '').split('\n').find((l) => l && l !== 'From the Telegram docs group') || '';
 
 /** The driver's card in the group: one tidy message per driver (the license reply). It is edited when his MVR, PSP,
@@ -256,38 +259,47 @@ async function cardFor(driver: { id: string; name: string }, read: DriverDocRead
     + (!p.psp || !p.mvr ? '\n\n<i>Tap a line to copy it. Post the PDF here when it comes.</i>' : '');
   const open = `${publicBase()}/drivers/${driver.id}`;
   const buttons = [[
-    p.psp ? { text: '✅ PSP done', url: open } : { text: '🔎 Order PSP (FMCSA)', url: PSP_URL },
-    p.mvr ? { text: '✅ MVR done', url: open } : { text: '📋 Order MVR (StarPoint)', url: STARPOINT_URL },
+    p.psp ? { text: '✅ PSP', url: p.psp.share_token ? docLink(p.psp.share_token) : open } : { text: '🔎 Order PSP (FMCSA)', url: PSP_URL },
+    p.mvr ? { text: '✅ MVR', url: p.mvr.share_token ? docLink(p.mvr.share_token) : open } : { text: '📋 Order MVR (StarPoint)', url: STARPOINT_URL },
   ], [{ text: '👤 Open in Fleet App', url: open }]];
   return { text, reply_markup: { inline_keyboard: buttons } };
 }
 
+/** Take the posted file out of the group once it is saved in the Fleet App (works when the bot has the
+ *  "Delete messages" right; otherwise the file just stays). */
+const removePosted = (chatId: number, messageId: number) => tg('deleteMessage', { chat_id: chatId, message_id: messageId }).then(() => true).catch(() => false);
+
 async function updateCard(r: any, read: DriverDocRead, driver: { id: string; name: string }, created: boolean) {
-  const chatId = Number(r.chat_id);
+  const chatId = Number(r.chat_id), msgId = Number(r.message_id);
+  const post = async (text: string, markup?: any) => {
+    const sent = await say(chatId, text, { reply_parameters: { message_id: msgId, allow_sending_without_reply: true }, ...(markup ? { reply_markup: markup } : {}) });
+    return sent?.message_id ?? null;
+  };
   if (read.kind === 'license') {
     const card = await cardFor(driver, read, created);
-    const sent = await say(chatId, card.text, { reply_parameters: { message_id: Number(r.message_id) }, reply_markup: card.reply_markup });
-    await q(`UPDATE tg_doc_inbox SET reply_message_id = $2 WHERE id = $1`, [r.id, sent?.message_id ?? null]);
+    const id = await post(card.text, card.reply_markup);
+    await q(`UPDATE tg_doc_inbox SET reply_message_id = $2 WHERE id = $1`, [r.id, id]);
+    await removePosted(chatId, msgId);
     return;
   }
-  // MVR / PSP / medical / contract: update the driver's card (no new message), and put a 👌 on the posted file.
+  // MVR / PSP / medical / contract: update the driver's card (no new message) and take the file out of the group.
   const lic = await one(`SELECT reply_message_id FROM tg_doc_inbox WHERE chat_id = $1 AND driver_id = $2 AND status = 'done' AND reply_message_id IS NOT NULL
     AND created_at > now() - interval '45 days' ORDER BY created_at DESC LIMIT 1`, [chatId, driver.id]);
+  let done = false;
   if (lic) {
     const card = await cardFor(driver, null, false);
-    const ok = await tg('editMessageText', { chat_id: chatId, message_id: Number(lic.reply_message_id), text: card.text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: card.reply_markup })
+    done = await tg('editMessageText', { chat_id: chatId, message_id: Number(lic.reply_message_id), text: card.text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: card.reply_markup })
       .then(() => true).catch((e) => /not modified/i.test((e as Error).message));
-    if (ok) {
-      await tg('setMessageReaction', { chat_id: chatId, message_id: Number(r.message_id), reaction: [{ type: 'emoji', emoji: '👌' }] }).catch(() => {});
-      // short note only when the report has something to look at
-      const bad = read.kind === 'mvr' ? ((read.violations ?? 0) > 0 || (read.accidents ?? 0) > 0 || (read.license_status && !/valid/i.test(read.license_status)))
-        : read.kind === 'psp' ? ((read.crashes ?? 0) > 0 || (read.oos ?? 0) > 0) : false;
-      if (bad) await say(chatId, `⚠️ <b>${esc(driver.name)}</b> — ${KIND_NAME[read.kind]} has items to review:\n${read.items.map((i) => `• ${esc(i)}`).join('\n') || esc(read.summary || '')}`, { reply_parameters: { message_id: Number(r.message_id) } });
-      return;
-    }
   }
-  // no card for him yet in this group: post one (it shows his papers and the buttons)
-  const card = await cardFor(driver, null, created);
-  const sent = await say(chatId, card.text, { reply_parameters: { message_id: Number(r.message_id) }, reply_markup: card.reply_markup });
-  await q(`UPDATE tg_doc_inbox SET reply_message_id = $2 WHERE id = $1`, [r.id, sent?.message_id ?? null]);
+  if (!done) {
+    // no card for him yet in this group: post one (it shows his papers and the buttons)
+    const card = await cardFor(driver, null, created);
+    const id = await post(card.text, card.reply_markup);
+    await q(`UPDATE tg_doc_inbox SET reply_message_id = $2 WHERE id = $1`, [r.id, id]);
+  }
+  // a short note only when the report has something to look at
+  const bad = read.kind === 'mvr' ? ((read.violations ?? 0) > 0 || (read.accidents ?? 0) > 0 || (read.license_status && !/valid/i.test(read.license_status)))
+    : read.kind === 'psp' ? ((read.crashes ?? 0) > 0 || (read.oos ?? 0) > 0) : false;
+  if (bad) await post(`⚠️ <b>${esc(driver.name)}</b> — ${KIND_NAME[read.kind]} has items to review:\n${read.items.map((i) => `• ${esc(i)}`).join('\n') || esc(read.summary || '')}`);
+  if (!(await removePosted(chatId, msgId))) await tg('setMessageReaction', { chat_id: chatId, message_id: msgId, reaction: [{ type: 'emoji', emoji: '👌' }] }).catch(() => {});
 }
