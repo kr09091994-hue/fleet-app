@@ -63,6 +63,7 @@ export const config = {
     alertsToken: env.TELEGRAM_ALERTS_BOT_TOKEN || env.SAMSARA_ALERT_BOT_TOKEN || '',
     // Shop bot: sends finished work orders to the repair shop's own Telegram group.
     shopToken: env.TELEGRAM_SHOP_BOT_TOKEN || '',
+    docsToken: env.TELEGRAM_DOCS_BOT_TOKEN || '',
   },
 
   email: {

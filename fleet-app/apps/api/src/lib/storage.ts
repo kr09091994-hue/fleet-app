@@ -69,6 +69,15 @@ export async function writeLocal(key: string, data: Buffer) {
 export async function readLocal(key: string) {
   return fs.readFile(localPath(key));
 }
+/** Save bytes made on the server (not uploaded by a browser) to whichever storage is in use. */
+export async function writeStored(key: string, data: Buffer, mime: string) {
+  if (config.storage.driver === 's3') {
+    const r = await fetch(presignS3('PUT', key, 300), { method: 'PUT', headers: { 'Content-Type': mime }, body: data });
+    if (!r.ok) throw new Error(`storage ${r.status}`);
+    return;
+  }
+  await writeLocal(key, data);
+}
 /** Read a stored file's bytes from whichever storage is in use. */
 export async function readStored(key: string): Promise<Buffer> {
   if (config.storage.driver === 's3') {
