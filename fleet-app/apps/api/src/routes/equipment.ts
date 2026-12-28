@@ -191,7 +191,17 @@ export function registerEquipment(r: Router) {
         SELECT invoices, internal, pending, this_year::bigint, invoices + internal AS total, last_odo - first_odo AS miles,
                CASE WHEN last_odo - first_odo > 0 THEN round((invoices + internal)::numeric / (last_odo - first_odo), 1) END AS cents_per_mile FROM s`, [id]);
     }
-    return { equipment: eq, defects, workOrders, pm, checks, documents: docs, alerts, inspections, invoices, downtime, odometer, cost };
+    // The driver who has the truck now (or had it last): contact info + his file (license, MVR, PSP, medical, contract).
+    let driverFile: any = null;
+    if (!['trailer', 'reefer'].includes(eq.type) && hasPerm(ctx, 'drivers.view')) {
+      const drvId = eq.current_driver_id || (await one(`SELECT driver_id FROM check_events WHERE equipment_id = $1 AND deleted_at IS NULL ORDER BY occurred_at DESC LIMIT 1`, [id]))?.driver_id;
+      if (drvId) {
+        const driver = await one(`SELECT d.id, d.name, d.phone, d.phone2, COALESCE(d.email, u.email) AS email, d.cdl_number, d.cdl_state, d.cdl_class, d.cdl_expiry, d.medical_expiry, d.dob, d.hire_date, d.status
+          FROM drivers d LEFT JOIN users u ON u.id = d.user_id WHERE d.id = $1 AND d.deleted_at IS NULL`, [drvId]);
+        if (driver) driverFile = { current: !!eq.current_driver_id, driver, docs: await q(`SELECT id, doc_type, number, issued_at, expires_at, file_id, notes, created_at FROM documents WHERE owner_type = 'driver' AND owner_id = $1 AND deleted_at IS NULL`, [drvId]) };
+      }
+    }
+    return { equipment: eq, defects, workOrders, pm, checks, documents: docs, alerts, inspections, invoices, downtime, odometer, cost, driverFile };
   });
 
   r.post('/api/equipment', perm('equipment.edit'), async (ctx) => {
@@ -338,7 +348,8 @@ export function registerEquipment(r: Router) {
       q(`SELECT * FROM documents WHERE owner_type = 'driver' AND owner_id = $1 AND deleted_at IS NULL ORDER BY expires_at NULLS LAST`, [d.id]),
       q(`SELECT df.*, e.unit_number FROM defects df JOIN equipment e ON e.id = df.equipment_id WHERE df.reported_by = $1 AND df.deleted_at IS NULL ORDER BY df.reported_at DESC LIMIT 50`, [d.user_id]),
     ]);
-    return { driver: d, checks, alerts, documents: docs, defects };
+    const unit = await one(`SELECT e.unit_number, (ot.driver_id IS NOT NULL) AS current FROM equipment e LEFT JOIN open_trips ot ON ot.equipment_id = e.id AND ot.driver_id = $1 WHERE e.id = COALESCE((SELECT equipment_id FROM open_trips WHERE driver_id = $1 LIMIT 1), (SELECT equipment_id FROM check_events WHERE driver_id = $1 AND deleted_at IS NULL ORDER BY occurred_at DESC LIMIT 1))`, [d.id]);
+    return { driver: d, checks, alerts, documents: docs, defects, unit };
   });
 
   r.post('/api/drivers', perm('drivers.edit'), async (ctx) => {
