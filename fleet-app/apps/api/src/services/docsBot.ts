@@ -113,6 +113,7 @@ export async function pollDocsUpdates() {
         [chatId, m.message_id, fileId, mime, filename, m.caption || null, [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ') || null]);
     } catch (e) { console.error('[docs bot]', (e as Error).message); }
   }
+  await refreshCards().catch(() => {});
   await processInbox();
 }
 
@@ -195,7 +196,10 @@ async function fileUnmatched(row: any, text: string, replyTo: number) {
   const read: DriverDocRead = row.extracted;
   const driver = await findDriver({ ...read, first_name: null, last_name: null, license_number: null } as any, text);
   if (!driver) { await say(Number(row.chat_id), `❓ No driver named "${esc(text.slice(0, 60))}" in the Fleet App. Check the spelling, or add him in the app first.`, { reply_parameters: { message_id: replyTo } }); return; }
+  const question = row.reply_message_id;
   await fileOnDriver(row, read, driver, row.file_id, false);
+  if (question) await removePosted(Number(row.chat_id), Number(question));
+  await removePosted(Number(row.chat_id), replyTo);
 }
 
 const tokens = (s: string | null | undefined) => (s || '').toUpperCase().replace(/[^A-Z\s]/g, ' ').split(/\s+/).filter((t) => t.length > 1);
@@ -313,31 +317,32 @@ const removePosted = (chatId: number, messageId: number) => tg('deleteMessage', 
 
 async function updateCard(r: any, read: DriverDocRead, driver: { id: string; name: string }, created: boolean) {
   const chatId = Number(r.chat_id), msgId = Number(r.message_id);
-  const post = async (text: string, markup?: any) => {
-    const sent = await say(chatId, text, { reply_parameters: { message_id: msgId, allow_sending_without_reply: true }, ...(markup ? { reply_markup: markup } : {}) });
-    return sent?.message_id ?? null;
-  };
-  if (read.kind === 'license') {
-    const card = await cardFor(driver, read, created);
-    const id = await post(card.text, card.reply_markup);
-    await q(`UPDATE tg_doc_inbox SET reply_message_id = $2 WHERE id = $1`, [r.id, id]);
-    await removePosted(chatId, msgId);
-    return;
-  }
-  // MVR / PSP / medical / contract: update the driver's card (no new message) and take the file out of the group.
-  const lic = await one(`SELECT reply_message_id FROM tg_doc_inbox WHERE chat_id = $1 AND driver_id = $2 AND status = 'done' AND reply_message_id IS NOT NULL
-    AND created_at > now() - interval '45 days' ORDER BY created_at DESC LIMIT 1`, [chatId, driver.id]);
-  let done = false;
-  if (lic) {
-    const card = await cardFor(driver, null, false);
-    done = await tg('editMessageText', { chat_id: chatId, message_id: Number(lic.reply_message_id), text: card.text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: card.reply_markup })
-      .then(() => true).catch((e) => /not modified/i.test((e as Error).message));
-  }
-  if (!done) {
-    // no card for him yet in this group: post one (it shows his papers and the buttons)
-    const card = await cardFor(driver, null, created);
-    const id = await post(card.text, card.reply_markup);
-    await q(`UPDATE tg_doc_inbox SET reply_message_id = $2 WHERE id = $1`, [r.id, id]);
-  }
+  await showCard(chatId, driver, read.kind === 'license' ? read : null, created);
+  await q(`UPDATE tg_doc_inbox SET reply_message_id = (SELECT message_id FROM tg_doc_cards WHERE chat_id = $2 AND driver_id = $3) WHERE id = $1`, [r.id, chatId, driver.id]);
+  // the posted file is now in the Fleet App: take it out of the group (or mark it 👌 if the bot may not delete)
   if (!(await removePosted(chatId, msgId))) await tg('setMessageReaction', { chat_id: chatId, message_id: msgId, reaction: [{ type: 'emoji', emoji: '👌' }] }).catch(() => {});
+}
+
+/** Keep exactly one card per driver in the group: edit it if it is there; otherwise post a new one and delete the old one. */
+async function showCard(chatId: number, driver: { id: string; name: string }, read: DriverDocRead | null, created: boolean) {
+  const card = await cardFor(driver, read, created);
+  const old = await one(`SELECT message_id FROM tg_doc_cards WHERE chat_id = $1 AND driver_id = $2`, [chatId, driver.id]);
+  if (old) {
+    const ok = await tg('editMessageText', { chat_id: chatId, message_id: Number(old.message_id), text: card.text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: card.reply_markup })
+      .then(() => true).catch((e) => /not modified/i.test((e as Error).message));
+    if (ok) { await q(`UPDATE tg_doc_cards SET updated_at = now(), refreshed = true WHERE chat_id = $1 AND driver_id = $2`, [chatId, driver.id]); return; }
+  }
+  const sent = await say(chatId, card.text, { reply_markup: card.reply_markup });
+  await q(`INSERT INTO tg_doc_cards (chat_id, driver_id, message_id, refreshed) VALUES ($1,$2,$3,true) ON CONFLICT (chat_id, driver_id) DO UPDATE SET message_id = EXCLUDED.message_id, updated_at = now(), refreshed = true`,
+    [chatId, driver.id, sent.message_id]);
+  if (old) await removePosted(chatId, Number(old.message_id));
+}
+
+/** Once after an update: redraw the cards so they all have the newest look. */
+let refreshedOnce = false;
+async function refreshCards() {
+  if (refreshedOnce) return;
+  refreshedOnce = true;
+  const rows = await q(`SELECT c.chat_id, c.driver_id, d.name FROM tg_doc_cards c JOIN drivers d ON d.id = c.driver_id WHERE NOT c.refreshed AND c.updated_at > now() - interval '30 days' LIMIT 50`);
+  for (const r of rows) await showCard(Number(r.chat_id), { id: r.driver_id, name: r.name }, null, false).catch((e) => console.error('[docs bot] refresh', (e as Error).message));
 }
