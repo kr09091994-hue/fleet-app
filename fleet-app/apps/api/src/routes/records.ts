@@ -295,6 +295,19 @@ export function registerRecords(r: Router) {
     return { queued };
   });
   r.get('/api/fault-images', async (ctx) => { requireUser(ctx); return q(`SELECT key, version FROM fault_images WHERE status = 'ready'`); });
+  // A document opened from the ✅ button in the Telegram docs group: the private link itself is the key (no login).
+  r.get('/api/public/docs/:token', async (ctx) => {
+    const t = String(ctx.params.token || '');
+    if (!/^[A-Za-z0-9_-]{20,40}$/.test(t)) throw notFound();
+    const f = await one(`SELECT f.storage_key, f.mime_type, f.filename FROM documents d JOIN files f ON f.id = d.file_id
+      WHERE d.share_token = $1 AND d.deleted_at IS NULL AND f.deleted_at IS NULL`, [t]);
+    if (!f) throw notFound();
+    const { readStored } = await import('../lib/storage.js');
+    const data = await readStored(f.storage_key);
+    ctx.res.writeHead(200, { 'Content-Type': f.mime_type, 'Content-Length': data.length, 'Content-Disposition': `inline; filename="${String(f.filename).replace(/[^\w .-]/g, '')}"`,
+      'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex' });
+    ctx.res.end(data); ctx.handled = true;
+  });
   r.get('/api/fault-images/:key/image', async (ctx) => {
     requireUser(ctx);
     const { imageRow } = await import('../services/faultImages.js');
