@@ -52,6 +52,25 @@ export function registerRecords(r: Router) {
     return { forward: fresh?.forward ?? (sid.startsWith('motive:') ? null : ev.video_url) ?? ev.raw?.downloadForwardVideoUrl ?? null, inward: fresh?.inward ?? ev.raw?.downloadInwardVideoUrl ?? null, fresh: !!fresh,
       motive: sid.startsWith('motive:perf:'), recall_requested_at: ev.video_recall_at ?? null, recall_status: (fresh as any)?.recall ?? null };
   });
+  // Speed around the event (to show on the dashcam video). Samsara: GPS speed history; Motive: the speeds on the event.
+  r.get('/api/alerts/:id/speed', perm('alerts.view'), async (ctx) => {
+    const ev = await one(`SELECT id, samsara_event_id, occurred_at, raw FROM samsara_events WHERE id = $1`, [ctx.params.id]);
+    if (!ev) throw notFound();
+    const sid = String(ev.samsara_event_id || ''); const at = Date.parse(ev.raw?.time || ev.occurred_at);
+    let points: { t: number; mph: number }[] | null = null;
+    if (sid.startsWith('safety:')) {
+      const { samsaraEnabled, safetyEventSpeed } = await import('../integrations/samsara.js');
+      if (samsaraEnabled()) points = await safetyEventSpeed(ev.raw).catch(() => null);
+    }
+    const near = points?.length ? points.reduce((b, p) => (Math.abs(p.t - at) < Math.abs(b.t - at) ? p : b)) : null;
+    const m = ev.raw || {}; const num = (x: any) => (x == null || x === '' || isNaN(Number(x)) ? null : Math.round(Number(x)));
+    return {
+      at, points: points ?? [], source: points?.length ? 'samsara_gps' : null,
+      at_speed: near ? near.mph : num(m.start_speed ?? m.speed ?? m.speed_mph),
+      max_speed: points?.length ? Math.max(...points.map((p) => p.mph)) : num(m.max_speed ?? m.end_speed),
+      speed_limit: num(m.speed_limit ?? m.posted_speed_limit ?? m.speedLimitMph),
+    };
+  });
   // Ask the Motive dashcam for the clip of this event (when Motive did not upload it by itself).
   r.post('/api/alerts/:id/request-video', perm('alerts.view'), async (ctx) => {
     const ev = await one(`SELECT id, samsara_event_id, raw, video_recall_id FROM samsara_events WHERE id = $1`, [ctx.params.id]);

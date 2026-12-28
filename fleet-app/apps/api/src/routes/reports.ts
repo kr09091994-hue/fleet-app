@@ -169,7 +169,7 @@ export function registerReports(r: Router) {
   const YARD_SPOTS = Array.from({ length: 52 }, (_, i) => String(119 + i));
   r.get('/api/yard-map', perm('board.view'), async () => tx(async (db) => {
     const units = await q(`SELECT e.id, e.unit_number, e.type, e.status, e.yard_spot, e.load_status, e.unit_category, e.company, e.plate, e.plate_state,
-        e.current_odometer, e.odometer_updated_at, e.last_location, e.location_updated_at, e.attached_truck_id, e.drop_location, e.yard_ready, e.yard_note, e.parked_where, e.parked_until,
+        e.current_odometer, e.odometer_updated_at, e.last_location, e.location_updated_at, e.last_lat, e.last_lng, e.attached_truck_id, e.drop_location, e.yard_ready, e.yard_note, e.parked_where, e.parked_until,
         atk.unit_number AS attached_truck_unit, ot.out_at, d.name AS driver_name, d.phone AS driver_phone,
         (SELECT x.unit_number FROM equipment x WHERE x.attached_truck_id = e.id AND x.deleted_at IS NULL LIMIT 1) AS trailer_unit,
         (SELECT p.next_due_odometer - e.current_odometer FROM equipment_pm_status p JOIN pm_schedules s ON s.id = p.pm_schedule_id AND s.active
@@ -191,6 +191,15 @@ export function registerReports(r: Router) {
         : ['inactive', 'sold'].includes(u.status) ? (u.yard_spot && YARD_SPOTS.includes(u.yard_spot) ? 'spot' : 'off')
         : isTrailer(u) ? (u.attached_truck_id ? 'road' : u.drop_location ? 'dropped' : 'spot')
         : u.out_at ? 'road' : 'spot';
+    }
+    // A truck nobody checked out, but its GPS (fresh, last 6 h) is more than 3 miles from the yard: it's on the road, not on its spot.
+    // Its spot is kept for when it comes back.
+    { const { yardCenter, milesFromYard } = await import('../services/yard.js'); const yc = await yardCenter();
+      for (const u of units) {
+        if (u.place !== 'spot' || isTrailer(u) || ['inactive', 'sold'].includes(u.status)) continue;
+        const m = milesFromYard(yc, u);
+        if (m != null && m > 3) { u.place = 'road'; u.gps_road = true; u.miles_from_yard = m; }
+      }
     }
     // One unit per spot. Units in the yard without a (free) spot get the first free one, and keep it.
     const taken = new Map<string, any>();
