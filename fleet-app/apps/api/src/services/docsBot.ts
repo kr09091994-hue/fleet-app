@@ -11,8 +11,8 @@ import { publicBase } from '../integrations/telegram.js';
 
 const PSP_URL = 'https://www.psp.fmcsa.dot.gov/';
 const STARPOINT_URL = 'https://www.starpointscreening.com/';
-const DOC_TYPE: Record<string, string> = { license: 'CDL', mvr: 'MVR', psp: 'PSP report', medical: 'DOT medical card' };
-const KIND_NAME: Record<string, string> = { license: "Driver's license", mvr: 'MVR', psp: 'PSP report', medical: 'Medical card' };
+const DOC_TYPE: Record<string, string> = { license: 'CDL', mvr: 'MVR', psp: 'PSP report', medical: 'DOT medical card', contract: 'Contract' };
+const KIND_NAME: Record<string, string> = { license: "Driver's license", mvr: 'MVR', psp: 'PSP report', medical: 'Medical card', contract: 'Contract' };
 const OK_MIME = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 
 export const docsBotEnabled = () => !!config.telegram.docsToken;
@@ -47,7 +47,7 @@ export async function docsBotStatus() {
   const chat = await getS('tg_docs_chat');
   const counts = await one(`SELECT count(*) FILTER (WHERE status = 'done')::int AS done, count(*) FILTER (WHERE status = 'unmatched')::int AS unmatched,
     count(*) FILTER (WHERE status IN ('new','failed'))::int AS waiting FROM tg_doc_inbox WHERE created_at > now() - interval '30 days'`);
-  return { enabled: docsBotEnabled(), ai: aiEnabled(), bot: await docsBotUsername(), chat, code: chat ? null : await getS('tg_docs_link_code'), ...counts };
+  return { enabled: docsBotEnabled(), ai: aiEnabled(), bot: await docsBotUsername(), chat, code: chat ? null : await getS('tg_docs_link_code'), last_seen: await getS('tg_docs_last'), ...counts };
 }
 export async function newDocsLinkCode() {
   const code = String(Math.floor(100000 + Math.random() * 900000));
@@ -68,7 +68,15 @@ export async function pollDocsUpdates() {
     const m = u.message;
     if (!m?.chat) continue;
     const chatId: number = m.chat.id;
+    // The group was upgraded to a supergroup (its id changes): move the link to the new id.
+    if (chat && (Number(m.migrate_from_chat_id) === Number(chat.id) || (m.migrate_to_chat_id && Number(chat.id) === chatId))) {
+      chat.id = m.migrate_to_chat_id ? Number(m.migrate_to_chat_id) : chatId;
+      await setS('tg_docs_chat', chat);
+      continue;
+    }
     const linked = chat && Number(chat.id) === chatId;
+    // What the bot saw last (shown in Settings, to see if photos reach it).
+    await setS('tg_docs_last', { at: new Date().toISOString(), chat: m.chat.title || String(chatId), linked: !!linked, what: m.photo ? 'photo' : m.document ? 'file' : m.text ? 'text' : 'other' });
     try {
       // commands: link the group
       if (m.text && m.text.trim().startsWith('/')) {
@@ -81,7 +89,7 @@ export async function pollDocsUpdates() {
         const name = m.chat.title || [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ') || String(chatId);
         await setS('tg_docs_chat', { id: chatId, name, linked_at: new Date().toISOString() });
         await q(`DELETE FROM settings WHERE key = 'tg_docs_link_code'`);
-        await say(chatId, '✅ Linked to the Atlantic Union Fleet App!\nPost a driver\'s <b>license</b>, <b>MVR</b>, <b>PSP report</b> or <b>medical card</b> (photo or PDF). I read it, find the driver and save it on his page.\n<i>Make me an admin of this group so I can see photos.</i>');
+        await say(chatId, '✅ Linked to the Atlantic Union Fleet App!\nPost a driver\'s <b>license</b>, <b>MVR</b>, <b>PSP report</b>, <b>medical card</b> or <b>contract</b> (photo or PDF). I read it, find the driver and save it on his page.\n<i>If I don\'t answer photos: in @BotFather → Bot Settings → Group Privacy → Turn off, then add me again.</i>');
         continue;
       }
       if (!linked) continue;
@@ -215,7 +223,8 @@ async function fileOnDriver(r: any, read: DriverDocRead, driver: { id: string; n
   await q(`UPDATE tg_doc_inbox SET status = 'done', driver_id = $2, document_id = $3, updated_at = now() WHERE id = $1`, [r.id, driver.id, doc.id]);
 
   const open = `${publicBase()}/drivers/${driver.id}`;
-  const head = `${created ? '🆕 Added to the Fleet App' : '✅ Saved on'} <b>${esc(driver.name)}</b>`;
+  const unit = await one(`SELECT e.unit_number FROM open_trips ot JOIN equipment e ON e.id = ot.equipment_id WHERE ot.driver_id = $1 LIMIT 1`, [driver.id]).catch(() => null);
+  const head = `${created ? '🆕 Added to the Fleet App' : '✅ Saved on'} <b>${esc(driver.name)}</b>${unit?.unit_number ? ` · unit <b>${esc(unit.unit_number)}</b>` : ''}`;
   const unsure = read.confidence === 'low' ? '\n⚠️ <i>The photo was hard to read — please check the numbers.</i>' : '';
   let text = '';
   let buttons: any[][] = [[{ text: '👤 Open in Fleet App', url: open }]];
@@ -244,6 +253,8 @@ async function fileOnDriver(r: any, read: DriverDocRead, driver: { id: string; n
       + `Crashes (5 yrs): <b>${read.crashes ?? '—'}</b> · Inspections (3 yrs): <b>${read.inspections ?? '—'}</b> · Out-of-service: <b>${read.oos ?? '—'}</b>\n`
       + (read.items.length ? read.items.map((i) => `• ${esc(i)}`).join('\n') + '\n' : '')
       + (bad ? '⚠️ <b>Has crashes / out-of-service — please review.</b>' : '✅ No crashes or out-of-service.') + unsure;
+  } else if (read.kind === 'contract') {
+    text = `📝 <b>Contract</b> — ${head}${read.report_date ? `\nSigned: ${us(read.report_date)}` : ''}${read.summary ? `\n${esc(read.summary)}` : ''}${unsure}`;
   } else {
     const exp = read.medical_expires;
     const soon = exp && Date.parse(exp) < Date.now() + 30 * 864e5;
