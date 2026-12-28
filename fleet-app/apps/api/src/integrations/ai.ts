@@ -182,7 +182,7 @@ export async function readWorkOrder(input: { data: Buffer; mime: string } | { te
 
 // ── Driver documents (Telegram docs bot): driver's license, MVR, PSP report, DOT medical card ──
 export type DriverDocRead = {
-  kind: 'license' | 'mvr' | 'psp' | 'medical' | 'other';
+  kind: 'license' | 'mvr' | 'psp' | 'medical' | 'contract' | 'other';
   first_name: string | null; last_name: string | null; dob: string | null;
   license_number: string | null; license_state: string | null; license_class: string | null; endorsements: string | null;
   license_expires: string | null; report_date: string | null; medical_expires: string | null;
@@ -193,6 +193,7 @@ const DOC_PROMPT = `You read driver documents for a US trucking company. Look at
 {
  "kind": "license" (a driver's license / CDL card, front or back), "mvr" (Motor Vehicle Record / driving record report),
          "psp" (FMCSA Pre-Employment Screening Program report: crashes 5 yrs + inspections 3 yrs), "medical" (DOT medical examiner's certificate / medical card),
+         "contract" (a signed contract / agreement with the driver: employment, independent contractor, owner-operator or lease agreement — put its signing date in report_date),
          or "other" (anything else),
  "first_name", "last_name": the driver's name exactly as printed (strings, null if not shown),
  "dob": date of birth "YYYY-MM-DD" or null,
@@ -236,7 +237,7 @@ export async function readDriverDoc(data: Buffer, mime: string): Promise<DriverD
   const day = (v: any) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
   const int = (v: any) => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? null : Math.round(Number(v)));
   return {
-    kind: ['license', 'mvr', 'psp', 'medical'].includes(o.kind) ? o.kind : 'other',
+    kind: ['license', 'mvr', 'psp', 'medical', 'contract'].includes(o.kind) ? o.kind : 'other',
     first_name: str(o.first_name), last_name: str(o.last_name), dob: day(o.dob),
     license_number: str(o.license_number)?.replace(/\s+/g, '') ?? null, license_state: str(o.license_state)?.toUpperCase().slice(0, 2) ?? null,
     license_class: str(o.license_class), endorsements: str(o.endorsements), license_expires: day(o.license_expires),
