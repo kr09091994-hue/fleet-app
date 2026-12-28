@@ -329,6 +329,27 @@ export async function freshSafetyVideo(raw: any): Promise<{ forward: string | nu
   return null;
 }
 
+/**
+ * Speed around a safety event, from the truck's GPS history (Samsara), 45 s before to 45 s after.
+ * Used to show the speed on top of the dashcam video.
+ */
+export async function safetyEventSpeed(raw: any): Promise<{ t: number; mph: number }[] | null> {
+  if (!raw?.vehicle?.id || !raw?.time) return null;
+  const t = Date.parse(raw.time);
+  const params = { vehicleIds: String(raw.vehicle.id), types: 'gps', startTime: new Date(t - 45_000).toISOString(), endTime: new Date(t + 45_000).toISOString() };
+  for (const org of samsaraOrgs()) {
+    try {
+      const pts = await orgCtx.run(org, async () => {
+        const res = await sget('/fleet/vehicles/stats/history', params);
+        const v = (res.data ?? []).find((x: any) => String(x.id) === String(raw.vehicle.id)) ?? (res.data ?? [])[0];
+        return (v?.gps ?? []).map((g: any) => ({ t: Date.parse(g.time), mph: Math.round(Number(g.speedMilesPerHour ?? 0)) })).filter((p: any) => Number.isFinite(p.t));
+      });
+      if (pts.length) return pts.sort((a: any, b: any) => a.t - b.t);
+    } catch { /* try the next account */ }
+  }
+  return null;
+}
+
 export async function syncDvirDefects() {
   return run(R('dvir_defects'), async () => {
     const st = await syncState(R('dvir_defects'));
