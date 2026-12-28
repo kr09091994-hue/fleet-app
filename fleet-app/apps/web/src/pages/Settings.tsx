@@ -431,6 +431,7 @@ function Telegram() {
         </div>}
       </Card>
       <ShopBotCard shop={data.shop} />
+      <DocsBotCard docs={data.docs} reload={reload} />
       {data.checkin?.enabled && <Card title="📷 Check-in / check-out bot" className="lg:col-span-2">
         <div className="grid gap-4 text-sm md:grid-cols-2">
           <div className="space-y-3">
@@ -484,6 +485,36 @@ function Terminals() {
 }
 
 /** Shop bot: each repair shop's own Telegram group gets its completed work orders. */
+function DocsBotCard({ docs, reload }: { docs: any; reload: () => void }) {
+  const [code, setCode] = useState<string | null>(docs?.code || null);
+  if (!docs) return null;
+  return (
+    <Card title="🪪 Driver documents bot — licenses, MVR, PSP, medical cards" className="lg:col-span-2">
+      <div className="grid gap-4 text-sm md:grid-cols-2">
+        <div className="space-y-3 text-slate-700">
+          <KV items={[
+            ['Bot', !docs.enabled ? <Badge tone="gray">Not added yet</Badge> : docs.bot ? <a className="font-semibold text-blue-700" href={`https://t.me/${docs.bot}`} target="_blank" rel="noreferrer">@{docs.bot}</a> : <Badge tone="red">Token not working</Badge>],
+            ['AI reader', docs.ai ? <Badge tone="green">Ready</Badge> : <Badge tone="red">Add ANTHROPIC_API_KEY</Badge>],
+            ['Group', docs.chat ? <span><Badge tone="green">Linked</Badge> <span className="text-slate-500">{docs.chat.name}</span></span> : <span className="text-slate-400">Not linked</span>],
+            ['Last 30 days', `${docs.done || 0} filed · ${docs.unmatched || 0} waiting for a name · ${docs.waiting || 0} in progress`],
+          ]} />
+          <p>Post a driver's <b>license</b>, <b>MVR</b>, <b>PSP report</b> or <b>medical card</b> in the group (photo or PDF). The AI reads it, finds the driver (or adds him, for a license), saves it on his page and answers in the group. For a license it answers with name, date of birth, license # and state, and buttons to order the <b>PSP (FMCSA)</b> and the <b>MVR (StarPoint)</b>.</p>
+        </div>
+        <div className="space-y-3">
+          {!docs.enabled && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">1. In Telegram open <b>@BotFather</b> → <code>/newbot</code> and make a bot (e.g. "Atlantic Union Docs").<br />2. In Railway → Variables add <code>TELEGRAM_DOCS_BOT_TOKEN</code> with its token.<br />3. Come back here and press <b>Link group</b>.</div>}
+          {docs.enabled && !docs.chat && <div className="rounded-lg border border-blue-200 bg-blue-50 p-3">
+            <b>To link the group:</b> add <b>@{docs.bot || 'the bot'}</b> to the group, <b>make it an admin</b> (so it can see photos), then send this in the group:
+            <div className="mt-2 font-mono text-base font-bold text-blue-800">{code ? `/start ${code}` : '—'}</div>
+            <Button size="sm" variant="secondary" className="mt-2" onClick={async () => { const x = await post('/api/telegram/docs/code'); setCode(x.code); }}>{code ? 'New code' : 'Link group'}</Button>
+            <button className="ml-3 text-blue-700" onClick={() => reload()}>Check again</button>
+          </div>}
+          {docs.chat && <Button size="sm" variant="ghost" onClick={async () => { await post('/api/telegram/docs/unlink'); reload(); }}>Unlink group</Button>}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 function ShopBotCard({ shop }: { shop: { enabled: boolean; bot: string | null } }) {
   const { data: shops, reload } = useApi<any[]>('/api/shops');
   const [codes, setCodes] = useState<Record<string, string>>({});
