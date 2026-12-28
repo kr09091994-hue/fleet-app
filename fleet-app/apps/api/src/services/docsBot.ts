@@ -164,7 +164,30 @@ async function processOne(r: any) {
     await q(`UPDATE tg_doc_inbox SET status = 'unmatched', reply_message_id = $2, updated_at = now() WHERE id = $1`, [r.id, sent?.message_id ?? null]);
     return;
   }
+  // Cross-check: the name matched, but does the rest (license #, date of birth, state) agree with what we have on him?
+  if (!created) {
+    const bad = await mismatch(driver.id, read);
+    if (bad.length) {
+      const sent = await say(Number(r.chat_id), `⚠️ <b>${KIND_NAME[read.kind]} — does not match ${esc(driver.name)}</b>\n${bad.map((b) => `• ${b}`).join('\n')}\n\nNot saved. If it really is him, <b>reply to this message</b> with his name to save it anyway. Otherwise post the right file.`,
+        { reply_parameters: { message_id: Number(r.message_id), allow_sending_without_reply: true } });
+      await q(`UPDATE tg_doc_inbox SET status = 'unmatched', reply_message_id = $2, error = $3, updated_at = now() WHERE id = $1`, [r.id, sent?.message_id ?? null, 'mismatch: ' + bad.join('; ')]);
+      return;
+    }
+  }
   await fileOnDriver(r, read, driver, file.id, created);
+}
+
+/** What on the document disagrees with the driver's record (empty = all good). */
+async function mismatch(driverId: string, read: DriverDocRead): Promise<string[]> {
+  const d = await one(`SELECT cdl_number, cdl_state, dob::text AS dob FROM drivers WHERE id = $1`, [driverId]);
+  if (!d) return [];
+  const norm = (x: any) => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const out: string[] = [];
+  if (read.license_number && d.cdl_number && norm(read.license_number) !== norm(d.cdl_number)) out.push(`License # on the file: <code>${esc(read.license_number)}</code> · in the Fleet App: <code>${esc(d.cdl_number)}</code>`);
+  if (read.dob && d.dob && read.dob !== d.dob) out.push(`Date of birth on the file: ${us(read.dob)} · in the Fleet App: ${us(d.dob)}`);
+  if (read.kind !== 'medical' && read.license_state && d.cdl_state && read.license_state !== d.cdl_state && read.license_number && d.cdl_number && norm(read.license_number) !== norm(d.cdl_number))
+    out.push(`State on the file: ${esc(read.license_state)} · in the Fleet App: ${esc(d.cdl_state)}`);
+  return out;
 }
 
 /** Someone answered "who is this?" with a name. */
@@ -245,7 +268,7 @@ async function cardFor(driver: { id: string; name: string }, read: DriverDocRead
   const p = await driverPapers(driver.id);
   const soon = (x?: string | null) => x && Date.parse(x) < Date.now() + 30 * 864e5;
   const line = (emoji: string, name: string, doc: any) => doc
-    ? `✅ <b>${name}</b> · ${us(doc.issued || String(doc.created_at).slice(0, 10))}${firstLine(doc.notes) ? ` — ${esc(firstLine(doc.notes))}` : ''}`
+    ? `✅ <b>${name}</b> · ${us(doc.issued || String(doc.created_at).slice(0, 10))}${doc.issued && Date.parse(doc.issued) < Date.now() - 30 * 864e5 ? ' ⚠️ <i>older than 30 days</i>' : ''}${firstLine(doc.notes) ? ` — ${esc(firstLine(doc.notes))}` : ''}`
     : `${emoji} <b>${name}</b> — not yet`;
   const text = `🪪 <b>${esc(d?.name || driver.name)}</b>${unit?.unit_number ? ` · unit <b>${esc(unit.unit_number)}</b>` : ''}${created ? ' · 🆕 added to the Fleet App' : ''}\n\n`
     + `Date of birth: <code>${us(d?.dob ?? read?.dob ?? null)}</code>\n`
