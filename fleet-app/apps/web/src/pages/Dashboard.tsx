@@ -165,6 +165,8 @@ function NeedsAttention({ items }: { items: Todo[] }) {
   );
 }
 
+/** First name, nicely written: "ALYMBEK KARIMOV" → "Alymbek". */
+const firstName = (n?: string | null) => { const f = (n || '').trim().split(/\s+/)[0] || ''; return f === f.toUpperCase() || f === f.toLowerCase() ? f.charAt(0).toUpperCase() + f.slice(1).toLowerCase() : f; };
 const shortDay = (ymd: string) => new Date(ymd + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const more = (to: string, t: string) => <Link to={to} className="text-sm font-semibold text-blue-700 hover:underline">{t} →</Link>;
 /** Fuel, miles, safety per week (last 8 weeks) and driver safety for last week. */
@@ -234,7 +236,7 @@ function OfficeDashboard() {
   const now = new Date();
   const hour = now.getHours();
   const today = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-  const greeting = `${hour < 12 ? '☀️ Good morning' : hour < 17 ? '🌤️ Good afternoon' : '🌙 Good evening'}, ${user?.name.split(' ')[0]}`;
+  const greeting = `${hour < 12 ? '☀️ Good morning' : hour < 17 ? '🌤️ Good afternoon' : '🌙 Good evening'}, ${firstName(user?.name)}`;
   const actions = <>
     {can('checkin.submit') && <Link to="/check" className="inline-flex h-10 items-center gap-2 rounded-xl text-sm bg-gradient-to-b from-[#e8bd45] to-[#c99a22] px-4 font-bold text-[#0f1f3a] shadow-lg shadow-black/20 transition hover:brightness-105"><LuTruck /> Check In / Out</Link>}
     {can('pm.inspect') && <Link to="/pm" className="inline-flex h-10 items-center gap-2 rounded-xl text-sm border border-white/20 bg-white/10 px-4 font-semibold text-white backdrop-blur transition hover:bg-white/20"><LuClipboardCheck /> New Inspection</Link>}
@@ -399,7 +401,7 @@ function DriverHome() {
   const { data: defects } = useApi<any[]>('/api/defects?status=active');
   return (
     <>
-      <PageHeader title={`👋 Hi, ${user?.name.split(' ')[0]}`} />
+      <PageHeader title={`👋 Hi, ${firstName(user?.name)}`} />
       <Loadable loading={loading} error={error} onRetry={reload}>{() => (
         <div className="space-y-4">
           {data.trip ? (
