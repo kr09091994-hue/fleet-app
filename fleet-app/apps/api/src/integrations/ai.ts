@@ -179,3 +179,70 @@ export async function readWorkOrder(input: { data: Buffer; mime: string } | { te
     unsure: Array.isArray(o.unsure) ? o.unsure.map(String) : [],
   };
 }
+
+// ── Driver documents (Telegram docs bot): driver's license, MVR, PSP report, DOT medical card ──
+export type DriverDocRead = {
+  kind: 'license' | 'mvr' | 'psp' | 'medical' | 'other';
+  first_name: string | null; last_name: string | null; dob: string | null;
+  license_number: string | null; license_state: string | null; license_class: string | null; endorsements: string | null;
+  license_expires: string | null; report_date: string | null; medical_expires: string | null;
+  license_status: string | null; violations: number | null; accidents: number | null; crashes: number | null; inspections: number | null; oos: number | null;
+  items: string[]; summary: string | null; confidence: 'high' | 'medium' | 'low';
+};
+const DOC_PROMPT = `You read driver documents for a US trucking company. Look at the attached file and return ONLY one JSON object:
+{
+ "kind": "license" (a driver's license / CDL card, front or back), "mvr" (Motor Vehicle Record / driving record report),
+         "psp" (FMCSA Pre-Employment Screening Program report: crashes 5 yrs + inspections 3 yrs), "medical" (DOT medical examiner's certificate / medical card),
+         or "other" (anything else),
+ "first_name", "last_name": the driver's name exactly as printed (strings, null if not shown),
+ "dob": date of birth "YYYY-MM-DD" or null,
+ "license_number": license / CDL number exactly as printed, or null,
+ "license_state": 2-letter state that issued the license, or null,
+ "license_class": e.g. "A", "B", "C" or null, "endorsements": e.g. "N T" or null,
+ "license_expires": "YYYY-MM-DD" or null,
+ "report_date": date the MVR/PSP report was run "YYYY-MM-DD" or null,
+ "medical_expires": medical card expiration "YYYY-MM-DD" or null,
+ "license_status": for MVR: status of the license as written (e.g. "VALID", "SUSPENDED") or null,
+ "violations": MVR: number of violations / convictions listed (0 if none), else null,
+ "accidents": MVR: number of accidents listed, else null,
+ "crashes": PSP: number of crashes listed, else null,
+ "inspections": PSP: number of inspections listed, else null,
+ "oos": PSP: number of out-of-service inspections or violations, else null,
+ "items": short list (max 8) of each violation / accident / crash / out-of-service item with its date, e.g. "2025-03-02 Speeding 15+ over",
+ "summary": one short plain-English line about what matters (e.g. "Valid CDL A, 1 speeding ticket 2025, no accidents") or null,
+ "confidence": "high" if everything was clear, "medium" if some parts were hard to read, "low" if you are guessing
+}
+Dates: convert to YYYY-MM-DD (US documents use MM/DD/YYYY). Never invent values: use null for anything not on the document.`;
+
+export async function readDriverDoc(data: Buffer, mime: string): Promise<DriverDocRead> {
+  if (!aiEnabled()) throw new Error('The AI reader is not set up yet. Add the ANTHROPIC_API_KEY variable in Railway.');
+  const isPdf = mime === 'application/pdf';
+  const block = isPdf
+    ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: data.toString('base64') } }
+    : { type: 'image', source: { type: 'base64', media_type: mime === 'image/jpg' ? 'image/jpeg' : mime, data: data.toString('base64') } };
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': KEY(), 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: MODEL(), max_tokens: 1500, messages: [{ role: 'user', content: [block, { type: 'text', text: DOC_PROMPT }] }] }),
+    signal: AbortSignal.timeout(90_000),
+  });
+  const j: any = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`AI reader error: ${j?.error?.message || r.status}`);
+  const text: string = (j.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n');
+  const m = text.match(/\{[\s\S]*\}/);
+  if (!m) throw new Error('The AI could not read this document.');
+  const o = JSON.parse(m[0]);
+  const str = (v: any) => (v === null || v === undefined || String(v).trim() === '' ? null : String(v).trim());
+  const day = (v: any) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+  const int = (v: any) => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? null : Math.round(Number(v)));
+  return {
+    kind: ['license', 'mvr', 'psp', 'medical'].includes(o.kind) ? o.kind : 'other',
+    first_name: str(o.first_name), last_name: str(o.last_name), dob: day(o.dob),
+    license_number: str(o.license_number)?.replace(/\s+/g, '') ?? null, license_state: str(o.license_state)?.toUpperCase().slice(0, 2) ?? null,
+    license_class: str(o.license_class), endorsements: str(o.endorsements), license_expires: day(o.license_expires),
+    report_date: day(o.report_date), medical_expires: day(o.medical_expires), license_status: str(o.license_status),
+    violations: int(o.violations), accidents: int(o.accidents), crashes: int(o.crashes), inspections: int(o.inspections), oos: int(o.oos),
+    items: (Array.isArray(o.items) ? o.items : []).map(String).filter(Boolean).slice(0, 8), summary: str(o.summary),
+    confidence: ['high', 'medium', 'low'].includes(o.confidence) ? o.confidence : 'medium',
+  };
+}
