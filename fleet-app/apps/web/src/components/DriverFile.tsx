@@ -10,6 +10,7 @@ export const FILE_ITEMS: { key: string; label: string; emoji: string; types: str
   { key: 'license', label: "Driver's license", emoji: '🪪', types: ['CDL', "Driver's license"] },
   { key: 'mvr', label: 'MVR', emoji: '📋', types: ['MVR', 'MVR review'] },
   { key: 'psp', label: 'PSP report', emoji: '🔎', types: ['PSP report', 'PSP'] },
+  { key: 'drug', label: 'Drug test', emoji: '🧪', types: ['Drug test', 'Pre-employment drug test'] },
   { key: 'medical', label: 'Medical card', emoji: '🩺', types: ['DOT medical card', 'Medical card'] },
   { key: 'contract', label: 'Contract', emoji: '📝', types: ['Contract', 'Lease agreement', 'Owner-operator agreement'] },
 ];
