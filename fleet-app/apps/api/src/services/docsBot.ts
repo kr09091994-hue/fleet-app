@@ -12,8 +12,8 @@ import { publicBase } from '../integrations/telegram.js';
 
 const PSP_URL = 'https://www.psp.fmcsa.dot.gov/';
 const STARPOINT_URL = 'https://www.starpointscreening.com/';
-const DOC_TYPE: Record<string, string> = { license: 'CDL', mvr: 'MVR', psp: 'PSP report', medical: 'DOT medical card', contract: 'Contract' };
-const KIND_NAME: Record<string, string> = { license: "Driver's license", mvr: 'MVR', psp: 'PSP report', medical: 'Medical card', contract: 'Contract' };
+const DOC_TYPE: Record<string, string> = { license: 'CDL', mvr: 'MVR', psp: 'PSP report', medical: 'DOT medical card', contract: 'Contract', drug_test: 'Drug test' };
+const KIND_NAME: Record<string, string> = { license: "Driver's license", mvr: 'MVR', psp: 'PSP report', medical: 'Medical card', contract: 'Contract', drug_test: 'Drug test' };
 const OK_MIME = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 
 export const docsBotEnabled = () => !!config.telegram.docsToken;
@@ -90,7 +90,7 @@ export async function pollDocsUpdates() {
         const name = m.chat.title || [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ') || String(chatId);
         await setS('tg_docs_chat', { id: chatId, name, linked_at: new Date().toISOString() });
         await q(`DELETE FROM settings WHERE key = 'tg_docs_link_code'`);
-        await say(chatId, '✅ Linked to the Atlantic Union Fleet App!\nPost a driver\'s <b>license</b>, <b>MVR</b>, <b>PSP report</b>, <b>medical card</b> or <b>contract</b> (photo or PDF). I read it, find the driver and save it on his page.\n<i>If I don\'t answer photos: in @BotFather → Bot Settings → Group Privacy → Turn off, then add me again.</i>');
+        await say(chatId, '✅ Linked to the Atlantic Union Fleet App!\nPost a driver\'s <b>license</b>, <b>MVR</b>, <b>PSP report</b>, <b>drug test</b>, <b>medical card</b> or <b>contract</b> (photo or PDF). I read it, find the driver and save it on his page.\n<i>If I don\'t answer photos: in @BotFather → Bot Settings → Group Privacy → Turn off, then add me again.</i>');
         continue;
       }
       if (!linked) continue;
@@ -259,7 +259,7 @@ async function driverPapers(driverId: string) {
       (SELECT i.extracted FROM tg_doc_inbox i WHERE i.document_id = d.id LIMIT 1) AS extracted FROM documents d
     WHERE d.owner_type = 'driver' AND d.owner_id = $1 AND d.deleted_at IS NULL ORDER BY COALESCE(d.issued_at, d.created_at::date) DESC, d.created_at DESC`, [driverId]);
   const pick = (types: string[]) => rows.find((x: any) => types.includes(x.doc_type)) || null;
-  return { mvr: pick(['MVR', 'MVR review']), psp: pick(['PSP report', 'PSP']), medical: pick(['DOT medical card']), contract: pick(['Contract']) };
+  return { mvr: pick(['MVR', 'MVR review']), psp: pick(['PSP report', 'PSP']), medical: pick(['DOT medical card']), contract: pick(['Contract']), drug: pick(['Drug test', 'Pre-employment drug test']) };
 }
 /** Link behind the ✅ button: opens that one PDF, no login needed (the link itself is the key). */
 const docLink = (token: string) => `${publicBase()}/api/public/docs/${token}`;
@@ -300,6 +300,7 @@ async function cardFor(driver: { id: string; name: string }, read: DriverDocRead
     + `License expires: ${us(d?.exp ?? null)}${soon(d?.exp) ? ' ⚠️' : ''}\n\n`
     + `${line('🔎', 'PSP', p.psp, res.psp)}\n${line('📋', 'MVR', p.mvr, res.mvr)}`
     + (p.medical ? `\n✅ <b>Medical card</b> · expires ${us(p.medical.expires)}${soon(p.medical.expires) ? ' ⚠️' : ''}` : '')
+    + (p.drug ? `\n✅ <b>Drug test</b> · ${us(p.drug.issued || String(p.drug.created_at).slice(0, 10))}${p.drug.extracted?.test_result ? ` — ${esc(p.drug.extracted.test_result)}` : ''}` : '')
     + (p.contract ? `\n✅ <b>Contract</b> · ${us(p.contract.issued || String(p.contract.created_at).slice(0, 10))}` : '')
     + (read?.confidence === 'low' ? '\n\n⚠️ <i>The photo was hard to read — please check the numbers.</i>' : '')
     + (!p.psp || !p.mvr ? '\n\n<i>Tap a line to copy it. Post the PDF here when it comes.</i>' : '');
