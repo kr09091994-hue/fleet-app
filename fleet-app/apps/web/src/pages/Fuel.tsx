@@ -5,6 +5,8 @@ import { put } from '../lib/api';
 import { useApi } from '../lib/hooks';
 import { navigate, useSearchParam } from '../lib/router';
 import { Button, Card, Chips, Input, Loadable, Modal, PageHeader, SearchBox, Stat, Table, cx, useToast } from '../components/ui';
+import { CompanyPicker } from '../components/CompanyPicker';
+import { inCompany, isOurCompany, useCompany } from '../lib/companies';
 
 const n0 = (v: number | null | undefined) => (v == null ? '—' : Math.round(v).toLocaleString('en-US'));
 const n1 = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString('en-US', { maximumFractionDigits: 1 }));
@@ -154,7 +156,10 @@ export function FuelPage() {
     return () => clearTimeout(t);
   }, [price]);
 
-  const all = data?.units || [];
+  const [company, setCompany] = useCompany();
+  const everyUnit = data?.units || [];
+  const coCounts = everyUnit.filter((u: any) => u.status !== 'inactive').reduce((m: Record<string, number>, u: any) => { const k = isOurCompany(u.company) ? u.company : 'other'; m[k] = (m[k] || 0) + 1; return m; }, {});
+  const all = useMemo(() => everyUnit.filter((u: any) => inCompany(company, u.company)), [everyUnit, company]);
   const isActive = (u: any) => u.gallons != null || (u.miles || 0) > 0;
   const counts = useMemo(() => ({ company: all.filter((u: any) => u.unit_category === 'company').length, investor: all.filter((u: any) => u.unit_category === 'investor').length, inactive: all.filter((u: any) => u.status === 'inactive').length, active: all.filter(isActive).length, owned: all.filter((u: any) => u.ownership === 'owned').length, leased: all.filter((u: any) => u.ownership !== 'owned').length, all: all.length }), [all]);
   const units = useMemo(() => {
@@ -184,6 +189,7 @@ export function FuelPage() {
             <span className="min-w-44 px-2 text-center text-sm font-semibold">{w ? weekText(w) : '…'}{isThisWeek && <span className="block text-xs font-normal text-blue-700">this week · so far</span>}</span>
             <button className="rounded-lg p-2 hover:bg-slate-100 disabled:opacity-30" disabled={!!isThisWeek} onClick={() => w && setWeek(addDays(w, 7))} title="Next week"><LuChevronRight /></button>
           </div>} />
+      <div className="mb-4"><CompanyPicker value={company} onChange={setCompany} counts={data ? coCounts : undefined} /></div>
       <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
         <div className="space-y-4">
           <Card>

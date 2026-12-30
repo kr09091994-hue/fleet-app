@@ -17,6 +17,8 @@ import { get } from '../lib/api';
 import { DriverContactModal } from '../components/DriverContact';
 import { DriverFileCard } from '../components/DriverFile';
 import { AttachTrailerModal, TrailerMovesCard, UnattachTrailerModal, trailerWhere } from '../components/TrailerMoves';
+import { CompanyPicker, CompanyTag } from '../components/CompanyPicker';
+import { COMPANIES, companyShort, inCompany, isOurCompany, useCompany } from '../lib/companies';
 
 const TYPES = ['tractor', 'straight_truck', 'trailer', 'reefer', 'other'];
 
@@ -37,13 +39,19 @@ export function EquipmentList() {
   const inGroup = (r: any) => group === 'all' || (group === 'inactive' ? ['inactive', 'sold'].includes(r.status) : !['inactive', 'sold'].includes(r.status));
   const isTruck = (r: any) => !['trailer', 'reefer'].includes(r.type);
   const catOf = (r: any) => r.unit_category === 'company' ? 'company' : r.unit_category === 'investor' ? 'investor' : 'owner_operator';
-  const nCat = (c: string) => (counts.data ?? []).filter((r) => inGroup(r) && isTruck(r) && catOf(r) === c).length;
+  // Which of our companies (shared with the other pages).
+  const [company, setCompany] = useCompany();
+  const coOn = company !== 'all' && type !== 'trailers';
+  const inCo = (r: any) => !coOn || (isTruck(r) && inCompany(company, r.company));
+  const coCounts = (counts.data ?? []).filter((r) => inGroup(r) && isTruck(r)).reduce((m: Record<string, number>, r) => { const k = isOurCompany(r.company) ? r.company : 'other'; m[k] = (m[k] || 0) + 1; return m; }, {});
+  const nCat = (c: string) => (counts.data ?? []).filter((r) => inGroup(r) && isTruck(r) && catOf(r) === c && inCo(r)).length;
   const { data, loading, error, reload } = useApi<any[]>(`/api/equipment?${new URLSearchParams({ ...(type !== 'all' ? { type: type === 'trucks' ? 'tractor,straight_truck' : 'trailer,reefer' } : {}), ...((status || groupStatus) ? { status: status || groupStatus } : {}), ...(s ? { search: s } : {}) })}`);
   const [edit, setEdit] = useState<any>(null);
   return (
     <>
       <PageHeader title="Equipment" subtitle="Trucks, trailers and reefers" actions={can('equipment.edit') && <Button icon={<LuPlus />} onClick={() => setEdit({})}>Add unit</Button>} />
       <Card pad={false}>
+        {type !== 'trailers' && <div className="border-b border-slate-100 p-3"><CompanyPicker value={company} onChange={setCompany} counts={counts.data ? coCounts : undefined} /></div>}
         <div className="flex flex-col gap-3 border-b border-slate-100 p-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-col gap-2">
             <Chips value={group} onChange={(v) => { setGroup(v); setStatus(''); }} options={[{ value: 'active', label: 'Active', count: counts.data ? nActive : undefined }, { value: 'inactive', label: 'Inactive / sold', count: counts.data ? nInactive : undefined }, { value: 'all', label: 'Everything' }]} />
@@ -56,9 +64,9 @@ export function EquipmentList() {
           </div>
         </div>
         <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
-          <Table rows={cat === 'all' || type === 'trailers' ? data! : data!.filter((r: any) => isTruck(r) && catOf(r) === cat)} onRow={(r: any) => navigate(`/equipment/${r.id}`)} empty="No units found."
+          <Table rows={(cat === 'all' || type === 'trailers' ? data! : data!.filter((r: any) => isTruck(r) && catOf(r) === cat)).filter(inCo)} onRow={(r: any) => navigate(`/equipment/${r.id}`)} empty="No units found."
             rowClass={(r: any) => (noEld(r) ? 'bg-red-50! border-l-4 border-l-red-600' : '')} cols={[
-            { key: 'unit_number', header: 'Unit', mobile: 'title', render: (r: any) => <span className="font-semibold text-slate-900">{r.unit_number}</span> },
+            { key: 'unit_number', header: 'Unit', mobile: 'title', render: (r: any) => <div><span className="font-semibold text-slate-900">{r.unit_number}</span>{isTruck(r) && company === 'all' && <CompanyTag company={r.company} className="block" />}</div> },
             { key: 'type', header: 'Type', render: (r: any) => label(r.type) },
             { key: 'cat', header: 'Belongs to', render: (r: any) => !isTruck(r) ? <span className="text-slate-400">—</span> : catOf(r) === 'company' ? <Badge tone="blue">Company</Badge> : catOf(r) === 'investor' ? <Badge tone="purple">Investor</Badge> : <Badge>Owner operator</Badge> },
             { key: 'mm', header: 'Year / Make / Model', render: (r: any) => [r.year, r.make, r.model].filter(Boolean).join(' ') || '—', mobile: false },
@@ -90,6 +98,8 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
     if (i.prepass_id && /own/i.test(i.prepass_id)) { i.prepass_owner = i.prepass_owner || 'driver'; i.prepass_id = ''; }
     setF(i); setErr(null); } }, [open]);
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
+  const [otherCo, setOtherCo] = useState(false);
+  useEffect(() => { if (open) setOtherCo(false); }, [open]);
   const isNew = !initial?.id;
   const save = async () => {
     setBusy(true); setErr(null);
@@ -131,8 +141,15 @@ export function EquipmentForm({ open, initial, onClose, onSaved }: { open: boole
         {isNew && <Field label="Current odometer" hint="Samsara will keep it updated if connected."><Input inputMode="numeric" value={f.current_odometer || ''} onChange={set('current_odometer')} /></Field>}
         <Field label="Engine / reefer hours"><Input inputMode="decimal" value={f.current_engine_hours ?? ''} onChange={set('current_engine_hours')} /></Field>
         <Field label="Oil type" hint="Shown in oil change alerts"><Input value={f.oil_type || ''} onChange={set('oil_type')} placeholder="e.g. 10w30 Rotella T5" /></Field>
-        <Field label="Company"><Input list="companies" value={f.company || ''} onChange={set('company')} placeholder="Atlantic Union / Atlantic Union Express" />
-          <datalist id="companies"><option value="Atlantic Union" /><option value="Atlantic Union Express" /><option value="Dreamline" /></datalist></Field>
+        <Field label="Company" hint="Which of our companies this truck runs under. When it moves to another company, pick the new one — the change is kept in the unit's history.">
+          <Select value={otherCo ? '__other' : isOurCompany(f.company) ? f.company : f.company ? '__other' : ''}
+            onChange={(e) => { const v = e.target.value; setOtherCo(v === '__other'); setF({ ...f, company: v === '__other' ? (isOurCompany(f.company) ? '' : f.company || '') : v }); }}>
+            <option value="">— not set —</option>
+            {COMPANIES.map((c) => <option key={c.value} value={c.value}>{c.value}</option>)}
+            <option value="__other">Other company (owner-operator's own)…</option>
+          </Select>
+          {(otherCo || (f.company && !isOurCompany(f.company))) && <Input className="mt-2" value={f.company || ''} onChange={set('company')} placeholder="Company name, e.g. ABC Trucking LLC" />}
+        </Field>
         <Field label="Category"><Select value={f.unit_category || ''} onChange={set('unit_category')}><option value="">—</option>{Object.entries(CAT_TEXT).map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select></Field>
         <Field label="PrePass belongs to"><Select value={f.prepass_owner || ''} onChange={set('prepass_owner')}>
           <option value="">— not set —</option><option value="company">Company's PrePass (from our list)</option><option value="driver">Driver's / owner's own PrePass</option><option value="none">No PrePass</option></Select></Field>
@@ -244,7 +261,7 @@ export function EquipmentDetail({ id }: { id: string }) {
                 <CheckCard r={checks[0]} onOpen={() => setCheckPhotos(checks[0])} flat />
               </Card>}
               <Card title="Company, PrePass & ELD device">
-                <KV items={[['Company', e.company || '—'], ['Category', e.unit_category ? <Badge tone={e.unit_category === 'company' ? 'blue' : e.unit_category === 'investor' ? 'purple' : 'gray'}>{CAT_TEXT[e.unit_category] ?? e.unit_category}</Badge> : '—'],
+                <KV items={[['Company', <CompanyMove unit={e} onChanged={reload} />], ['Category', e.unit_category ? <Badge tone={e.unit_category === 'company' ? 'blue' : e.unit_category === 'investor' ? 'purple' : 'gray'}>{CAT_TEXT[e.unit_category] ?? e.unit_category}</Badge> : '—'],
                   ['PrePass / transponder', e.prepass_owner === 'none' ? <span className="text-slate-500">No PrePass</span> : <span>{e.prepass_id && /\d/.test(e.prepass_id) && <button type="button" onClick={() => setPpHist(e.prepass_id)} className="mr-2 text-xs font-semibold text-blue-700">🕘 History</button>}{e.prepass_id && !/own/i.test(e.prepass_id) ? <span className="font-mono">{e.prepass_id}</span> : e.prepass_owner ? null : '—'}{e.prepass_owner && <Badge tone={e.prepass_owner === 'company' ? 'blue' : 'purple'} className="ml-2">{e.prepass_owner === 'company' ? 'Company' : 'Driver\'s own'}</Badge>}</span>],
                   ['ELD / camera system', !noEld(e) ? <Badge tone={/motive/i.test(e.eld_provider) ? 'blue' : 'gray'}>{[e.eld_provider, e.pt30_serial && 'PT30'].filter(Boolean).join(' + ') || 'Samsara'}</Badge> : <Badge tone="red">No ELD device</Badge>],
                   ['Device serial #', e.eld_serial ? <span className="font-mono">{e.eld_serial}</span> : <span className="font-semibold text-red-700">Missing</span>],
@@ -758,5 +775,43 @@ function CheckPhotosModal({ ev, unit, onClose }: { ev: any; unit: string; onClos
         </div>
       )}</Loadable>
     </Modal>
+  );
+}
+
+/** The truck's company, with a "Move" button: pick another of our companies (saved in the unit's history). */
+function CompanyMove({ unit, onChanged }: { unit: any; onChanged: () => void }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [err, setErr] = useState<any>(null);
+  const move = async (to: string) => {
+    if (to === unit.company) { setOpen(false); return; }
+    setBusy(to); setErr(null);
+    try { await patch(`/api/equipment/${unit.id}`, { company: to }); setOpen(false); toast(`Unit ${unit.unit_number} moved to ${companyShort(to)}`); onChanged(); }
+    catch (e) { setErr(e); } finally { setBusy(''); }
+  };
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      {unit.company ? <CompanyTag company={unit.company} className="text-sm!" /> : <span className="text-slate-400">Not set</span>}
+      {can('equipment.edit') && <button type="button" onClick={() => setOpen(true)} className="text-xs font-semibold text-blue-700">{unit.company ? 'Move to another company' : 'Set company'}</button>}
+      <Modal open={open} onClose={() => setOpen(false)} title={`Unit ${unit.unit_number} — which company?`}>
+        <div className="space-y-2">
+          {COMPANIES.map((c) => {
+            const cur = c.value === unit.company;
+            return (
+              <button key={c.value} type="button" disabled={!!busy} onClick={() => move(c.value)}
+                className={cx('flex w-full items-center gap-3 rounded-xl border px-4 py-3 text-left transition disabled:opacity-60', cur ? 'border-slate-900 bg-slate-50' : 'border-slate-200 hover:border-blue-400 hover:bg-blue-50')}>
+                <span className={cx('h-3 w-3 rounded-full', c.dot)} />
+                <span className="flex-1"><b className="block">{c.value}</b>{cur && <span className="text-xs text-slate-500">Current company</span>}</span>
+                {busy === c.value ? <span className="text-sm text-slate-500">Saving…</span> : !cur && <span className="text-sm font-semibold text-blue-700">Move here</span>}
+              </button>
+            );
+          })}
+          <p className="pt-1 text-xs text-slate-500">The move is saved with your name and the date in the unit's history. Reports (performance, fuel) show the truck under its current company.</p>
+          {err && <ErrorBox error={err} />}
+        </div>
+      </Modal>
+    </span>
   );
 }

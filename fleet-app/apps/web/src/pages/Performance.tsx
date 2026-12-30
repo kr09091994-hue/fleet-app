@@ -4,6 +4,8 @@ import { LuChevronLeft, LuChevronRight, LuGauge } from 'react-icons/lu';
 import { useApi } from '../lib/hooks';
 import { navigate, useSearchParam } from '../lib/router';
 import { Badge, Card, Chips, Loadable, Modal, PageHeader, SearchBox, Stat, Table, cx } from '../components/ui';
+import { CompanyPicker, CompanyTag } from '../components/CompanyPicker';
+import { companyShort, useCompany } from '../lib/companies';
 
 const n0 = (v: number | null | undefined) => (v == null ? '—' : Math.round(v).toLocaleString('en-US'));
 const addDays = (ymd: string, d: number) => { const t = new Date(ymd + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + d); return t.toISOString().slice(0, 10); };
@@ -45,7 +47,9 @@ export function PerformancePage() {
   const [sort, setSort] = useSearchParam('sort', 'score');
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState<any>(null);
-  const { data, loading, error, reload } = useApi<any>(`/api/performance${week ? `?week=${week}` : ''}`);
+  const [company, setCompany] = useCompany();
+  const qs = new URLSearchParams({ ...(week ? { week } : {}), ...(company !== 'all' ? { company } : {}) }).toString();
+  const { data, loading, error, reload } = useApi<any>(`/api/performance${qs ? `?${qs}` : ''}`);
   const w = data?.week || week;
   const isThisWeek = data && data.week === data.this_week;
 
@@ -79,10 +83,11 @@ export function PerformancePage() {
             <span className="min-w-44 px-2 text-center text-sm font-semibold">{w ? weekText(w) : '…'}{isThisWeek && <span className="block text-xs font-normal text-blue-700">this week · so far</span>}</span>
             <button className="rounded-lg p-2 hover:bg-slate-100 disabled:opacity-30" disabled={!!isThisWeek} onClick={() => w && setWeek(addDays(w, 7))} title="Next week"><LuChevronRight /></button>
           </div>} />
+      <div className="mb-4"><CompanyPicker value={company} onChange={setCompany} counts={data?.company_counts} /></div>
       <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => (
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Stat label="Miles driven" value={<span>{n0(t.miles)}<Trend now={t.miles} before={pt?.miles ?? null} goodWhenUp /></span>} sub={`${t.trucks_moving} trucks moving · last week ${n0(pt?.miles)}`} tone="blue" />
+            <Stat label="Miles driven" value={<span>{n0(t.miles)}<Trend now={t.miles} before={pt?.miles ?? null} goodWhenUp /></span>} sub={`${t.trucks_moving} trucks moving${company !== 'all' ? ` · ${company === 'other' ? 'no company' : companyShort(company)}` : ''} · last week ${n0(pt?.miles)}`} tone="blue" />
             <Stat label="Average per truck" value={`${n0(t.avg_miles)} mi`} sub="trucks that moved this week" />
             <Stat label="Safety events" value={<span>{t.events}<Trend now={t.events} before={pt?.events ?? null} goodWhenUp={false} /></span>} sub={`${t.high} high severity · last week ${pt?.events ?? '—'}`} tone={t.events ? 'yellow' : 'green'} />
             <Stat label="Fleet safety score" value={<ScoreBadge score={t.score} grade={t.score >= 90 ? 'A' : t.score >= 80 ? 'B' : t.score >= 70 ? 'C' : t.score >= 60 ? 'D' : 'F'} />} sub="100 = no events · per 1,000 miles" tone={t.score >= 80 ? 'green' : t.score >= 60 ? 'yellow' : 'red'} />
@@ -100,7 +105,7 @@ export function PerformancePage() {
           {view === 'units' ? (
             <Card pad={false}>
               <Table rows={units} onRow={(u: any) => setOpen(u)} empty="No trucks moved or had events this week." cols={[
-                { key: 'unit_number', header: 'Unit', mobile: 'title', render: (u: any) => <div><b className="text-base">{u.unit_number}</b><div className="text-xs text-slate-500">{[u.year, u.make, u.model].filter(Boolean).join(' ') || '—'}{u.company ? ` · ${u.company}` : ''}</div></div> },
+                { key: 'unit_number', header: 'Unit', mobile: 'title', render: (u: any) => <div><b className="text-base">{u.unit_number}</b><div className="text-xs text-slate-500">{[u.year, u.make, u.model].filter(Boolean).join(' ') || '—'}</div>{company === 'all' && <CompanyTag company={u.company} />}</div> },
                 { key: 'driver', header: 'Driver', render: (u: any) => <div className="text-sm">{u.driver || <span className="text-slate-400">—</span>}{u.other_drivers.length > 0 && <div className="text-xs text-slate-500">+ {u.other_drivers.join(', ')}</div>}</div> },
                 { key: 'miles', header: 'Miles this week', render: (u: any) => <div><MilesBar miles={u.miles} max={maxMiles} />
                   {u.partial_from && u.miles != null && <div className="text-xs text-amber-700 sm:pl-[4.5rem]">counted since {new Date(u.partial_from).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} (Samsara started then)</div>}
