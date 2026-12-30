@@ -138,8 +138,9 @@ export function registerRecords(r: Router) {
   // ── Weekly performance: miles + safety events per unit and per driver ──
   r.get('/api/performance', perm('alerts.view'), async (ctx) => {
     const week = /^\d{4}-\d{2}-\d{2}$/.test(ctx.query.week || '') ? mondayOf(ctx.query.week + 'T12:00:00') : mondayOf();
-    const res = await weekPerformance(week);
-    const prev = await weekPerformance(addDays(week, -7));
+    const company = String(ctx.query.company || '').slice(0, 60) || undefined;
+    const res = await weekPerformance(week, undefined, company);
+    const prev = await weekPerformance(addDays(week, -7), undefined, company);
     const prevBy = new Map(prev.units.map((u: any) => [u.equipment_id, u]));
     const units = res.units.map((u: any) => { const pu: any = prevBy.get(u.equipment_id); return { ...u, prev_miles: pu?.miles ?? null, prev_events: pu?.events ?? null, prev_score: pu?.score ?? null }; });
     return { ...res, units, drivers: byDriver(units), prev_totals: prev.totals, this_week: mondayOf() };
