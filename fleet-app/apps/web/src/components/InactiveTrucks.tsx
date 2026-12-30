@@ -3,6 +3,7 @@ import { LuX } from 'react-icons/lu';
 import { date, label } from '../lib/format';
 import { navigate } from '../lib/router';
 import { Badge, Card, SearchBox, Table } from './ui';
+import { companyShort } from '../lib/companies';
 
 /** Trucks set to Inactive or Sold — kept out of the working fleet list. */
 export function InactiveTrucks({ rows, onClose }: { rows: any[]; onClose: () => void }) {
@@ -19,7 +20,7 @@ export function InactiveTrucks({ rows, onClose }: { rows: any[]; onClose: () => 
       <Table rows={shown} onRow={(r: any) => navigate(`/equipment/${r.id}`)} empty="No inactive trucks."
         cols={[
           { key: 'unit_number', header: 'Unit', mobile: 'title', render: (r: any) => <div><div className="font-semibold text-slate-900">{r.unit_number}</div>
-            <div className="text-xs text-slate-500">{[r.company === 'Atlantic Union Express' ? 'AU Express' : r.company === 'Atlantic Union' ? 'AU' : r.company, r.unit_category && label(r.unit_category)].filter(Boolean).join(' · ')}</div></div> },
+            <div className="text-xs text-slate-500">{[companyShort(r.company), r.unit_category && label(r.unit_category)].filter(Boolean).join(' · ')}</div></div> },
           { key: 'status', header: 'Status', render: (r: any) => <Badge tone={r.status === 'sold' ? 'purple' : 'gray'}>{r.status === 'sold' ? 'Sold' : 'Inactive'}</Badge> },
           { key: 'since', header: 'Inactive since', render: (r: any) => (r.status_date || r.status_since) ? <div><div className="font-medium">{date(r.status_date || r.status_since)}</div>{r.status_by && <div className="text-xs text-slate-500">by {r.status_by}</div>}</div> : <span className="text-slate-400">—</span> },
           { key: 'reason', header: 'Why they left / reason', render: (r: any) => r.status_reason ? <span className="line-clamp-2 max-w-[280px] text-sm" title={r.status_reason}>{r.status_reason}</span> : <span className="text-slate-400">—</span> },

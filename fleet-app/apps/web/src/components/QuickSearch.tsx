@@ -7,6 +7,7 @@ import { DRIVER_TYPES, ago, label, miles, phone } from '../lib/format';
 import { useDebounced } from '../lib/hooks';
 import { navigate } from '../lib/router';
 import { Badge, StatusBadge, cx } from './ui';
+import { companyShort } from '../lib/companies';
 
 const MODES = [
   { value: 'all', label: 'Everything', ph: 'Unit, ELD serial, PrePass, plate, VIN, driver, phone, email…' },
@@ -34,7 +35,7 @@ function ResultCard({ r, onOpen }: { r: any; onOpen: () => void }) {
       <div className="mb-1.5 flex flex-wrap items-center gap-2">
         <span className="text-base font-bold text-slate-900">{tr ? 'Trailer ' : ''}{r.unit_number}</span>
         <StatusBadge value={r.out_at || r.hooked_to_unit ? 'out' : r.status} text={r.out_at ? 'Out' : r.hooked_to_unit ? 'In use' : undefined} />
-        {r.company && <Badge tone="gray">{r.company === 'Atlantic Union Express' ? 'AU Express' : r.company === 'Atlantic Union' ? 'Atlantic Union' : r.company}</Badge>}
+        {r.company && <Badge tone="gray">{companyShort(r.company)}</Badge>}
         {r.unit_category && <Badge tone={r.unit_category === 'company' ? 'blue' : 'purple'}>{label(r.unit_category)}</Badge>}
         {noDevice && <Badge tone="red">No ELD device</Badge>}
         {r.open_defects > 0 && <Badge tone="orange">{r.open_defects} defect{r.open_defects > 1 ? 's' : ''}</Badge>}
