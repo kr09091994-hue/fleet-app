@@ -42,7 +42,7 @@ const driverSchema = z.object({
   name: z.string().trim().min(2),
   phone: zOptStr, employee_id: zOptStr,
   cdl_number: zOptStr, cdl_state: zOptStr, cdl_class: zOptStr, endorsements: zOptStr,
-  cdl_expiry: zOptDate, medical_expiry: zOptDate, hire_date: zOptDate,
+  cdl_expiry: zOptDate, medical_expiry: zOptDate, hire_date: zOptDate, dob: zOptDate,
   status: z.enum(['active', 'inactive', 'terminated']).optional(),
   terminal_id: z.string().uuid().optional().nullable(),
   samsara_driver_id: zOptStr,
@@ -363,6 +363,38 @@ export function registerEquipment(r: Router) {
     return tx((db) => updateRow(db, ctx, 'drivers', ctx.params.id, b));
   });
   r.delete('/api/drivers/:id', perm('drivers.edit'), async (ctx) => tx((db) => softDelete(db, ctx, 'drivers', ctx.params.id)));
+  // Two records for the same person (e.g. the docs bot made a new one from his license): move everything onto this one.
+  r.post('/api/drivers/:id/merge', perm('drivers.edit'), async (ctx) => {
+    const b = z.object({ from_id: z.string().uuid(), name: zOptStr }).parse(ctx.body);
+    if (b.from_id === ctx.params.id) throw badRequest('Pick another driver');
+    const res = await tx(async (db) => {
+      const to = (await db.query(`SELECT * FROM drivers WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [ctx.params.id])).rows[0];
+      const from = (await db.query(`SELECT * FROM drivers WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [b.from_id])).rows[0];
+      if (!to || !from) throw notFound('Driver not found');
+      // empty fields on the kept record are filled from the other one; license details from the record that has them
+      const fill: Record<string, any> = {};
+      for (const k of ['phone', 'phone2', 'email', 'cdl_number', 'cdl_state', 'cdl_class', 'endorsements', 'cdl_expiry', 'medical_expiry', 'hire_date', 'dob', 'samsara_driver_id', 'driver_type', 'notes'])
+        if ((to[k] == null || to[k] === '') && from[k] != null && from[k] !== '') fill[k] = from[k];
+      if (b.name) fill.name = b.name.toUpperCase().replace(/\s+/g, ' ').trim();
+      if (from.samsara_driver_id && fill.samsara_driver_id) await db.query(`UPDATE drivers SET samsara_driver_id = NULL WHERE id = $1`, [from.id]);
+      // every table that points at the driver
+      const refs = (await db.query(`SELECT c.conrelid::regclass::text AS tbl, a.attname AS col FROM pg_constraint c
+          JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+          WHERE c.contype = 'f' AND c.confrelid = 'drivers'::regclass`)).rows.filter((r: any) => r.tbl !== 'tg_doc_cards');
+      const moved: Record<string, number> = {};
+      for (const r of refs) {
+        const n = (await db.query(`UPDATE ${r.tbl} SET ${r.col} = $1 WHERE ${r.col} = $2`, [to.id, from.id])).rowCount ?? 0;
+        if (n) moved[r.tbl] = n;
+      }
+      const docs = (await db.query(`UPDATE documents SET owner_id = $1 WHERE owner_type = 'driver' AND owner_id = $2`, [to.id, from.id])).rowCount ?? 0;
+      if (docs) moved.documents = docs;
+      if (Object.keys(fill).length) await updateRow(db, ctx, 'drivers', to.id, fill, { reason: 'Merged with ' + from.name });
+      await softDelete(db, ctx, 'drivers', from.id, 'Same person as ' + (fill.name || to.name));
+      return { id: to.id, merged: from.name, moved };
+    });
+    await (await import('../services/docsBot.js')).mergeDriverCards(b.from_id, ctx.params.id).catch(() => {});
+    return res;
+  });
 
   // ── Vendors ──
   const vendorSchema = z.object({ name: z.string().trim().min(2), phone: zOptStr, email: zOptStr, address: zOptStr, notes: zOptStr });
