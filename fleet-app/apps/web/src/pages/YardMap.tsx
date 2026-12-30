@@ -35,6 +35,8 @@ const HUB = { x: 500, y: 640 };
 type Pt = { x: number; y: number };
 
 /** Where a unit is drawn: a spot, the shop, or off the lot (road / home / gone). */
+/** First word of the driver's name, for the small tag on the map. */
+const firstName = (n?: string | null) => String(n || '').trim().split(/\s+/)[0]?.slice(0, 11).toUpperCase() || 'DRIVER';
 function locKey(u: any) { return u.place === 'spot' && u.yard_spot ? `spot:${u.yard_spot}` : u.place === 'shop' ? 'shop' : 'away'; }
 const isTrailer = (u: any) => u.type === 'trailer' || u.type === 'reefer';
 
@@ -132,6 +134,7 @@ export function YardMapPage() {
   const dropped = units.filter((u) => u.place === 'dropped' || (u.place === 'road' && isTrailer(u)));
   const noSpot = units.filter((u) => u.place === 'yard_no_spot');
   const nTrucksYard = units.filter((u) => u.place === 'spot' && !isTrailer(u) && !['inactive', 'sold'].includes(u.status)).length;
+  const outInYard = units.filter((u) => u.out_in_yard);
   const nTrailersYard = units.filter((u) => u.place === 'spot' && isTrailer(u)).length;
   const replay = () => { try { localStorage.removeItem(SNAP); } catch { /* */ } const t0 = performance.now();
     setGhosts(units.filter((u) => u.place === 'spot' || u.place === 'shop').slice(0, 10).map((u, i) => { const pts = route('away', locKey(u), shopPos, u.id); return { id: u.id, unit: u.unit_number, trailer: isTrailer(u), reefer: u.type === 'reefer', pts, start: t0 + i * 700, dur: Math.max(2600, pathLen(pts) / 0.22) }; })); };
@@ -193,6 +196,7 @@ export function YardMapPage() {
             <SideList title="🛣️ On the road" empty="No trucks out." items={road} onOpen={setOpen} render={(u) => <>{u.driver_name}{u.trailer_unit ? ` · trailer ${u.trailer_unit}` : ' · bobtail'}</>} />
             <SideList title="🏠 Parked / home time" empty="None." items={parked} onOpen={setOpen} render={(u) => u.parked_where || 'Home time'} />
             <SideList title="📍 Trailers off the lot" empty="All trailers are in the yard." items={dropped} onOpen={setOpen} render={(u) => u.attached_truck_unit ? `On truck ${u.attached_truck_unit}` : u.drop_location || 'Dropped outside'} />
+            {outInYard.length > 0 && <SideList title="🔑 Checked out, still in yard" empty="" items={outInYard} onOpen={setOpen} render={(u) => <>{u.driver_name} · spot {u.yard_spot}{u.out_at ? ` · out ${ago(u.out_at)}` : ''}</>} />}
             {noSpot.length > 0 && <SideList title="⚠️ In yard, no free spot" empty="" items={noSpot} onOpen={setOpen} render={() => 'All spots are taken'} />}
             <Card title="Legend"><div className="space-y-1.5 text-xs text-slate-600">
               <div className="flex items-center"><span className="mr-2 inline-flex h-4 w-8 overflow-hidden rounded border border-slate-300 bg-white"><span className="w-1.5" style={{ background: '#3b82f6' }} /></span>Truck in yard, ready</div>
@@ -284,9 +288,10 @@ export function UnitChip({ u, s, focus, onClick }: { u: any; s: Spot; focus: boo
   const inactive = ['inactive', 'sold'].includes(u.status);
   const loaded = trailer && u.load_status === 'loaded';
   // One accent colour per state: amber = loaded, green = empty trailer, blue = truck, orange = truck not ready, grey = inactive.
-  const accent = inactive ? '#9ca3af' : trailer ? (loaded ? '#f59e0b' : '#22c55e') : u.yard_ready === false ? '#f97316' : '#3b82f6';
+  const accent = inactive ? '#9ca3af' : trailer ? (loaded ? '#f59e0b' : '#22c55e') : u.out_in_yard ? '#7c3aed' : u.yard_ready === false ? '#f97316' : '#3b82f6';
   const tag = inactive ? { t: u.status === 'sold' ? 'SOLD' : 'INACTIVE', bg: '#e5e7eb', fg: '#4b5563' }
     : trailer ? (loaded ? { t: 'LOADED', bg: '#fef3c7', fg: '#92400e' } : u.load_status === 'empty' ? { t: 'EMPTY', bg: '#dcfce7', fg: '#166534' } : null)
+      : u.out_in_yard ? { t: `OUT · ${firstName(u.driver_name)}`, bg: '#ede9fe', fg: '#5b21b6' }
       : u.yard_ready === false ? { t: 'NOT READY', bg: '#ffedd5', fg: '#9a3412' } : null;
   const c = center(s);
   const vertical = s.side === 'T';
@@ -363,7 +368,7 @@ function UnitPopup({ unit: u, spots, bySpot, canEdit, onClose, onMoved }: { unit
     ['sold', 'Sold', u.status !== 'sold'],
   ];
   const trailer = isTrailer(u);
-  const where = u.place === 'spot' ? `Spot ${u.yard_spot}` : u.place === 'shop' ? `In the shop${u.shop_name ? ` — ${u.shop_name}` : ''}` : u.place === 'parked' ? `Parked / home time${u.parked_where ? ` — ${u.parked_where}` : ''}`
+  const where = u.place === 'spot' ? (u.out_in_yard ? `Spot ${u.yard_spot} · checked out to ${u.driver_name} — hasn't left the yard yet` : `Spot ${u.yard_spot}`) : u.place === 'shop' ? `In the shop${u.shop_name ? ` — ${u.shop_name}` : ''}` : u.place === 'parked' ? `Parked / home time${u.parked_where ? ` — ${u.parked_where}` : ''}`
     : u.place === 'road' ? (trailer ? `On truck ${u.attached_truck_unit}` : u.gps_road ? `On the road — GPS ${Math.round(u.miles_from_yard)} mi away (not checked out)` : `On the road with ${u.driver_name}`) : u.place === 'dropped' ? `Dropped: ${u.drop_location}` : u.place === 'yard_no_spot' ? 'In yard — no free spot' : 'Not in the yard';
   const canMove = canEdit && (u.place === 'spot' || u.place === 'yard_no_spot' || u.place === 'off');
   const move = async (to: string | null) => {
@@ -473,8 +478,8 @@ function unitLook(u: any) {
   const trailer = isTrailer(u);
   const inactive = ['inactive', 'sold'].includes(u.status);
   const loaded = trailer && u.load_status === 'loaded';
-  const accent = inactive ? '#9ca3af' : trailer ? (loaded ? '#f59e0b' : '#22c55e') : u.yard_ready === false ? '#f97316' : '#3b82f6';
-  const tag = inactive ? (u.status === 'sold' ? 'SOLD' : 'INACTIVE') : trailer ? (loaded ? 'LOADED' : u.load_status === 'empty' ? 'EMPTY' : '') : u.yard_ready === false ? 'NOT READY' : '';
+  const accent = inactive ? '#9ca3af' : trailer ? (loaded ? '#f59e0b' : '#22c55e') : u.out_in_yard ? '#7c3aed' : u.yard_ready === false ? '#f97316' : '#3b82f6';
+  const tag = inactive ? (u.status === 'sold' ? 'SOLD' : 'INACTIVE') : trailer ? (loaded ? 'LOADED' : u.load_status === 'empty' ? 'EMPTY' : '') : u.out_in_yard ? `OUT · ${firstName(u.driver_name)}` : u.yard_ready === false ? 'NOT READY' : '';
   return { trailer, inactive, accent, tag };
 }
 
