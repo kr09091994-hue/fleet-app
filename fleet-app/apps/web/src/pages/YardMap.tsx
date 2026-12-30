@@ -368,7 +368,7 @@ function UnitPopup({ unit: u, spots, bySpot, canEdit, onClose, onMoved }: { unit
     ['sold', 'Sold', u.status !== 'sold'],
   ];
   const trailer = isTrailer(u);
-  const where = u.place === 'spot' ? (u.out_in_yard ? `Spot ${u.yard_spot} · checked out to ${u.driver_name} — hasn't left the yard yet` : `Spot ${u.yard_spot}`) : u.place === 'shop' ? `In the shop${u.shop_name ? ` — ${u.shop_name}` : ''}` : u.place === 'parked' ? `Parked / home time${u.parked_where ? ` — ${u.parked_where}` : ''}`
+  const where = u.place === 'spot' ? (u.out_in_yard ? `Spot ${u.yard_spot} · in the yard — still with ${u.driver_name} (checked out)` : `Spot ${u.yard_spot}`) : u.place === 'shop' ? `In the shop${u.shop_name ? ` — ${u.shop_name}` : ''}` : u.place === 'parked' ? `Parked / home time${u.parked_where ? ` — ${u.parked_where}` : ''}`
     : u.place === 'road' ? (trailer ? `On truck ${u.attached_truck_unit}` : u.gps_road ? `On the road — GPS ${Math.round(u.miles_from_yard)} mi away (not checked out)` : `On the road with ${u.driver_name}`) : u.place === 'dropped' ? `Dropped: ${u.drop_location}` : u.place === 'yard_no_spot' ? 'In yard — no free spot' : 'Not in the yard';
   const canMove = canEdit && (u.place === 'spot' || u.place === 'yard_no_spot' || u.place === 'off');
   const move = async (to: string | null) => {
