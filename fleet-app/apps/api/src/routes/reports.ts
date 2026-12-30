@@ -194,7 +194,13 @@ export function registerReports(r: Router) {
     }
     // A truck nobody checked out, but its GPS (fresh, last 6 h) is more than 3 miles from the yard: it's on the road, not on its spot.
     // Its spot is kept for when it comes back.
-    { const { yardCenter, milesFromYard } = await import('../services/yard.js'); const yc = await yardCenter();
+    { const { yardCenter, milesFromYard, lastMilesFromYard } = await import('../services/yard.js'); const yc = await yardCenter();
+      // Checked out, but the truck has not left yet (its last GPS point is still in the yard): keep it on its spot, with the driver's name.
+      for (const u of units) {
+        if (u.place !== 'road' || isTrailer(u) || !u.out_at) continue;
+        const m = lastMilesFromYard(yc, u);
+        if (m != null && m <= 0.5) { u.place = 'spot'; u.out_in_yard = true; }
+      }
       for (const u of units) {
         if (u.place !== 'spot' || isTrailer(u) || ['inactive', 'sold'].includes(u.status)) continue;
         const m = milesFromYard(yc, u);
