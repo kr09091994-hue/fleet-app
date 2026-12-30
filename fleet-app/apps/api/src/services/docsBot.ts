@@ -118,10 +118,11 @@ export async function pollDocsUpdates() {
   await processInbox();
 }
 
-/** Documents held back because they did not match the driver's record: once someone fixes the record in the Fleet App
- *  (license #, date of birth, state), save them by themselves and take the ⚠️ message away. */
+/** Documents held back — the driver was not found yet (MVR posted before his license, name spelled another way), or it
+ *  did not match his record — are tried again: once he is in the Fleet App / his record is fixed, they save by themselves
+ *  and the bot's question in the group is taken away. */
 async function recheckHeldBack() {
-  const rows = await q(`SELECT * FROM tg_doc_inbox WHERE status = 'unmatched' AND error LIKE 'mismatch:%' AND extracted IS NOT NULL AND file_id IS NOT NULL
+  const rows = await q(`SELECT * FROM tg_doc_inbox WHERE status = 'unmatched' AND (error IS NULL OR error LIKE 'mismatch:%') AND extracted IS NOT NULL AND file_id IS NOT NULL
                           AND created_at > now() - interval '30 days' ORDER BY created_at LIMIT 10`);
   for (const r of rows) {
     const read: DriverDocRead = r.extracted;
