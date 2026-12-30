@@ -22,6 +22,11 @@ export function milesFromYard(yard: { lat: number; lng: number }, x: { last_lat?
   if (Date.now() - Date.parse(x.location_updated_at) > 6 * 3600_000) return null;
   return Math.round(miles(yard, { lat: Number(x.last_lat), lng: Number(x.last_lng) }) * 10) / 10;
 }
+/** Miles from the yard by the last GPS point, however old it is (a parked truck sends no new points). */
+export function lastMilesFromYard(yard: { lat: number; lng: number }, x: { last_lat?: any; last_lng?: any }) {
+  if (x.last_lat == null || x.last_lng == null) return null;
+  return Math.round(miles(yard, { lat: Number(x.last_lat), lng: Number(x.last_lng) }) * 10) / 10;
+}
 /** Board status: GPS more than 3 miles from the yard and not checked out = on the road (not "In yard"). */
 export function boardStatus(x: any, yard: { lat: number; lng: number }) {
   if (x.status === 'oos') return 'oos';
