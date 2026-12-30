@@ -114,7 +114,22 @@ export async function pollDocsUpdates() {
     } catch (e) { console.error('[docs bot]', (e as Error).message); }
   }
   await refreshCards().catch(() => {});
+  await recheckHeldBack().catch((e) => console.error('[docs bot] recheck', (e as Error).message));
   await processInbox();
+}
+
+/** Documents held back because they did not match the driver's record: once someone fixes the record in the Fleet App
+ *  (license #, date of birth, state), save them by themselves and take the ⚠️ message away. */
+async function recheckHeldBack() {
+  const rows = await q(`SELECT * FROM tg_doc_inbox WHERE status = 'unmatched' AND error LIKE 'mismatch:%' AND extracted IS NOT NULL AND file_id IS NOT NULL
+                          AND created_at > now() - interval '30 days' ORDER BY created_at LIMIT 10`);
+  for (const r of rows) {
+    const read: DriverDocRead = r.extracted;
+    const driver = await findDriver(read, r.caption);
+    if (!driver || (await mismatch(driver.id, read)).length) continue;
+    await fileOnDriver(r, read, driver, r.file_id, false);
+    if (r.reply_message_id) await removePosted(Number(r.chat_id), Number(r.reply_message_id));
+  }
 }
 
 async function processInbox() {
