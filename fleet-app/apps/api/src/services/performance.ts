@@ -26,7 +26,9 @@ export function mondayOf(d: Date | string = new Date()) {
 }
 export const addDays = (ymd: string, n: number) => { const d = new Date(ymd + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 
-export async function weekPerformance(week: string, equipmentId?: string) {
+const OUR_COMPANIES = ['Atlantic Union Inc', 'Atlantic Union Express', 'Dreamline'];
+/** company: one of our companies, 'other' (none / an owner-operator's own company) or empty = all. */
+export async function weekPerformance(week: string, equipmentId?: string, company?: string) {
   const tz = config.timezone;
   const p: unknown[] = [week, tz];
   const unitFilter = equipmentId ? (p.push(equipmentId), `AND e.id = $${p.length}`) : `AND e.type IN ('tractor','straight_truck') AND e.status NOT IN ('sold')`;
@@ -83,7 +85,10 @@ export async function weekPerformance(week: string, equipmentId?: string) {
       types: [...types.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
     };
   });
-  const all = rows;
+  // Trucks per company (for the company picker), then only the picked company's trucks.
+  const company_counts: Record<string, number> = {};
+  for (const r of rows) { if (r.status === 'inactive') continue; const k = OUR_COMPANIES.includes(r.company) ? r.company : 'other'; company_counts[k] = (company_counts[k] || 0) + 1; }
+  const all = !company || company === 'all' ? rows : rows.filter((r: any) => (company === 'other' ? !OUR_COMPANIES.includes(r.company) : r.company === company));
   const byType = new Map<string, number>();
   for (const r of all) for (const t of r.types) byType.set(t.name, (byType.get(t.name) || 0) + t.count);
   const milesTot = all.reduce((a, r) => a + (r.miles || 0), 0);
@@ -91,7 +96,7 @@ export async function weekPerformance(week: string, equipmentId?: string) {
   const pointsTot = all.reduce((a, r) => a + r.points, 0);
   return {
     week, week_end: addDays(week, 6),
-    units: rows,
+    units: all, company_counts,
     totals: {
       miles: milesTot, trucks_moving: driving.length, avg_miles: driving.length ? Math.round(milesTot / driving.length) : 0,
       events: all.reduce((a, r) => a + r.events, 0), high: all.reduce((a, r) => a + r.high, 0),
