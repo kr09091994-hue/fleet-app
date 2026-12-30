@@ -619,12 +619,13 @@ export function DriverDetail({ id }: { id: string }) {
   const { data, loading, error, reload } = useApi<any>(`/api/drivers/${id}`);
   const [edit, setEdit] = useState(false);
   const [contact, setContact] = useState<any>(null);
+  const [merge, setMerge] = useState(false);
   return (
     <Loadable loading={loading && !data} error={error} onRetry={reload}>{() => {
       const { driver: d, checks, alerts, documents, defects, unit } = data;
       return (
         <>
-          <PageHeader back="/drivers" title={d.name} subtitle={<StatusBadge value={d.status} />} actions={can('drivers.edit') && <Button variant="secondary" icon={<LuPencil />} onClick={() => setEdit(true)}>Edit</Button>} />
+          <PageHeader back="/drivers" title={d.name} subtitle={<StatusBadge value={d.status} />} actions={can('drivers.edit') && <div className="flex gap-2"><Button variant="secondary" onClick={() => setMerge(true)}>👥 Same person as…</Button><Button variant="secondary" icon={<LuPencil />} onClick={() => setEdit(true)}>Edit</Button></div>} />
           <div className="grid gap-4 lg:grid-cols-2">
             <DriverFileCard driver={d} docs={documents} current={unit ? !!unit.current : undefined} unit={unit?.unit_number} className="lg:col-span-2" />
             <Card title="Details" actions={can('drivers.edit') && <button type="button" onClick={() => setContact(d)} className="text-xs font-semibold text-blue-700">✏️ Edit phone / email</button>}><KV items={[['Phone', d.phone ? <a href={`tel:${d.phone}`} className="text-blue-700">{phone(d.phone)}</a> : '—'], ['Second phone', d.phone2 ? <a href={`tel:${d.phone2}`} className="text-blue-700">{phone(d.phone2)}</a> : null], ['Email', d.email ? <a href={`mailto:${d.email}`} className="text-blue-700">{d.email}</a> : '—'], ['Type', d.driver_type ? DRIVER_TYPES[d.driver_type] : null], ['Notes', d.notes], ['Employee ID', d.employee_id], ['CDL', [d.cdl_class && `Class ${d.cdl_class}`, d.cdl_number, d.cdl_state].filter(Boolean).join(' · ')],
@@ -642,6 +643,7 @@ export function DriverDetail({ id }: { id: string }) {
           </div>
           <DriverForm open={edit} initial={d} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); }} />
           <DriverContactModal driver={contact} onClose={() => setContact(null)} onDone={reload} />
+          {merge && <MergeDriverModal driver={d} onClose={() => setMerge(false)} onDone={() => { setMerge(false); reload(); }} />}
         </>
       );
     }}</Loadable>
@@ -813,5 +815,45 @@ function CompanyMove({ unit, onChanged }: { unit: any; onChanged: () => void }) 
         </div>
       </Modal>
     </span>
+  );
+}
+
+/** Two records for one person (a typo in the name, or the docs bot made a new one from his license): join them into this one. */
+function MergeDriverModal({ driver, onClose, onDone }: { driver: any; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const [qs, setQs] = useState('');
+  const [pickd, setPick] = useState<any>(null);
+  const [name, setName] = useState(driver.name);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const list = useApi<any>('/api/drivers');
+  const all: any[] = (list.data?.rows || list.data || []).filter((x: any) => x.id !== driver.id);
+  const words = qs.trim().toUpperCase().split(/\s+/).filter(Boolean);
+  const shown = (words.length ? all.filter((x) => words.every((w) => String(x.name).toUpperCase().includes(w))) : all).slice(0, 8);
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { const r = await post(`/api/drivers/${driver.id}/merge`, { from_id: pickd.id, name }); toast(`Joined: ${r.merged} is now part of ${name}`); onDone(); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal open onClose={onClose} title={`${driver.name} — same person as…`}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!pickd || busy} onClick={save}>{busy ? 'Joining…' : 'Join them'}</Button></>}>
+      <div className="space-y-3">
+        <p className="text-sm text-slate-600">Pick the other record of the same driver. Its documents, check-ins, alerts and Telegram card move here, missing details (license, date of birth, phone) are filled in, and the other record is removed. It is kept in the history.</p>
+        {!pickd ? <>
+          <SearchBox value={qs} onChange={setQs} placeholder="Search driver name…" />
+          <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+            {shown.map((x) => <button key={x.id} type="button" onClick={() => setPick(x)} className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-slate-50"><b>{x.name}</b><span className="text-xs text-slate-500">{x.cdl_number || x.phone || ''}</span></button>)}
+            {!shown.length && <div className="px-3 py-3 text-sm text-slate-500">No driver found.</div>}
+          </div>
+        </> : <>
+          <div className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-sm"><span>Joining <b>{pickd.name}</b> into <b>{driver.name}</b></span><button type="button" className="text-xs font-semibold text-blue-700" onClick={() => setPick(null)}>Change</button></div>
+          <Field label="Name to keep" hint="Use the spelling on his license.">
+            <Select value={name} onChange={(e: any) => setName(e.target.value)}><option value={driver.name}>{driver.name}</option><option value={pickd.name}>{pickd.name}</option></Select>
+          </Field>
+        </>}
+        {err && <ErrorBox error={err} />}
+      </div>
+    </Modal>
   );
 }
