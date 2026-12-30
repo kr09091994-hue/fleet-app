@@ -159,6 +159,8 @@ export function registerRecords(r: Router) {
   });
 
   // ── Fuel: gallons per truck per week (Samsara) × diesel price = cost ──
+  // Relay fuel: see how Relay's servers answer our key (owner/admin only; the key itself is never returned).
+  r.post('/api/fuel/relay/probe', perm('settings.manage'), async () => (await import('../integrations/relay.js')).probeRelay());
   r.get('/api/fuel', perm('costs.view'), async (ctx) => {
     const week = /^\d{4}-\d{2}-\d{2}$/.test(ctx.query.week || '') ? mondayOf(ctx.query.week + 'T12:00:00') : mondayOf();
     return fuelWeek(week, { refresh: ctx.query.refresh === '1' });
