@@ -217,6 +217,15 @@ async function fileUnmatched(row: any, text: string, replyTo: number) {
   await removePosted(Number(row.chat_id), replyTo);
 }
 
+function editDistance(a: string, b: string) {
+  const d: number[][] = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1); // swapped letters
+  }
+  return d[a.length][b.length];
+}
 const tokens = (s: string | null | undefined) => (s || '').toUpperCase().replace(/[^A-Z\s]/g, ' ').split(/\s+/).filter((t) => t.length > 1);
 async function findDriver(read: DriverDocRead, extra?: string | null): Promise<{ id: string; name: string } | null> {
   const lic = read.license_number?.toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -233,6 +242,22 @@ async function findDriver(read: DriverDocRead, extra?: string | null): Promise<{
   const want = [...tokens(read.first_name).slice(0, 1), ...tokens(read.last_name)];
   if (want.length >= 2) {
     const hit = pick(all.filter((d: any) => { const have = new Set(tokens(d.name)); return want.every((t) => have.has(t)); }));
+    if (hit) return { id: hit.id, name: hit.name };
+  }
+  // Same person, name typed a bit differently in the app (ZAFAR EGAMBERIDEV vs ZAFARBEK EGAMBERDIEV):
+  // first name starts the same way and the last name is off by a letter or two. Only drivers with no other license on file.
+  if (want.length >= 2) {
+    const first = want[0], lasts = want.slice(1);
+    const near = (a: string, b: string) => a.length >= 5 && b.length >= 5 && editDistance(a, b) <= 2;
+    const all2 = await q(`SELECT id, name, dob::text AS dob, status, cdl_number FROM drivers WHERE deleted_at IS NULL`);
+    const hit = pick(all2.filter((d: any) => {
+      if (d.cdl_number && lic && d.cdl_number.toUpperCase().replace(/[^A-Z0-9]/g, '') !== lic) return false;
+      if (d.dob && read.dob && d.dob !== read.dob) return false;
+      const t = tokens(d.name);
+      const firstOk = t.some((x) => x.length >= 4 && first.length >= 4 && (x.startsWith(first) || first.startsWith(x)));
+      const lastOk = lasts.every((l) => t.some((x) => x === l || near(x, l)));
+      return firstOk && lastOk;
+    }));
     if (hit) return { id: hit.id, name: hit.name };
   }
   const words = new Set(tokens(extra));
@@ -372,6 +397,25 @@ async function showCard(chatId: number, driver: { id: string; name: string }, re
     await removePosted(chatId, Number(old.license_message_id));
     await q(`UPDATE tg_doc_cards SET license_message_id = NULL WHERE chat_id = $1 AND driver_id = $2`, [chatId, driver.id]);
   }
+}
+
+/** Two driver records were the same person and got merged: keep one card in the group (the kept driver's), redrawn. */
+export async function mergeDriverCards(fromId: string, toId: string) {
+  const rows = await q(`SELECT * FROM tg_doc_cards WHERE driver_id = $1`, [fromId]);
+  for (const c of rows) {
+    const keep = await one(`SELECT * FROM tg_doc_cards WHERE chat_id = $1 AND driver_id = $2`, [c.chat_id, toId]);
+    if (keep) {
+      if (c.message_id) await removePosted(Number(c.chat_id), Number(c.message_id));
+      if (c.license_message_id && !keep.license_message_id) await q(`UPDATE tg_doc_cards SET license_message_id = $3 WHERE chat_id = $1 AND driver_id = $2`, [c.chat_id, toId, c.license_message_id]);
+      await q(`DELETE FROM tg_doc_cards WHERE chat_id = $1 AND driver_id = $2`, [c.chat_id, fromId]);
+    } else {
+      await q(`UPDATE tg_doc_cards SET driver_id = $3 WHERE chat_id = $1 AND driver_id = $2`, [c.chat_id, fromId, toId]);
+    }
+  }
+  const to = await one(`SELECT id, name FROM drivers WHERE id = $1`, [toId]);
+  if (!to) return;
+  for (const c of await q(`SELECT chat_id FROM tg_doc_cards WHERE driver_id = $1`, [toId]))
+    await showCard(Number(c.chat_id), to, null, false).catch((e) => console.error('[docs bot] merge card', (e as Error).message));
 }
 
 /** Once after an update: redraw the cards so they all have the newest look. */
