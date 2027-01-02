@@ -171,6 +171,7 @@ export function registerReports(r: Router) {
     const units = await q(`SELECT e.id, e.unit_number, e.type, e.status, e.yard_spot, e.load_status, e.unit_category, e.company, e.plate, e.plate_state,
         e.current_odometer, e.odometer_updated_at, e.last_location, e.location_updated_at, e.last_lat, e.last_lng, e.attached_truck_id, e.drop_location, e.yard_ready, e.yard_note, e.parked_where, e.parked_until,
         atk.unit_number AS attached_truck_unit, ot.out_at, d.name AS driver_name, d.phone AS driver_phone,
+        (SELECT max(c.occurred_at) FROM check_events c WHERE c.equipment_id = e.id AND c.type = 'in' AND c.deleted_at IS NULL) AS last_in_at,
         (SELECT x.unit_number FROM equipment x WHERE x.attached_truck_id = e.id AND x.deleted_at IS NULL LIMIT 1) AS trailer_unit,
         (SELECT p.next_due_odometer - e.current_odometer FROM equipment_pm_status p JOIN pm_schedules s ON s.id = p.pm_schedule_id AND s.active
           WHERE p.equipment_id = e.id AND s.name ILIKE 'oil%' AND p.next_due_odometer IS NOT NULL LIMIT 1) AS oil_miles_left,
@@ -203,8 +204,12 @@ export function registerReports(r: Router) {
       }
       for (const u of units) {
         if (u.place !== 'spot' || isTrailer(u) || ['inactive', 'sold'].includes(u.status)) continue;
-        const m = milesFromYard(yc, u);
-        if (m != null && m > 3) { u.place = 'road'; u.gps_road = true; u.miles_from_yard = m; }
+        // GPS from the last few hours; or an older point that is newer than its last check-in (it drove off after it came in
+        // and has not reported since — parked somewhere else, engine off)
+        let m = milesFromYard(yc, u);
+        if (m == null && u.location_updated_at && Date.now() - Date.parse(u.location_updated_at) < 14 * 864e5
+            && (!u.last_in_at || Date.parse(u.location_updated_at) > Date.parse(u.last_in_at) + 3600_000)) m = lastMilesFromYard(yc, u);
+        if (m != null && m > 3) { u.place = 'road'; u.gps_road = true; u.miles_from_yard = m; u.gps_at = u.location_updated_at; }
       }
     }
     // One unit per spot. Units in the yard without a (free) spot get the first free one, and keep it.
